@@ -25,6 +25,10 @@ on:
       - tests/windows_update_guard.ps1
       - tests/windows_update_rendezvous.py
       - tools/release_version.py
+      - tools/windows_release_zip.py
+      - tools/release_manifests.py
+      - tests/test_windows_release_zip.py
+      - tests/test_release_manifests.py
       - lexicon.json
       - runtime/**
 
@@ -251,6 +255,11 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         run: python tools/release_version.py verify "$GITHUB_REF_NAME" ${{ matrix.arch }}-windows "dist/$VERSION/plain-$VERSION-${{ matrix.arch }}-windows.tar.gz"
 
+      - name: Generate Windows ZIP alongside the original archive
+        run: |
+          python -m unittest discover -s tests -p test_windows_release_zip.py -v
+          python tools/windows_release_zip.py "dist/$VERSION/plain-$VERSION-${{ matrix.arch }}-windows.tar.gz"
+
       - name: Install and exercise Plain on Windows
         shell: powershell
         run: |
@@ -299,7 +308,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.arch }}-windows
-          path: dist/${{ env.VERSION }}/*.tar.gz*
+          path: |
+            dist/${{ env.VERSION }}/*.tar.gz*
+            dist/${{ env.VERSION }}/*.zip*
 
   verify-macos-arm64:
     needs: build
