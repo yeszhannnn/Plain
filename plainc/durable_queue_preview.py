@@ -211,6 +211,8 @@ class Queue:
                 (kind,key,body,attempts,now))
             row = self.db.execute("SELECT id,kind,payload,max_attempts,state FROM jobs WHERE idem=?",
                                   (key,)).fetchone()
+            if row is None:
+                raise QueueError("Job was not persisted; no operation was committed.")
             if row["kind"] != kind or row["payload"] != body or row["max_attempts"] != attempts:
                 raise QueueError("This idempotency key already has different input or retry limits.")
             if created.rowcount and traceparent(context):
@@ -225,6 +227,12 @@ class Queue:
         row = self.db.execute("SELECT parent FROM plain_queue_trace WHERE job_id=?", (job_id,)).fetchone()
         return traceparent(row[0]) if row else ""
 
+    def transition(self, sql, params):
+        # A statement can return successfully without changing the intended
+        # row (e.g. RAISE(IGNORE) in a trigger). Never acknowledge that state.
+        if self.db.execute(sql, params).rowcount != 1:
+            raise QueueError("Queue transition did not affect exactly one job; no operation was committed.")
+
     def claim(self, lease_ms, now=None):
         with self.tx():
             now=epoch_ms() if now is None else now
@@ -235,7 +243,7 @@ class Queue:
                 ORDER BY available,id LIMIT 1""", (now,)).fetchone()
             if not row:
                 return None
-            self.db.execute("""UPDATE jobs SET state='leased',attempts=attempts+1,
+            self.transition("""UPDATE jobs SET state='leased',attempts=attempts+1,
                 generation=generation+1,lease_until=? WHERE id=?""", (now+lease_ms,row["id"]))
             return dict(self.db.execute("SELECT * FROM jobs WHERE id=?", (row["id"],)).fetchone())
 
@@ -251,14 +259,16 @@ class Queue:
                 self.db.execute("INSERT INTO invoices(idem,payload) VALUES(?,?) ON CONFLICT(idem) DO NOTHING",
                                 (row["idem"],receipt))
                 invoice=self.db.execute("SELECT id,payload FROM invoices WHERE idem=?", (row["idem"],)).fetchone()
+                if invoice is None:
+                    raise QueueError("Invoice was not persisted; no operation was committed.")
                 if invoice["payload"] == receipt:
-                    self.db.execute("UPDATE jobs SET state='done',lease_until=NULL,last_error=NULL WHERE id=?", (row["id"],))
+                    self.transition("UPDATE jobs SET state='done',lease_until=NULL,last_error=NULL WHERE id=?", (row["id"],))
                     return {"id":row["id"],"state":"done","invoice":invoice["id"]}
                 reason="existing invoice differs from the new receipt"
                 state="dead"
             else:
                 state="dead" if row["attempts"] >= row["max_attempts"] else "ready"
-            self.db.execute("""UPDATE jobs SET state=?,available=?,lease_until=NULL,last_error=?
+            self.transition("""UPDATE jobs SET state=?,available=?,lease_until=NULL,last_error=?
                 WHERE id=?""",(state,now+retry_ms,reason,row["id"]))
             return {"id":row["id"],"state":state,"attempts":row["attempts"]}
 
@@ -267,7 +277,7 @@ class Queue:
             row=self.db.execute("SELECT id FROM jobs WHERE kind='invoice' AND idem=? AND state='done'", (key,)).fetchone()
             if not row:
                 raise QueueError("Only a completed invoice job can be replayed.")
-            self.db.execute("""UPDATE jobs SET state='ready',attempts=0,available=?
+            self.transition("""UPDATE jobs SET state='ready',attempts=0,available=?
                 WHERE id=?""", (now,row["id"]))
             return {"id":row["id"],"state":"ready"}
 
