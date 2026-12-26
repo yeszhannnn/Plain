@@ -14,6 +14,74 @@ BUCKETS = (0.005, 0.025, 0.1, 0.5, 1, 5)
 LEVELS = {"debug": 0, "info": 1, "warn": 2, "error": 3, "off": 4}
 
 
+class Admission:
+    """Who a request comes from, and whether that address asked too often. The same rules as in runtime/web.c:
+    only a proxy named in PLAIN_TRUSTED_PROXIES is believed about X-Forwarded-For."""
+    def __init__(self, fail):
+        rate = os.getenv("PLAIN_RATE_LIMIT", "")
+        if rate and not (rate.isascii() and rate.isdigit() and int(rate) <= 1_000_000):
+            fail("PLAIN_RATE_LIMIT must be a whole number of requests a second, or 0 for no limit.")
+        self.refill = int(rate) if rate else 30
+        self.proxies = []
+        for item in os.getenv("PLAIN_TRUSTED_PROXIES", "").replace(",", " ").split(" "):
+            if item:
+                try:
+                    self.proxies.append(ipaddress.IPv4Network(item, strict=False))
+                    if len(self.proxies) > 64 or ("/" in item and not item.rpartition("/")[2].isdigit()):
+                        raise ValueError
+                except ValueError:
+                    fail("PLAIN_TRUSTED_PROXIES must list IPv4 addresses or ranges, like 127.0.0.1, 10.0.0.0/8.")
+        self.lock = threading.Lock()
+        self.buckets = {}
+
+    def trusted(self, address):
+        address = ipaddress.ip_address(address)
+        return address.version == 4 and any(address in proxy for proxy in self.proxies)
+
+    @staticmethod
+    def read(text):
+        text = text.strip(" \t")
+        if text.startswith("["):
+            if "]" not in text:
+                return None
+            text = text[1:text.index("]")]
+        elif text.count(":") == 1:
+            text = text.partition(":")[0]
+        try:
+            address = ipaddress.ip_address(text)
+        except ValueError:
+            return None
+        if address.version == 4:
+            return str(address)
+        if address.ipv4_mapped:
+            return str(address.ipv4_mapped)
+        number = 2166136261
+        for byte in address.packed[:8]:
+            number = (number ^ byte) * 16777619 & 0xffffffff
+        return str(ipaddress.IPv4Address(0xf0000000 | number & 0x0fffffff))
+
+    def visitor(self, address, headers):
+        reported = [part for line in headers.get_all("X-Forwarded-For", []) for part in line.split(",")]
+        while reported and self.trusted(address):
+            nearer = self.read(reported.pop())
+            if nearer is None:
+                break
+            address = nearer
+        return address
+
+    def admit(self, address, now):
+        if not self.refill:
+            return True
+        burst = self.refill * 4
+        with self.lock:
+            if address not in self.buckets and len(self.buckets) >= 1024:
+                self.buckets.pop(min(self.buckets, key=lambda key: self.buckets[key][1]))
+            old, at = self.buckets.get(address, (burst, now))
+            available = min(burst, old + (now - at) * self.refill)
+            self.buckets[address] = (available - 1 if available >= 1 else available, now)
+        return available >= 1
+
+
 class Operations:
     def __init__(self, out):
         self.out = out
@@ -58,7 +126,8 @@ class Operations:
 
     def may_read_metrics(self, address, headers):
         if not self.token:
-            return ipaddress.ip_address(address).is_loopback
+            forwarded = any(headers.get(name) is not None for name in ("X-Forwarded-For", "Forwarded", "X-Real-IP"))
+            return not forwarded and ipaddress.ip_address(address).is_loopback
         sent = headers.get_all("Authorization", [])
         return len(sent) == 1 and hmac.compare_digest(sent[0].encode(), b"Bearer " + self.token)
 

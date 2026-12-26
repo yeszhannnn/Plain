@@ -1103,7 +1103,12 @@ that's all.
   `the form token` in a hidden field named `_csrf`. This expression is available only inside a site or app
   request. Signed POST rules check their signature in its place.
 - Sites cap request bodies at 16 MB, concurrent connections at 256, and requests from a client at 30 per
-  second with a burst of 120. A rate-limited request returns 429 and `Retry-After: 1`.
+  second with a burst of 120. A rate-limited request returns 429 and `Retry-After: 1`. `PLAIN_RATE_LIMIT`
+  sets another number of requests a second (the burst is four times that; 0 means no limit).
+- Behind a reverse proxy every request arrives from the proxy's address. Name it in `PLAIN_TRUSTED_PROXIES`
+  (IPv4 addresses or ranges, `127.0.0.1, 10.0.0.0/8`), and the visitor is the nearest address in
+  `X-Forwarded-For` that is not such a proxy, for the limit and for the sign-in log. From anyone else the
+  header is ignored. An IPv6 network counts as one visitor and is logged as a number in `240.0.0.0/4`.
 - Responses disable MIME sniffing, framing and caching, set a referrer and permissions policy, and apply a
   content security policy. Plain's inline app styles and scripts carry a nonce that changes with each response.
 - `their …` is memory of each visitor: on the first visit they get the cookie `plain_id`. `remember everything in "site.json"` saves the memory to disk, as above.
@@ -1144,7 +1149,8 @@ and optional port. HTTPS responses carry HSTS for one year and mark the visitor 
   histogram, job runs and failures, and gauges for live connections and busy rule threads. The
   `plain_background_queue_length` gauge and `plain_background_rejections_total` counter report waiting
   jobs and rejected submissions since startup. Both are zero in the eager interpreter. By default only
-  loopback clients can read it. When `PLAIN_METRICS_TOKEN` is set, requests need an
+  loopback clients can read it, and only without a header that a proxy adds (`X-Forwarded-For`, `Forwarded`,
+  `X-Real-IP`). When `PLAIN_METRICS_TOKEN` is set, requests need an
   `Authorization: Bearer <token>` header. Unauthenticated requests see 404. With a reverse proxy on the
   same host, configure a token or keep `/metrics` outside its public routes.
 - SIGTERM and SIGINT stop admission, finish active requests and jobs, close live connections, save the
@@ -2792,10 +2798,9 @@ cached build and ordinary clean build must agree on output and diagnostics.
 The wire format follows the [Debug Adapter Protocol](https://microsoft.github.io/debug-adapter-protocol/overview.html).
 
 Start `python3 engc.py dap` or `plain dap` as a local stdio adapter. Both launch
-the reference sentence debugger in a subprocess. The Rust launcher uses the
-reference driver from a source checkout; for a standalone binary set
-`PLAIN_DAP_DRIVER` to the matching checkout's `engc.py`, and optionally set
-`PLAIN_PYTHON` to its Python executable. The native `plain debug FILE` prompt
+the reference sentence debugger in a subprocess. The native compiler carries that debugger with it and
+needs only Python 3 on the computer; set `PLAIN_PYTHON` to choose its executable. `PLAIN_DAP_DRIVER` can
+name another `engc.py`, for work on the debugger itself. The native `plain debug FILE` prompt
 is unchanged; the DAP run itself is interpreted.
 
 With a DAP client send `initialize`, then `launch` with a local `.eng` path in

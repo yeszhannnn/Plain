@@ -105,6 +105,7 @@ typedef struct Arrived {
     pl_socket fd;
     SSL *ssl;
     uint32_t address;
+    int forwarded;              /* the request says a proxy passed it on */
     double started;
     Buf data;
     struct Arrived *next;
@@ -134,6 +135,7 @@ typedef struct {
     int handled, replies, status, nfields;
     SSL *ssl;
     uint32_t address;
+    int forwarded;
     double started;
     int rule_line;
     int lock;                    /* what the rule may change (pl_rules_lock), or -1 before a rule matched */
@@ -869,6 +871,8 @@ static void on_reply(const char *text) {
     buf_puts(&page, text);
 }
 
+static void read_admission_settings(void);
+
 void pl_web_start(int n, const char **names, const char **descs) {
     pl_users_setup(n, names, descs);
     pl_reply_hook = on_reply;
@@ -880,6 +884,7 @@ void pl_web_start(int n, const char **names, const char **descs) {
     if (level)
         for (int i = 0; i < 5; i++) if (!strcmp(level, level_names[i])) log_level = i;
     metrics_token = getenv("PLAIN_METRICS_TOKEN");
+    read_admission_settings();
     if (pl_socket_startup())
         pl_fail_kind("site", "I couldn't start the site's socket transport.");
     if (pl_accept_stop_setup()) {
@@ -936,8 +941,119 @@ static void refuse_connection(pl_socket fd, SSL *ssl, const char *status_line, c
     send_all(fd, ssl, reply, (size_t)n);
 }
 
+/* Who a request comes from. A proxy named in PLAIN_TRUSTED_PROXIES passes on requests of many people, so for it
+ * the address is the one it reports in X-Forwarded-For; anyone else could write there what they like. */
+static struct { uint32_t address, mask; } trusted_proxies[64];
+static int ntrusted;
+static double rate_refill = 30;
+
+static void read_admission_settings(void) {
+    const char *rate = getenv("PLAIN_RATE_LIMIT");
+    if (rate && *rate) {
+        char *end;
+        long n = strtol(rate, &end, 10);
+        if (*end || *rate < '0' || *rate > '9' || n > 1000000)
+            pl_fail_kind("site", "PLAIN_RATE_LIMIT must be a whole number of requests a second, or 0 for no limit.");
+        rate_refill = (double)n;
+    }
+    const char *p = getenv("PLAIN_TRUSTED_PROXIES");
+    while (p && *p) {
+        while (*p == ' ' || *p == ',') p++;
+        size_t n = strcspn(p, ", ");
+        if (!n) break;
+        char text[INET_ADDRSTRLEN + 4] = "";
+        long bits = 32;
+        int ok = n < sizeof text && ntrusted < 64;
+        if (ok) {
+            memcpy(text, p, n);
+            char *slash = strchr(text, '/');
+            if (slash) {
+                char *end;
+                *slash++ = 0;
+                bits = strtol(slash, &end, 10);
+                ok = *slash >= '0' && *slash <= '9' && !*end && bits <= 32;
+            }
+            struct in_addr address;
+            ok = ok && inet_pton(AF_INET, text, &address) == 1;
+            if (ok) {
+                uint32_t mask = bits ? htonl(0xffffffffu << (32 - bits)) : 0;
+                trusted_proxies[ntrusted].address = address.s_addr & mask;
+                trusted_proxies[ntrusted++].mask = mask;
+            }
+        }
+        if (!ok) pl_fail_kind("site", "PLAIN_TRUSTED_PROXIES must list IPv4 addresses or ranges, like 127.0.0.1, 10.0.0.0/8.");
+        p += n;
+    }
+}
+
+static int trusted_proxy(uint32_t address) {
+    for (int i = 0; i < ntrusted; i++)
+        if ((address & trusted_proxies[i].mask) == trusted_proxies[i].address) return 1;
+    return 0;
+}
+
+/* One reported address. An IPv6 network (its first 64 bits) gets a number of its own in 240.0.0.0/4, which no
+ * computer has. */
+static int read_address(const char *text, size_t n, uint32_t *address) {
+    char part[64];
+    while (n && (*text == ' ' || *text == '\t')) text++, n--;
+    while (n && (text[n - 1] == ' ' || text[n - 1] == '\t')) n--;
+    if (!n || n >= sizeof part) return 0;
+    memcpy(part, text, n);
+    part[n] = 0;
+    char *start = part, *colon = strchr(part, ':');
+    if (*part == '[') {
+        char *close = strchr(part, ']');
+        if (!close) return 0;
+        *close = 0;
+        start++;
+    } else if (colon && !strchr(colon + 1, ':')) *colon = 0;       /* 1.2.3.4:5678 */
+    struct in_addr v4;
+    if (inet_pton(AF_INET, start, &v4) == 1) {
+        *address = v4.s_addr;
+        return 1;
+    }
+    unsigned char v6[16];
+    if (inet_pton(AF_INET6, start, v6) != 1) return 0;
+    static const unsigned char mapped[12] = {0,0,0,0,0,0,0,0,0,0,0xff,0xff};
+    if (!memcmp(v6, mapped, 12)) memcpy(address, v6 + 12, 4);
+    else {
+        uint32_t h = 2166136261u;
+        for (int i = 0; i < 8; i++) h = (h ^ v6[i]) * 16777619u;
+        *address = htonl(0xf0000000u | (h & 0x0fffffffu));
+    }
+    return 1;
+}
+
+/* The nearest address that is not a trusted proxy, reading X-Forwarded-For from its end. */
+static void find_visitor(Arrived *a, const char *end) {
+    const char *lines[32], *stops[32];
+    int n = 0;
+    for (const char *p = a->data.p; p && p < end; p = strstr(p, "\r\n"), p = p ? p + 2 : NULL)
+        if (!strncasecmp(p, "X-Forwarded-For:", 16)) {
+            a->forwarded = 1;
+            if (n == 32) return;
+            lines[n] = p + 16;
+            stops[n++] = strstr(p, "\r\n");
+        } else if (!strncasecmp(p, "Forwarded:", 10) || !strncasecmp(p, "X-Real-IP:", 10)) a->forwarded = 1;
+    uint32_t visitor = a->address;
+    while (n-- && trusted_proxy(visitor)) {
+        const char *stop = stops[n];
+        while (trusted_proxy(visitor)) {
+            const char *from = stop;
+            while (from > lines[n] && from[-1] != ',') from--;
+            if (!read_address(from, (size_t)(stop - from), &visitor)) { a->address = visitor; return; }
+            if (from == lines[n]) break;
+            stop = from - 1;
+        }
+    }
+    a->address = visitor;
+}
+
 static int within_rate(uint32_t address) {
+    if (!rate_refill) return 1;
     static struct Bucket { uint32_t address; double at, tokens; } buckets[1024];
+    double burst = rate_refill * 4;
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     double now = t.tv_sec + t.tv_nsec / 1e9;
@@ -949,15 +1065,22 @@ static int within_rate(uint32_t address) {
     }
     if (i == 1024) {
         i = oldest;
-        buckets[i] = (struct Bucket){address, now, 120};
+        buckets[i] = (struct Bucket){address, now, burst};
     }
     struct Bucket *b = &buckets[i];
-    b->tokens = fmin(120, b->tokens + fmax(0, now - b->at) * 30);
+    b->tokens = fmin(burst, b->tokens + fmax(0, now - b->at) * rate_refill);
     b->at = now;
     int ok = b->tokens >= 1;
     if (ok) b->tokens -= 1;
     pthread_mutex_unlock(&mu);
     return ok;
+}
+
+static int refuse_over_rate(Arrived *a) {
+    if (within_rate(a->address)) return 0;
+    record_request("", "", 429, 0, a->started);
+    refuse_connection(a->fd, a->ssl, "429 Too Many Requests", "Retry-After: 1\r\n");
+    return 1;
 }
 
 static void redirect_to_https(pl_socket fd, const char *request, double started) {
@@ -1018,11 +1141,8 @@ static int read_request(Arrived *a) {
             }
         }
     }
-    if (!within_rate(a->address)) {
-        record_request("", "", 429, 0, a->started);
-        refuse_connection(a->fd, a->ssl, "429 Too Many Requests", "Retry-After: 1\r\n");
-        return 0;
-    }
+    int behind_proxy = trusted_proxy(a->address);
+    if (!behind_proxy && refuse_over_rate(a)) return 0;
     char chunk[8192];
     char *end = NULL;
     while (!end && a->data.n < 65536) {
@@ -1043,6 +1163,8 @@ static int read_request(Arrived *a) {
         redirect_to_https(a->fd, a->data.p, a->started);
         return 0;
     }
+    find_visitor(a, end);
+    if (behind_proxy && refuse_over_rate(a)) return 0;
     int length = 0, invalid = 0;
     for (char *p = a->data.p; p < end; p = strstr(p, "\r\n") + 2) {
         if (!strncasecmp(p, "Transfer-Encoding:", 18)) invalid = 1;
@@ -1472,6 +1594,7 @@ static int take_request(void) {
         client = a->fd;
         rq->ssl = a->ssl;
         rq->address = a->address;
+        rq->forwarded = a->forwarded;
         rq->started = a->started;
         rq->rule_line = 0;
         rq->visitor_zone = NULL;
@@ -1567,7 +1690,7 @@ void pl_rules_lock(int32_t kind) {
 static void (*rules)(void);
 
 static int may_read_metrics(void) {
-    if (!metrics_token || !*metrics_token) return (ntohl(rq->address) >> 24) == 127;
+    if (!metrics_token || !*metrics_token) return !rq->forwarded && (ntohl(rq->address) >> 24) == 127;
     const char *token = pl_request_header("Authorization");
     if (strncmp(token, "Bearer ", 7)) return 0;
     token += 7;

@@ -1874,14 +1874,13 @@ class Interpreter:
         import socket
         import signal
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-        from .operations import Operations
+        from .operations import Admission, Operations
         rules = threading.Lock()
         self.csrf_key = secrets.token_bytes(32)
         self.signin_attempts = {}
         tls = getattr(self, "tls", None)
-        admission = threading.Lock()
+        admission = Admission(lambda message: self.fail_as("site", message))
         slots = threading.BoundedSemaphore(256)
-        rates = {}
         done = threading.Event()
         changed = threading.Condition()     # what every visitor shares was changed: open pages hear it
         answered = [0]
@@ -1922,14 +1921,8 @@ class Interpreter:
             def answer(self, method):
                 from .uploads import MAX_BODY
                 now = time.monotonic()
-                with admission:
-                    address = self.client_address[0]
-                    if address not in rates and len(rates) >= 1024:
-                        rates.pop(min(rates, key=lambda key: rates[key][1]))
-                    old, at = rates.get(address, (120, now))
-                    available = min(120, old + (now - at) * 30)
-                    rates[address] = (available - 1 if available >= 1 else available, now)
-                if available < 1:
+                address = admission.visitor(self.client_address[0], self.headers)
+                if not admission.admit(address, now):
                     ops.request(method, self.path, 429, time.monotonic() - now, 0)
                     self.send_response(429)
                     self.send_header("Retry-After", "1")
@@ -1960,7 +1953,7 @@ class Interpreter:
                         incoming = self.headers.get_all("traceparent", [])
                         with trace_span("http.server", incoming[0].strip(" \t") if len(incoming) == 1 else "") as trace:
                             status, headers, text = interp.web_request(method, self.path, body, self.headers.get("Cookie", ""),
-                                                                       self.headers, self.client_address[0])
+                                                                       self.headers, address)
                             trace["error"] = status >= 400
                             ops.request(method, self.path, status, time.monotonic() - now, interp.ctx.get("rule_line", 0))
                     except ExitSignal:

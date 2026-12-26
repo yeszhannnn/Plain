@@ -649,7 +649,8 @@ named `_csrf`. For built-in HTTPS, write
 (or `the site uses HTTPS …`). Set `PLAIN_PUBLIC_ORIGIN` to the public HTTPS origin for redirects.
 
 Sites serve `/health` and protected `/metrics`. Set `PLAIN_LOG_FORMAT=json` for structured request
-logs and `PLAIN_LOG_LEVEL` to filter them. SIGTERM or SIGINT drains active requests before exiting.
+logs and `PLAIN_LOG_LEVEL` to filter them. Behind a reverse proxy set `PLAIN_TRUSTED_PROXIES=127.0.0.1` (its
+address), or every visitor shares one request limit. SIGTERM or SIGINT drains active requests before exiting.
 Use `plain deploy app.eng user@host` to build a site and install it as a Linux systemd service over SSH.
 
 For a function or library without screens, write `test "Square": expect the square of 3 to be 9.`
