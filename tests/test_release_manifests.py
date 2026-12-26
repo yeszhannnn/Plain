@@ -20,28 +20,50 @@ TARGETS = {"aarch64-macos": ("arm64", ".tar.gz"),
            "x86_64-windows": ("windows.exe", ".zip"), "aarch64-windows": ("windows-arm64.exe", ".zip")}
 
 
+def toolchain_fixture_files(target):
+    # Presence controls, not real compiler resources or a functioning GC.
+    relative = ["gc/include/gc.h", "gc/include/gc_config_macros.h", "gc/include/gc_version.h",
+                "gc/include/gc_pthread_redirects.h", "zig/lib/std/std.zig", "zig/lib/compiler_rt.zig",
+                "zig/lib/include/stdint.h"]
+    if target.endswith("windows"):
+        relative += ["zig/lib/libc/include/any-windows-any/windows.h", "zig/lib/libc/mingw/crt/crtexe.c"]
+    else:
+        relative += ["zig/lib/libc/include/any-macos-any/stdio.h", "zig/lib/libc/darwin/libSystem.tbd"]
+    return {"lib/plain/"+name:b"fixture only: not a toolchain resource\n" for name in relative}
+
+
+def pack_fixture(directory, tag, target, executable_directory, *, omit=None, empty=None, nonexec=None, binaries=None):
+    binary, suffix = TARGETS[target]
+    folder = f"plain-{tag}-{target}"
+    path = directory / (folder + suffix)
+    binary_bytes = (executable_directory / binary).read_bytes()
+    extension = ".exe" if target.endswith("windows") else ""
+    files = {f"bin/plain{extension}": binary_bytes,
+             f"lib/plain/zig/zig{extension}": binary_bytes,
+             "lib/plain/gc/lib/libgc.a": b"fixture only: not Boehm GC\n",
+             **toolchain_fixture_files(target)}
+    if binaries:
+        files.update(binaries)
+    if omit:
+        del files[omit]
+    if empty:
+        files[empty]=b""
+    if suffix == ".zip":
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+            for name, payload in files.items():
+                archive.writestr(f"{folder}/{name}", payload)
+    else:
+        with tarfile.open(path, "w:gz") as archive:
+            for name, payload in files.items():
+                entry = tarfile.TarInfo(f"{folder}/{name}")
+                entry.size = len(payload)
+                entry.mode = 0o644 if name==nonexec else 0o755
+                archive.addfile(entry, io.BytesIO(payload))
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def build_fixture(directory, tag, executable_directory):
-    hashes = {}
-    for target, (binary, suffix) in TARGETS.items():
-        folder = f"plain-{tag}-{target}"
-        path = directory / (folder + suffix)
-        binary_bytes = (executable_directory / binary).read_bytes()
-        extension = ".exe" if target.endswith("windows") else ""
-        files = {f"{folder}/bin/plain{extension}": binary_bytes,
-                 f"{folder}/lib/plain/zig/zig{extension}": binary_bytes,
-                 f"{folder}/lib/plain/gc/lib/libgc.a": b"fixture only: not Boehm GC\n"}
-        if suffix == ".zip":
-            with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
-                for name, payload in files.items():
-                    archive.writestr(name, payload)
-        else:
-            with tarfile.open(path, "w:gz") as archive:
-                for name, payload in files.items():
-                    entry = tarfile.TarInfo(name)
-                    entry.size = len(payload)
-                    entry.mode = 0o755
-                    archive.addfile(entry, io.BytesIO(payload))
-        hashes[target] = hashlib.sha256(path.read_bytes()).hexdigest()
+    hashes = {target:pack_fixture(directory, tag,target,executable_directory) for target in TARGETS}
     return {"schema": 1, "tag": tag, "download_base": "https://packages.example.invalid/test/releases",
             "sha256": hashes}
 
@@ -148,31 +170,48 @@ class ReleaseManifests(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_misidentified_windows_architecture_fails(self):
-        archive = self.artifacts / f"plain-{TAG}-aarch64-windows.zip"
-        folder = f"plain-{TAG}-aarch64-windows"
-        with zipfile.ZipFile(archive, "w") as z:
-            z.write(self.fixture / "windows.exe", f"{folder}/bin/plain.exe")
-            z.write(self.fixture / "windows-arm64.exe", f"{folder}/lib/plain/zig/zig.exe")
-            z.writestr(f"{folder}/lib/plain/gc/lib/libgc.a", b"fixture")
-        self.expected["sha256"]["aarch64-windows"] = hashlib.sha256(archive.read_bytes()).hexdigest()
+        target="aarch64-windows"
+        self.expected["sha256"][target] = pack_fixture(self.artifacts,TAG,target,self.fixture,
+            binaries={"bin/plain.exe":(self.fixture/"windows.exe").read_bytes()})
         self.save()
         self.assertIn("unexpected Windows executable architecture", self.run_manifest(1)["error"])
         self.assertFalse(self.output.exists())
 
     def test_misidentified_macos_architecture_fails(self):
-        archive = self.artifacts / f"plain-{TAG}-aarch64-macos.tar.gz"
-        folder = f"plain-{TAG}-aarch64-macos"
-        with tarfile.open(archive, "w:gz") as tf:
-            for name, data in (("bin/plain", (self.fixture / "x86_64").read_bytes()),
-                               ("lib/plain/zig/zig", (self.fixture / "arm64").read_bytes()),
-                               ("lib/plain/gc/lib/libgc.a", b"fixture")):
-                entry = tarfile.TarInfo(f"{folder}/{name}")
-                entry.size = len(data)
-                tf.addfile(entry, io.BytesIO(data))
-        self.expected["sha256"]["aarch64-macos"] = hashlib.sha256(archive.read_bytes()).hexdigest()
+        target="aarch64-macos"
+        self.expected["sha256"][target] = pack_fixture(self.artifacts,TAG,target,self.fixture,
+            binaries={"bin/plain":(self.fixture/"x86_64").read_bytes()})
         self.save()
         self.assertIn("unexpected macOS executable architecture", self.run_manifest(1)["error"])
         self.assertFalse(self.output.exists())
+
+    def test_digest_matching_missing_core_build_resource_is_rejected(self):
+        for target in TARGETS:
+            for member in sorted(toolchain_fixture_files(target)):
+                with self.subTest(target=target,member=member):
+                    self.expected["sha256"][target] = pack_fixture(self.artifacts,TAG,target,self.fixture,omit=member)
+                    self.save()
+                    self.assertIn(member,self.run_manifest(1)["error"])
+                    self.assertFalse(self.output.exists())
+            self.expected["sha256"][target] = pack_fixture(self.artifacts,TAG,target,self.fixture)
+            self.save()
+
+    def test_digest_matching_empty_toolchain_resource_is_rejected(self):
+        target="x86_64-windows"
+        member="lib/plain/gc/include/gc.h"
+        self.expected["sha256"][target] = pack_fixture(self.artifacts,TAG,target,self.fixture,empty=member)
+        self.save()
+        self.assertIn(member,self.run_manifest(1)["error"])
+        self.assertFalse(self.output.exists())
+
+    def test_macos_binary_requires_execute_permission(self):
+        target="aarch64-macos"
+        for member in ("bin/plain","lib/plain/zig/zig"):
+            with self.subTest(member=member):
+                self.expected["sha256"][target] = pack_fixture(self.artifacts,TAG,target,self.fixture,nonexec=member)
+                self.save()
+                self.assertIn("execute permission",self.run_manifest(1)["error"])
+                self.assertFalse(self.output.exists())
 
     def test_digest_matching_unsafe_zip_is_rejected(self):
         archive = self.artifacts / f"plain-{TAG}-x86_64-windows.zip"
@@ -192,6 +231,19 @@ class ReleaseManifests(unittest.TestCase):
                 self.run_manifest(1)
                 self.assertFalse(self.output.exists())
 
+    def test_digest_matching_nul_zip_member_is_rejected(self):
+        target = "x86_64-windows"
+        archive = self.artifacts / f"plain-{TAG}-{target}.zip"
+        with zipfile.ZipFile(archive, "a") as z:
+            z.writestr(f"plain-{TAG}-{target}/extraXsuffix", b"fixture")
+        raw = archive.read_bytes()
+        self.assertEqual(raw.count(b"extraXsuffix"), 2)
+        archive.write_bytes(raw.replace(b"extraXsuffix", b"extra\0suffix"))
+        self.expected["sha256"][target] = hashlib.sha256(archive.read_bytes()).hexdigest()
+        self.save()
+        self.assertIn("unsupported member", self.run_manifest(1)["error"])
+        self.assertFalse(self.output.exists())
+
     def test_never_replaces_an_existing_destination(self):
         self.output.mkdir()
         existing = self.output / "keep.txt"
@@ -199,6 +251,26 @@ class ReleaseManifests(unittest.TestCase):
         self.run_manifest(1)
         self.assertEqual(list(self.output.iterdir()), [existing])
         self.assertEqual(existing.read_text(), "preserve me")
+
+
+class LegacyWindowsPackageLayout(unittest.TestCase):
+    def test_real_legacy_zip_has_required_resources(self):
+        fixture = os.environ.get("PLAIN_MANIFEST_LEGACY_WINDOWS_ZIP")
+        if not fixture:
+            self.skipTest("set PLAIN_MANIFEST_LEGACY_WINDOWS_ZIP to the verified legacy ZIP")
+        path = Path(fixture)
+        self.assertEqual(path.name, "plain-v0.4.3-x86_64-windows.zip")
+        with path.open("rb") as stream:
+            self.assertEqual(hashlib.file_digest(stream,"sha256").hexdigest(),
+                "795c0fade1496efdd8f7246d99f547a692cbd68c5ceba11572595829bcf6c483")
+            stream.seek(0)
+            sys.path.insert(0,str(ROOT/"tools"))
+            try:
+                from release_manifests import check_layout
+                check_layout(stream,path.stem,True)
+            finally:
+                sys.path.pop(0)
+
 
 
 def _refs(node):

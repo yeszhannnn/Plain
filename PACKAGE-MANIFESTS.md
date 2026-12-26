@@ -28,7 +28,14 @@ Example inventory shape (real digests must come from the same reviewed release b
 Required names are `plain-<tag>-aarch64-macos.tar.gz`, `plain-<tag>-x86_64-macos.tar.gz`
 and both `plain-<tag>-x86_64-windows.zip` and `plain-<tag>-aarch64-windows.zip`. These contain a matching top-level release
 directory and its `bin/plain[.exe]`, `lib/plain/zig/zig[.exe]` and
-`lib/plain/gc/lib/libgc.a`. The current Windows release workflow emits a
+`lib/plain/gc/lib/libgc.a`. The layout gate also requires nonempty
+`gc/include/gc.h` and its bundled version, configuration and pthread redirect
+headers; the pinned Zig distribution's standard library, compiler runtime and
+C headers; and platform-specific resource markers (Windows headers and
+MinGW CRT source, or macOS headers and Darwin libSystem stub). The macOS
+Plain and Zig files must have owner execute permission. These are checks
+of presence, type and permission, not proof that every resource is correct
+or that a manager-installed compiler can execute. The current Windows release workflow emits a
 `.tar.gz` for the standalone installer. Prepare a separate ZIP from its same
 trusted staging directory for the two managers, preserving relative paths and
 hashing the ZIP bytes. The converter requires the original tarball SHA-256 sidecar,
@@ -84,7 +91,8 @@ cross-linked Mach-O ARM64/x64 and Windows x64 PE-format test executables and the
 existing ARM64 Plain harmless-program cross-build probe (PE32+, machine ARM64,
 SHA-256 `efb1cf244fd3aeb8d3d28cac7e59fba627e55050e4bef3e817b7d4adbd971d8a`).
 The synthetic packages place the same architecture-specific executable in both
-Plain and Zig slots and use a placeholder GC file. They are not signed releases,
+Plain and Zig slots and use placeholder GC/library/header resources solely
+for layout testing. They are not signed releases,
 full Plain compiler/toolchain packages, or executions on target OS.
 
 To reproduce a format-only fixture set with local cross compilers:
@@ -116,6 +124,30 @@ on both architectures, preserving the original tarball and legacy checksum;
 existing ZIP/checksum files were not overwritten and a missing or mismatched legacy digest refused conversion. Changing the tag changed all
 three package-manager definitions. The generated manifests use the reserved
 `.invalid` fixture URI.
+
+The resource markers match the current release workflow's pinned upstream
+toolchains. Read-only archive listings of Zig 0.14.1 for both macOS targets
+and the two Windows ziglang wheels were verified against the workflow SHA-256
+pins; the common Zig resources and each target-specific resource were
+nonempty. The pinned Boehm GC 8.2.8 source archive has all four checked
+headers, and the build script copies them. The Mac packaging trim removes
+Windows/MinGW and WASI resources, not the Mac resource markers checked here.
+These upstream layout checks do not verify a built Mac Plain archive or
+native execution; if the release workflow changes its toolchain layout,
+recheck these gates against the new pinned distributions.
+
+The strengthened layout regression rejects a matching-checksum archive
+with each individual core build resource missing (both Windows and both
+macOS architectures), an empty GC header, or a macOS Plain/Zig executable
+without owner execute permission. The previously generated manifest bytes
+still validate against the pinned primary WinGet and Scoop schemas; both
+write and dry run reject invalid layouts before producing output. A known
+real legacy v0.4.3 Windows x64 ZIP passes the strengthened layout check,
+without requiring new release metadata that was absent in older archives.
+Set `PLAIN_MANIFEST_LEGACY_WINDOWS_ZIP` to that verified ZIP (SHA-256
+`795c0fade1496efdd8f7246d99f547a692cbd68c5ceba11572595829bcf6c483`)
+to rerun the optional offline control. This is not a native package-manager
+install or an all-platform release verification.
 
 Run the conversion tests separately: `python3 -B -m unittest discover -s tests -p test_windows_release_zip.py -v`.
 

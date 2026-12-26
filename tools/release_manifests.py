@@ -73,20 +73,33 @@ def archive_entries(stream, windows):
             for member in archive.infolist():
                 kind = stat.S_IFMT(member.external_attr >> 16)
                 permitted = (kind in (0, stat.S_IFDIR if member.is_dir() else stat.S_IFREG)
+                             and member.orig_filename == member.filename
                              and not (member.flag_bits & 1))
-                yield member.filename.removesuffix("/"), member.is_dir(), permitted, member.file_size
+                yield (member.filename.removesuffix("/"), member.is_dir(), permitted,
+                       member.file_size, member.external_attr >> 16)
     else:
         with tarfile.open(fileobj=stream, mode="r:gz") as archive:
             for member in archive:
-                yield member.name, member.isdir(), member.isfile() or member.isdir(), member.size
+                yield member.name, member.isdir(), member.isfile() or member.isdir(), member.size, member.mode
 
 
 def check_layout(stream, folder, windows):
     exe = ".exe" if windows else ""
-    required = {f"{folder}/bin/plain{exe}", f"{folder}/lib/plain/zig/zig{exe}",
-                f"{folder}/lib/plain/gc/lib/libgc.a"}
+    executables = {f"{folder}/bin/plain{exe}", f"{folder}/lib/plain/zig/zig{exe}"}
+    # Toolchain::command adds gc/include, and the bundled Zig's cc driver
+    # needs its own compiler and platform-library resources. Presence of
+    # the two executables alone cannot establish a usable portable install.
+    # These markers are present in the pinned release distribution, not an
+    # exhaustive attempt to verify every header or object in the toolchain.
+    common = ("gc/lib/libgc.a", "gc/include/gc.h", "gc/include/gc_config_macros.h",
+              "gc/include/gc_version.h", "gc/include/gc_pthread_redirects.h",
+              "zig/lib/std/std.zig", "zig/lib/compiler_rt.zig", "zig/lib/include/stdint.h")
+    platform = (("zig/lib/libc/include/any-windows-any/windows.h", "zig/lib/libc/mingw/crt/crtexe.c")
+                if windows else
+                ("zig/lib/libc/include/any-macos-any/stdio.h", "zig/lib/libc/darwin/libSystem.tbd"))
+    required = executables | {f"{folder}/lib/plain/{member}" for member in common + platform}
     entries, paths, total = {}, [], 0
-    for i, (path, directory, permitted, size) in enumerate(archive_entries(stream, windows), 1):
+    for i, (path, directory, permitted, size, mode) in enumerate(archive_entries(stream, windows), 1):
         total += size
         demand(i <= MAX_ENTRIES and total <= MAX_CONTENT, "archive member inventory exceeds bounded layout")
         demand(permitted, "archive contains an unsupported member or path")
@@ -97,8 +110,10 @@ def check_layout(stream, folder, windows):
         entries[key] = directory
         if path in required:
             demand(not directory and size > 0, f"bundled member is not a nonempty file: {path}")
+            if not windows and path in executables:
+                demand(mode & stat.S_IXUSR, f"macOS bundled executable lacks owner execute permission: {path}")
             required.remove(path)
-    demand(not required, "archive is missing Plain or its bundled toolchain")
+    demand(not required, "archive is missing Plain or its bundled toolchain: " + ", ".join(sorted(required)))
     check_member_tree(paths)
 
 
