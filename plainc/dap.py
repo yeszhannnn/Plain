@@ -172,7 +172,9 @@ class Session:
         return self.ids
 
     def source_path(self, path):
-        return os.path.normcase(os.path.abspath(os.path.join(self.cwd, path)))
+        # launch resolves symlinks, so breakpoints must use the same identity
+        # even when the editor opened the workspace through an alias.
+        return os.path.normcase(os.path.realpath(os.path.join(self.cwd, path)))
 
     def snapshot(self, file, line):
         it = self.it
@@ -308,7 +310,7 @@ class Session:
         requests = args.get("breakpoints", [])
         if not self.program:
             raise ProtocolError("Launch a program before setting breakpoints.")
-        if (not isinstance(src, dict) or not isinstance(src.get("path"), str)
+        if (not isinstance(src, dict) or not isinstance(src.get("path"), str) or "\0" in src["path"]
                 or not isinstance(requests, list) or len(requests) > MAX_BREAKS or any(not isinstance(r, dict) for r in requests)):
             raise ProtocolError("Set breakpoints requires a source path and a bounded breakpoint list.")
         path = self.source_path(src["path"])

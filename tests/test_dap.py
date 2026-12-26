@@ -154,6 +154,36 @@ class DebugAdapter(unittest.TestCase):
                 client.request("disconnect")
                 self.assertEqual(client.process.wait(timeout=5), 0)
 
+    def test_breakpoints_use_the_same_source_through_a_directory_alias(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            actual = work / "source"
+            shutil.copytree(FIXTURE, actual)
+            alias = work / "opened-project"
+            try:
+                alias.symlink_to(actual, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("directory symlinks unavailable")
+            for driver in drivers():
+                with self.subTest(driver=driver):
+                    client = self.connect(driver, alias / "main.eng")
+                    self.assertTrue(self.break_at(client, alias / "main.eng", [2])[0]["verified"])
+                    self.assertIn("source path", client.request("setBreakpoints", {"source": {"path": "bad\0source"}, "breakpoints": [{"line": 2}]}, ok=False))
+                    # Removing the same source's breakpoints from its other
+                    # spelling must remove them, not leave a stale stop.
+                    self.assertEqual(self.break_at(client, actual / "main.eng", []), [])
+                    self.assertTrue(self.break_at(client, alias / "leaf.eng", [3])[0]["verified"])
+                    client.request("configurationDone")
+                    self.assertEqual(client.event("stopped")["reason"], "breakpoint")
+                    frames = client.request("stackTrace")["stackFrames"]
+                    self.assertEqual(Path(frames[0]["source"]["path"]).resolve(), (actual / "leaf.eng").resolve())
+                    self.assertEqual(frames[0]["line"], 3)
+                    scope = client.request("scopes", {"frameId": frames[0]["id"]})["scopes"][0]["variablesReference"]
+                    values = {v["name"]: v["value"] for v in client.request("variables", {"variablesReference": scope})["variables"]}
+                    self.assertEqual(values["subtotal"], "9")
+                    client.request("disconnect", {"terminateDebuggee": True})
+                    self.assertEqual(client.process.wait(timeout=5), 0)
+
     def test_uncaught_error_keeps_imported_frame_and_locals(self):
         for driver in drivers():
             with self.subTest(driver=driver), tempfile.TemporaryDirectory() as temporary:
