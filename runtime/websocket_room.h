@@ -119,12 +119,13 @@ static size_t ws_frame(unsigned char *out,unsigned op,const unsigned char *data,
 static int ws_write(pl_socket fd,const unsigned char *data,size_t n,double until){
     while(n){
         if(monotonic_seconds()>=until)return 0;
-        ssize_t got=send(fd,data,n,MSG_NOSIGNAL);
+        ptrdiff_t got=pl_socket_send(fd,data,n);
         if(got>0){data+=got;n-=(size_t)got;continue;}
-        if(got<0&&errno==EINTR)continue;
-        if(got<0&&(errno==EAGAIN||errno==EWOULDBLOCK)){
-            struct pollfd f={fd,POLLOUT,0};
-            if(poll(&f,1,30)<0&&errno!=EINTR)return 0;
+        int error=got<0?pl_socket_last_error():PL_SOCKET_OK;
+        if(error==PL_SOCKET_INTERRUPTED)continue;
+        if(error==PL_SOCKET_AGAIN){
+            short events;
+            if(pl_socket_wait(fd,1,30,&events)<0&&pl_socket_last_error()!=PL_SOCKET_INTERRUPTED)return 0;
             continue;
         }
         return 0;
@@ -192,13 +193,16 @@ static void *ws_peer(void *arg){
             size_t made=ws_frame(out,next.op,next.data,next.n);
             if(!ws_write(fd,out,made,now+1))break;
         }
-        struct pollfd watch={fd,POLLIN,0};
-        int rc=poll(&watch,1,queued?0:25);
-        if(rc<0){if(errno==EINTR)continue;break;}
+        short events;
+        int rc=pl_socket_wait(fd,0,queued?0:25,&events);
+        if(rc<0){if(pl_socket_last_error()==PL_SOCKET_INTERRUPTED)continue;break;}
         if(!rc)continue;
-        if(!(watch.revents&POLLIN)||n==sizeof in)break;
-        ssize_t got=recv(fd,in+n,sizeof in-n,0);
-        if(got<0&&(errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR))continue;
+        if(!(events&POLLIN)||n==sizeof in)break;
+        ptrdiff_t got=pl_socket_receive(fd,in+n,sizeof in-n,0);
+        if(got<0){
+            int error=pl_socket_last_error();
+            if(error==PL_SOCKET_AGAIN||error==PL_SOCKET_INTERRUPTED)continue;
+        }
         if(got<=0)break;
         last=monotonic_seconds();
         if(!n)partial=last;
@@ -260,15 +264,15 @@ static char *ws_open(const char *room,int account){
     WsPeer *slot=NULL;
     if(!ws_stopping)for(int i=0;i<WS_CLIENTS;i++)if(!ws_peers[i].used){slot=&ws_peers[i];break;}
     if(!slot){pthread_mutex_unlock(&ws_mu);return ws_error(503,"{\"error\":\"WebSocket capacity full\"}");}
-    int flags=fcntl(client,F_GETFL);
-    if(flags<0||fcntl(client,F_SETFL,flags|O_NONBLOCK)<0){
+    /* Accepted HTTP connections are blocking until their streaming handoff. */
+    if(pl_socket_nonblocking(client,1)<0){
         pthread_mutex_unlock(&ws_mu);return ws_error(503,"{\"error\":\"WebSocket unavailable\"}");
     }
     *slot=(WsPeer){.used=1,.fd=client,.visitor=rq->visitor,.account=account};
     memcpy(slot->room,room,rn+1);ws_accept_key(slot->accept,key);
     pthread_t t;
     if(pthread_create(&t,NULL,ws_peer,slot)){
-        *slot=(WsPeer){0};(void)fcntl(client,F_SETFL,flags);
+        *slot=(WsPeer){0};(void)pl_socket_nonblocking(client,0);
         pthread_mutex_unlock(&ws_mu);return ws_error(503,"{\"error\":\"WebSocket unavailable\"}");
     }
     pthread_detach(t);
