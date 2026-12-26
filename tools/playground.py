@@ -179,7 +179,10 @@ def examples():
         if os.path.exists(path):
             with open(path, encoding="utf-8") as f:
                 source = f.read()
-            given = open(inp, encoding="utf-8").read() if os.path.exists(inp) else ""
+            given = ""
+            if os.path.exists(inp):
+                with open(inp, encoding="utf-8") as f:
+                    given = f.read()
             out.append({"name": name, "source": source, "input": given})
     return out
 

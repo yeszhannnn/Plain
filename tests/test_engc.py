@@ -4250,6 +4250,29 @@ globalThis.onmessage({ data: { wasm: wasm.buffer.slice(wasm.byteOffset, wasm.byt
         self.assertIn("can't use other files", self.ask('use "secret.eng".\n', "build")["message"])
         self.assertIn("can't", self.ask('fetch "http://example.com" into page.\nsay page.\n', "build")["message"])
 
+    def test_example_input_file_is_closed(self):
+        import urllib.request
+        from unittest.mock import patch
+        opened = []
+        def track(path, *args, **kwargs):
+            f = open(path, *args, **kwargs)
+            if os.path.basename(path) == "quiz.input":
+                opened.append(f)
+            return f
+        try:
+            with patch.object(self.pg, "open", track, create=True):
+                with urllib.request.urlopen(self.base + "/api/examples") as r:
+                    self.assertEqual(r.status, 200)
+                    examples = json.load(r)
+            quiz = next(item for item in examples if item["name"] == "quiz")
+            with open(os.path.join(EX, "quiz.input"), encoding="utf-8") as f:
+                self.assertEqual(quiz["input"], f.read())
+            self.assertEqual(len(opened), 1)
+            self.assertTrue(opened[0].closed, "example input file left open")
+        finally:
+            for f in opened:
+                f.close()
+
     def test_pages(self):
         import urllib.request, urllib.error
         for path in ["/", "/playground", "/guide", "/spec", "/runner.js", "/api/examples", "/zoneinfo/Europe/Berlin"]:
