@@ -44,6 +44,7 @@ def prepare(tag, target, archive, trusted_sha, identity, notary_profile, destina
             payload = destination / "root"
             package_home = payload / PREFIX
             package_home.mkdir(parents=True)
+            directories = {package_home}
             with gzip.open(snapshot, "rb") as source, tempfile.TemporaryFile() as decompressed:
                 total = 0
                 while chunk := source.read(1 << 20):
@@ -53,11 +54,20 @@ def prepare(tag, target, archive, trusted_sha, identity, notary_profile, destina
                 decompressed.seek(0)
                 with tarfile.open(fileobj=decompressed, mode="r:") as tar:
                     for item in tar:
-                        if item.isdir():
+                        if item.name == root:
+                            demand(item.isdir(), "invalid archive root")
                             continue
-                        demand(item.isfile() and item.name in inventory, "unexpected payload member")
                         relative = item.name.removeprefix(root + "/")
                         path = package_home / relative
+                        for parent in path.parents:
+                            if parent == package_home:
+                                break
+                            directories.add(parent)
+                        if item.isdir():
+                            directories.add(path)
+                            path.mkdir(parents=True, exist_ok=True)
+                            continue
+                        demand(item.isfile() and item.name in inventory, "unexpected payload member")
                         path.parent.mkdir(parents=True, exist_ok=True)
                         with tar.extractfile(item) as src, path.open("xb") as out:
                             shutil.copyfileobj(src, out)
@@ -68,6 +78,8 @@ def prepare(tag, target, archive, trusted_sha, identity, notary_profile, destina
                     with path.open("rb") as f:
                         actual[root + "/" + path.relative_to(package_home).as_posix()] = digest(f)
             demand(actual == inventory, "staged payload inventory mismatch")
+            demand({package_home, *(p for p in package_home.rglob("*") if p.is_dir())} == directories,
+                   "staged directory inventory mismatch")
             for executable in ("bin/plain", "lib/plain/zig/zig"):
                 demand((package_home / executable).stat().st_mode & 0o111, "missing executable mode")
             link = payload / LINK
@@ -91,6 +103,8 @@ def prepare(tag, target, archive, trusted_sha, identity, notary_profile, destina
             ET.ElementTree(distribution).write(destination / "Distribution.xml", encoding="utf-8", xml_declaration=True)
             name = f"plain-{tag}-{target}.pkg"
             plan = {"status": "source-only", "archive_sha256": checksum, "inventory": inventory,
+                    "directories": sorted(root + ("/" + p.relative_to(package_home).as_posix()
+                                                  if p != package_home else "") for p in directories),
                     "identifier": IDENTIFIER, "architecture": ARCHES[target], "version": version,
                     "install_prefix": "/" + PREFIX, "link": "/" + LINK,
                     "commands": [

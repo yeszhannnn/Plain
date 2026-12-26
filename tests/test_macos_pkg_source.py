@@ -24,7 +24,7 @@ def fixture(arch):
 
 
 class PrepareTests(unittest.TestCase):
-    def archive(self, directory, target, actual, extra=b"payload"):
+    def archive(self, directory, target, actual, extra=b"payload", empty_dirs=()):
         root = f"plain-v1.0.0-{target}"
         path = directory / (root + ".tar.gz")
         binary = fixture(actual)
@@ -39,6 +39,11 @@ class PrepareTests(unittest.TestCase):
                 entry.size = len(data)
                 entry.mode = 0o755 if name in ("bin/plain", "lib/plain/zig/zig") else 0o644
                 tar.addfile(entry, io.BytesIO(data))
+            for name in empty_dirs:
+                entry = tarfile.TarInfo(root + "/" + name)
+                entry.type = tarfile.DIRTYPE
+                entry.mode = 0o755
+                tar.addfile(entry)
         checksum = hashlib.sha256(path.read_bytes()).hexdigest()
         path.with_name(path.name + ".sha256").write_text(f"{checksum}  {path.name}\n")
         return path, checksum
@@ -86,6 +91,21 @@ class PrepareTests(unittest.TestCase):
                     if not directory.is_symlink() and directory.is_dir():
                         self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o755, str(directory))
                 self.assertEqual(stat.S_IMODE((payload/"usr/local/bin/plain").stat().st_mode), 0o755)
+
+    def test_empty_archive_directory_is_preserved(self):
+        for target, actual in (("x86_64-macos", "x86_64"), ("aarch64-macos", "arm64")):
+            with tempfile.TemporaryDirectory() as temp:
+                d = pathlib.Path(temp)
+                p, checksum = self.archive(d, target, actual, empty_dirs=("optional-empty/nested",))
+                prepare("v1.0.0", target, p, checksum, "Developer ID Installer: TEST", "test", d/"stage")
+                prefix = d/"stage/root/usr/local/libexec/plain"
+                self.assertTrue((prefix/"optional-empty/nested").is_dir())
+                self.assertEqual(list((prefix/"optional-empty/nested").iterdir()), [])
+                plan = json.loads((d/"stage/plan.json").read_text())
+                root = f"plain-v1.0.0-{target}"
+                self.assertIn(root+"/optional-empty", plan["directories"])
+                self.assertIn(root+"/optional-empty/nested", plan["directories"])
+                self.assertEqual(len(plan["inventory"]), 6)
 
     def test_same_size_payload_change_rehashed_sidecar(self):
         with tempfile.TemporaryDirectory() as temp:
