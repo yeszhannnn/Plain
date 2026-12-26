@@ -83,7 +83,7 @@ def nearest_color(words):
 PIECES = ("repeater", "heading", "title", "card", "progress", "stat", "picture", "link", "button", "box", "choice", "popup",
           "table", "roster", "routemap")
 ICON_PIECES = ("heading", "title", "card", "stat", "link", "button")     # the parts that can have an icon
-PIECE_LIST = ("heading, title, card, table, progress ring, stat, picture, link, button, text box, number box, "
+PIECE_LIST = ("heading, title, card, table, progress ring, stat, picture, QR code, link, button, text box, number box, "
               "decimal box, password box, choice and popup; any other text is shown with show or say")
 
 
@@ -107,7 +107,7 @@ def ink_for(hex6):
 def new_app():
     return {"name": "", "theme": "light", "accent": "#3b82f6", "ink": "#ffffff", "style": "", "component script": "", "nav": [], "line": 0,
             "wide": False, "tables": 0, "badges": {}, "cards": "", "layout": "", "corners": "", "font": "", "nav icons": {},
-            "keeps": {}, "stored": {}, "accounts": None, "email links": False, "providers": [], "only": []}
+            "keeps": {}, "stored": {}, "accounts": None, "email links": False, "two steps": False, "providers": [], "only": []}
 
 
 def heading_of(words):
@@ -236,6 +236,10 @@ def app_sentence(p, toks):
             email_links = len(rest) >= 4 and all(is_word(t, word) for t, word in zip(rest[1:4], ("with", "email", "links")))
             if email_links:
                 rest = rest[:1] + rest[4:]
+            two_steps = len(rest) >= 4 and (rest[1].kind == "AND" if email_links else is_word(rest[1], "with")) and \
+                is_word(rest[2], "two-step") and is_word(rest[3], "sign-in")
+            if two_steps:                      # with two-step sign-in, or: with email links and two-step sign-in
+                rest = rest[:1] + rest[4:]
             roles = []
             if len(rest) > 1:
                 if len(rest) < 4 or not is_word(rest[1], "with") or not is_word(rest[2], "roles", "role"):
@@ -249,7 +253,7 @@ def app_sentence(p, toks):
             if app["accounts"] is not None:
                 p.err("The app has accounts once: keep one of these sentences.")
             app["accounts"] = roles or ["member"]
-            app["email links"] = email_links
+            app["email links"], app["two steps"] = email_links, two_steps
             if email_links and by is not None and only:
                 p.err("Email links are for people with a password: leave them out, or let people sign in with a password too.")
             rest = rest[:1]
@@ -451,6 +455,15 @@ def app_sentence(p, toks):
     if k[0] == "PRINT" and len(toks) >= 2 and toks[0].value == "show" and toks[1].kind == "WORD" and \
             toks[1].value in PIECES:
         return app_piece(p, toks[1:])
+    if k[0] == "PRINT" and len(toks) >= 4 and toks[0].value == "show" and is_word(toks[1], "qr") and \
+            (k[2] == "CODE_OF" or is_word(toks[2], "code") and is_word(toks[3], "of")):       # two words when the program has a name "code"
+        # show a QR code of the address of ticket described as "Your ticket"
+        at = 3 if k[2] == "CODE_OF" else 4
+        cut = next((i for i in range(at + 1, len(toks) - 2) if is_word(toks[i], "described") and is_word(toks[i + 1], "as")), 0)
+        if not cut:
+            p.err('Write it like: show a QR code of "https://example.com" described as "The address of the shop".')
+        return p.at(Eval(Builtin("app_show", [Text("qr"), text_of(p, toks[at:cut], "what the QR code holds"),
+                                              text_of(p, toks[cut + 2:], "what the QR code is for")])))
     if k[0] == "PRINT" and toks[0].value == "show" and as_badge(toks)[1]:      # show the state of shard as a badge
         return p.at(Eval(Builtin("app_show", [Text("badge"), text_of(p, toks[1:-2], "the badge")])))
     return None
@@ -1127,6 +1140,10 @@ def quoted_list(xs):
     return xs[0] if len(xs) == 1 else ", ".join(xs[:-1]) + " and " + xs[-1]
 
 
+# what runtime/account_two_step.eng keeps for a visitor
+STEP_STATE = {"their." + name for name in ("stepemail", "stepuntil", "stepkey", "stepcodes", "stepcode", "steptimes", "stepwho")}
+
+
 def lower(root, p):
     """Replace screens, taps and the start of the app with the rules of a site."""
     from .parser import USER
@@ -1150,6 +1167,14 @@ def lower(root, p):
                     isinstance(x, Var) and x.name in LINK_STATE for e in stmt_exprs(st) for x in walk_expr(e)):
                 fail("Who is signed in is set by signing in only: with email links their email, their role and the names "
                      "their authversion, their stagedconfirmation and their stagedreset can't be changed here.", st)
+    if app["two steps"]:
+        for st in walk_stmts(root):
+            if getattr(st, "file", "") == "accounts.eng":
+                continue
+            if isinstance(st, Assign) and isinstance(st.target, Var) and st.target.name in (USER + "email", USER + "role") or any(
+                    isinstance(x, Var) and x.name in STEP_STATE for e in stmt_exprs(st) for x in walk_expr(e)):
+                fail("Who is signed in is set by signing in only: with two-step sign-in their email, their role and names like "
+                     "their stepemail can't be changed here.", st)
     if len(owned_declarations) > 1:
         fail("Declare at most one owned record collection per app.", owned_declarations[1])
     if owned_declarations:
@@ -1435,8 +1460,6 @@ def lower(root, p):
                If(Cmp("!=", email(), Text("")),
                   [ForEach(acct, p.make_var("accounts"), [If(matches, found)])]),
                If(Cmp("==", seen, Num(0)), [Assign(email(), Text("")), Assign(role(), Text(""))])]
-        if os.environ.get("PLAIN_PRIVATE_MFA_REFRESH") == "1":
-            out = [Eval(Builtin("mfa_refresh", []))]
         for st in walk_stmts(out):
             st.line, st.file = s.line, s.file
         return out
@@ -2214,9 +2237,18 @@ def lower(root, p):
         body = convert(s.body, "tap", None)
         if label == "Sign in" and s.file == "accounts.eng":
             login = var("login", "their login")
-            body += [at(Eval(Builtin("signin_result", [login, Cmp("!=", email(), Text(""))])), s)]
+            right = Cmp("!=", email(), Text(""))
+            if app["two steps"]:                  # the password was right, though the code comes next
+                right = Logic("or", [right, Cmp("!=", var("stepemail", "their stepemail"), Text(""))])
+            body += [at(Eval(Builtin("signin_result", [login, right])), s)]
             locked = at(Assign(popup(), Text("The email or the password is wrong.")), s)
             body = [at(If(Builtin("signin_allowed", [login]), body, [locked]), s)]
+        if label in ("Check the code", "Turn off two-step sign-in") and s.file == "accounts.eng":
+            # five codes in five minutes, like passwords, and counted apart from them
+            who, whose = var("stepwho", "their stepwho"), var("stepemail", "their stepemail") if label == "Check the code" else email()
+            body += [at(Eval(Builtin("signin_result", [who, Cmp("==", var("found", "their found"), Num(1))])), s)]
+            locked = at(Assign(popup(), Text("Too many codes were tried. Wait five minutes and try again.")), s)
+            body = [at(Assign(who, Concat([Text("code for"), whose])), s), at(If(Builtin("signin_allowed", [who]), body, [locked]), s)]
         if checks:                                # the tap does its work only when every box it uses is right
             first.insert(0, at(Assign(wrong(), Num(0)), s))
             body = [at(If(Cmp("==", wrong(), Num(0)), body), s)]

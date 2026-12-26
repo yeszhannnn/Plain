@@ -1131,6 +1131,10 @@ class Parser:
         if self.file == "accounts.eng" and not res:
             if t.value == "linknonce":
                 return [(Builtin("link_nonce", []), i + 1)]
+            if t.value == "stepsecret":
+                return [(Builtin("step_secret", []), i + 1)]
+            if t.value in ("steptime", "stepdigest", "steplink"):
+                return [(Builtin("step_" + t.value[4:], [x]), j) for x, j in self.tight(toks, i + 1)]
             if t.value == "siteorigin":
                 return [(Builtin("site_origin", []), i + 1)]
             if t.value in ("signinaddress", "signinperson"):
@@ -2734,6 +2738,28 @@ UNKNOWN_HASH = ("pbkdf2-sha256$600000$143635bfb56787484c896cab2a11f0ca$"
                 "d5f5ed249b68f4f53fbdcc4dd30eaa01eca425c753905f84797ee54c7b74cbe3")
 
 
+# what an account does once it is signed in, and the same when it has a second step
+SIGNED_IN = """    start a new visit.
+    if their destination is "", set their destination to "/".
+    go to their destination.
+    set their destination to "".
+"""
+CODE_FIRST = """    set their stepemail to "".
+    for every account in the accounts where the email of account is their email and the step secret of account is not "", set their stepemail to their email.
+    if their stepemail is not ""
+      set their email to "".
+      set their role to "".
+      set their stepuntil to (the current time in milliseconds) plus 300000.
+      go to "/enter-code".
+    otherwise
+      start a new visit.
+      if their destination is "", set their destination to "/".
+      go to their destination.
+      set their destination to "".
+    that's all.
+"""
+
+
 def accounts_source(text):
     """the app has accounts (with the roles "admin" and "member"): the screens and taps it adds, as Plain sentences
     (runtime/accounts.eng); None for another sentence."""
@@ -2744,13 +2770,29 @@ def accounts_source(text):
     low = [w.lower() for w in words]
     by = next((i for i in range(len(low) - 1) if low[i:i + 2] == ["signing", "in"]), len(low))
     roles = [w[1:-1] for w in words[:by] if w[0] == '"'] or ["member"]
-    linked = re.match(r'\s*the\s+app\s+has\s+accounts\s+with\s+email\s+links\b', text, re.IGNORECASE)
+    linked = low[3:7] == ["accounts", "with", "email", "links"]
+    k = 7 if linked else 4
+    two_step = low[k:k + 5] in (["with", "two", "step", "sign", "in"], ["and", "two", "step", "sign", "in"]) and (low[k] == "and") == linked
     template = os.path.join(os.path.dirname(ACCOUNTS_FILE), "account_email_links.eng") if linked else ACCOUNTS_FILE
     with open(template, encoding="utf-8") as f:
         src = f.read()
     if by < len(words):
         src = with_providers(src, words[by + 2:], linked)
+    if two_step:
+        src = with_two_steps(src, linked)
     return src.replace("{first role}", roles[0]).replace("{role}", roles[-1]).replace("{unknown}", UNKNOWN_HASH)
+
+
+def with_two_steps(src, linked):
+    """accounts.eng for an app that asks for a code from the phone after the password (runtime/account_two_step.eng)."""
+    with open(os.path.join(os.path.dirname(ACCOUNTS_FILE), "account_two_step.eng"), encoding="utf-8") as f:
+        added = f.read()
+    added = "".join(line[7:] if line[:7] == "{links}" else line for line in added.splitlines(True) if linked or line[:7] != "{links}")
+    src = src.replace("an account has an email,", "an account has an email, a step secret, a step used, a recovery digests,")
+    src = src.replace(SIGNED_IN, CODE_FIRST)
+    src = src.replace('  set their login to their login trimmed in lowercase.\n', '  set their login to their login trimmed in lowercase.\n  set their stepemail to "".\n')
+    src = src.replace('    show a button "Sign out".\n', '    show a link "Two-step sign-in" to the "Two-step sign-in" screen.\n    show a button "Sign out".\n')
+    return src + "\n" + added
 
 
 def with_providers(src, words, linked):

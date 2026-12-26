@@ -54,10 +54,6 @@ char *pl_error_kind(void);
 char *pl_request_header(const char *name);
 char *pl_new_id(const char *prefix);
 int pl_databases_healthy(void) __attribute__((weak));
-#ifdef PL_ACCOUNT_RUNTIME
-int pl_account_app_start(void);
-void pl_account_app_stop(void);
-#endif
 int pl_valid_visitor_zone(const char *name);
 
 static pl_socket server = PL_SOCKET_INVALID;
@@ -489,6 +485,8 @@ static int serve_file(void) {
 static int named;      /* the app is called "...": that name, not the file's */
 void pl_web_name(const char *name) { if (!named) app = pl_strdup(name); }
 void pl_app_name(const char *name) { app = pl_strdup(name); named = 1; }
+
+#include "two_step.h"
 
 /* what makes the site installable on a phone's home screen (values.py: app_manifest, app_icon) */
 static void app_files(void) {
@@ -1733,271 +1731,6 @@ static int may_read_metrics(void) {
 }
 
 void *pl_user_slot(int k);
-#ifdef PL_ACCOUNT_RUNTIME
-int pl_account_app_call(const char *, char *, size_t);
-int pl_account_app_configured(void);
-int pl_account_app_from_environment(void);
-const char *pl_account_signup_role(void);
-#else
-static int pl_account_app_call(const char *input, char *output, size_t capacity) {
-    (void)input; (void)output; (void)capacity; return 0;
-}
-static int pl_account_app_configured(void) { return 0; }
-static int pl_account_app_from_environment(void) { return 0; }
-static const char *pl_account_signup_role(void) { return NULL; }
-#endif
-void pl_new_visit(void);
-int32_t pl_web_is(const char *, const char *);
-int32_t pl_web_csrf(void);
-int32_t pl_body_form_valid(void);
-char *pl_body_form_value(const char *);
-static void random_hex(char out[65]) {
-    unsigned char rnd[32];
-    const char hex[] = "0123456789abcdef";
-    pl_random_bytes(rnd, sizeof rnd);
-    for (size_t i = 0; i < sizeof rnd; ++i) {
-        out[2*i] = hex[rnd[i] >> 4];
-        out[2*i+1] = hex[rnd[i] & 15];
-    }
-    out[64] = 0;
-}
-
-typedef struct {
-    long long visitor;
-    double until;
-    char binding[65], grant[65];
-} MfaVisit;
-
-static int mfa_profile;
-void pl_mfa_enable(void) {
-    if (!pl_account_app_from_environment())
-        pl_fail_kind("site", "The account authority configuration is incomplete.");
-    mfa_profile = 1;
-}
-static MfaVisit mfa_visits[1024];
-static pthread_mutex_t mfa_visits_mu = PTHREAD_MUTEX_INITIALIZER;
-
-static int mfa_call(const char *op, const char *a, const char *b, const char *c, char *out, size_t size) {
-    Buf frame = {0};
-    buf_putc(&frame, '['); json_text(&frame, op);
-    if (a) { buf_putc(&frame, ','); json_text(&frame, a); }
-    if (b) { buf_putc(&frame, ','); json_text(&frame, b); }
-    if (c) { buf_putc(&frame, ','); json_text(&frame, c); }
-    buf_putc(&frame, ']');
-    return pl_account_app_call(frame.p, out, size);
-}
-
-static J *mfa_success(J *root) {
-    return root && root->type == J_ARR && root->len == 2 &&
-        root->items[0]->type == J_STR && !strcmp(root->items[0]->s, "ok") ? root->items[1] : NULL;
-}
-
-static int mfa_read_grant(const char *response, char grant[65]) {
-    J *root = jparse(response), *value = mfa_success(root);
-    int ok = value && value->type == J_STR && strlen(value->s) == 64 &&
-        strspn(value->s, "0123456789abcdef") == 64;
-    if (ok) memcpy(grant, value->s, 65);
-    jfree(root);
-    return ok;
-}
-
-static MfaVisit *mfa_visit(long long current, int allocate) {
-    MfaVisit *empty = NULL;
-    double now = monotonic_seconds();
-    for (size_t i = 0; i < sizeof mfa_visits / sizeof *mfa_visits; ++i) {
-        MfaVisit *entry = &mfa_visits[i];
-        if (entry->visitor && entry->until <= now) memset(entry, 0, sizeof *entry);
-        if (entry->visitor == current) return entry;
-        if (!entry->visitor && !empty) empty = entry;
-    }
-    return allocate ? empty : NULL;
-}
-
-static int mfa_current(long long visitor, char *response, size_t capacity) {
-    pthread_mutex_lock(&mfa_visits_mu);
-    MfaVisit *entry = mfa_visit(visitor, 0);
-    int ok = entry && mfa_call("current", entry->grant, entry->binding, NULL, response, capacity);
-    pthread_mutex_unlock(&mfa_visits_mu);
-    return ok;
-}
-
-static int mfa_raw_assertion(const char *op, const MfaVisit *entry, const char *input,
-                             char *result, size_t capacity) {
-    if (strlen(input) > 32768) return 0;
-    J *root = jparse(input);
-    const char *end = jparse_end();
-    int ok = root && root->type == J_OBJ && end && !*end;
-    jfree(root);
-    if (!ok) return 0;
-    Buf frame = {0};
-    buf_putc(&frame, '['); json_text(&frame, op);
-    buf_putc(&frame, ','); json_text(&frame, entry->grant);
-    buf_putc(&frame, ','); json_text(&frame, entry->binding);
-    buf_putc(&frame, ','); buf_puts(&frame, input);
-    buf_putc(&frame, ']');
-    return pl_account_app_call(frame.p, result, capacity);
-}
-
-static int mfa_apply_grant(J *value, char grant[65]) {
-    if (!value || value->type != J_STR || strlen(value->s) != 64 ||
-        strspn(value->s, "0123456789abcdef") != 64) return 0;
-    memcpy(grant, value->s, 65);
-    return 1;
-}
-
-#include "account_factor_ui.h"
-
-static void mfa_action(void) {
-    const char *op = pl_body_form_value("operation");
-    const char *input = pl_body_form_value("value");
-    int start = !strcmp(op, "start-totp") || !strcmp(op, "start-key") || !strcmp(op, "challenge-key") || !strcmp(op, "list-keys");
-    int choose = !strcmp(op, "begin-first");
-    int pair = !strcmp(op, "finish-totp") || !strcmp(op, "finish-key") || !strcmp(op, "recover");
-    int single = !strcmp(op, "verify-key") || !strcmp(op, "revoke-key");
-    if (!(start || choose || pair || single)) { status = 400; return; }
-    status = 403;
-    pthread_mutex_lock(&mfa_visits_mu);
-    MfaVisit *entry = mfa_visit(rq->visitor, 0);
-    if (!entry) goto done;
-    char result[16384];
-    int replied;
-    if (!strcmp(op, "finish-key") || !strcmp(op, "verify-key"))
-        replied = mfa_raw_assertion(op, entry, input, result, sizeof result);
-    else
-        replied = mfa_call(op, entry->grant, entry->binding,
-            !strcmp(op, "start-key") ? "Plain member" :
-            pair || single ? input : NULL, result, sizeof result);
-    if (!replied) { status = 503; goto done; }
-    J *reply = jparse(result), *value = mfa_success(reply);
-    if (start && value) {
-        /* Only these explicitly public ceremony outputs contain no session grant. */
-        forced_type = "application/json; charset=utf-8";
-        status = 200;
-        buf_puts(&page, result);
-    } else if (value) {
-        J *replacement = pair && value->type == J_ARR && value->len == 2 ? value->items[0] : value;
-        if ((!pair || (value->type == J_ARR && value->len == 2)) && mfa_apply_grant(replacement, entry->grant)) {
-            if (!choose) {
-                pl_new_visit();
-                entry->visitor = rq->visitor;
-            }
-            entry->until = monotonic_seconds() + 300;
-            forced_type = "application/json; charset=utf-8";
-            status = 200;
-            buf_puts(&page, "{\"csrf\":"); json_text(&page, rq->token);
-            if (pair && value->items[1]->type == J_STR) {
-                buf_puts(&page, ",\"recovery\":"); json_text(&page, value->items[1]->s);
-            }
-            buf_putc(&page, '}');
-        }
-    }
-    jfree(reply);
-done:
-    pthread_mutex_unlock(&mfa_visits_mu);
-}
-
-static int mfa_routes(void) {
-    if (!mfa_profile) return 0;
-    if (!rq->ssl && !loopback_only) { handled = 1; status = 403; return 1; }
-    if (pl_web_is("GET", "/events")) { status = 404; return 1; }
-    if (pl_web_is("POST", "/account-factor/action")) {
-        if (!pl_web_csrf()) return 1;
-        if (!pl_body_form_valid()) { status = 400; return 1; }
-        mfa_action();
-        return 1;
-    }
-    int signup = pl_web_is("POST", "/tap/create-account");
-    int login = !signup && pl_web_is("POST", "/tap/sign-in");
-    int logout = !signup && !login && pl_web_is("POST", "/tap/sign-out");
-    int verify = !signup && !login && !logout && pl_web_is("POST", "/account-factor");
-    if (!signup && !login && !logout && !verify) {
-        if (pl_web_is("GET", "/account-factor")) {
-            buf_puts(&page, "<form method=\"post\" action=\"/account-factor\"><input type=\"hidden\" name=\"_csrf\" value=\"");
-            buf_puts(&page, rq->token);
-            buf_puts(&page, "\"><label>Verification code <input name=\"code\" autocomplete=\"one-time-code\"></label><button>Verify</button></form>");
-            buf_puts(&page, factor_controls);
-            buf_puts(&page, "<script nonce=\"");
-            buf_puts(&page, rq->nonce);
-            buf_puts(&page, "\">");
-            buf_puts(&page, factor_script);
-            buf_puts(&page, "</script>");
-            return 1;
-        }
-        return 0;
-    }
-    if (!pl_web_csrf()) return 1;
-    if (!pl_body_form_valid()) { status = 400; return 1; }
-    status = 403;
-    pthread_mutex_lock(&mfa_visits_mu);
-    MfaVisit *entry = mfa_visit(rq->visitor, login || signup);
-    char result[4096];
-    if (!entry) goto done;
-    if (login || logout || signup) {
-        if (entry->visitor)
-            mfa_call("sign-out", entry->grant, entry->binding, NULL, result, sizeof result);
-        memset(entry, 0, sizeof *entry);
-    }
-    if (login || signup) {
-        const char *name = pl_lower(pl_trim(pl_body_form_value(signup ? "newemail" : "login")));
-        const char *password = pl_body_form_value(signup ? "newpassword" : "password");
-        if (!pl_signin_allowed(name)) goto done;
-        if (signup) {
-            const char *role = pl_account_signup_role();
-            if (!role || !mfa_call("register", name, password, role, result, sizeof result)) goto done;
-            J *reply = jparse(result);
-            int registered = !!mfa_success(reply);
-            jfree(reply);
-            if (!registered) { pl_signin_result(name, 0); goto done; }
-        }
-        random_hex(entry->binding);
-        int ok = mfa_call("sign-in", name, password, entry->binding, result, sizeof result)
-            && mfa_read_grant(result, entry->grant);
-        pl_signin_result(name, ok);
-        if (!ok) { memset(entry, 0, sizeof *entry); goto done; }
-    }
-    if (verify && (!mfa_call("verify-totp", entry->grant, entry->binding,
-                              pl_body_form_value("code"), result, sizeof result)
-                   || !mfa_read_grant(result, entry->grant))) goto done;
-    pl_new_visit();
-    if (logout) { location = "/"; status = 303; goto done; }
-    entry->visitor = rq->visitor;
-    entry->until = monotonic_seconds() + 300;
-    int full = verify;
-    if ((login || signup) && mfa_call("current", entry->grant, entry->binding, NULL, result, sizeof result)) {
-        J *reply = jparse(result);
-        full = !!mfa_success(reply);
-        jfree(reply);
-    }
-    location = full ? "/" : "/account-factor";
-    status = 303;
-done:
-    pthread_mutex_unlock(&mfa_visits_mu);
-    return 1;
-}
-
-
-/* Invoked by the generated account guard after matching its real route. */
-int64_t pl_mfa_refresh(int email_slot, int role_slot) {
-    int64_t *email = pl_user_slot(email_slot);
-    int64_t *role = pl_user_slot(role_slot);
-    *email = *role = (intptr_t)"";
-    char response[4096];
-    if (!mfa_current(rq->visitor, response, sizeof response)) return 0;
-    J *root = jparse(response);
-    J *value = NULL;
-    if (root && root->type == J_ARR && root->len == 2 &&
-        root->items[0]->type == J_STR && !strcmp(root->items[0]->s, "ok"))
-        value = root->items[1];
-    int ok = value && value->type == J_ARR && value->len == 2 &&
-        value->items[0]->type == J_STR && value->items[1]->type == J_STR &&
-        *value->items[0]->s;
-    if (ok) {
-        *email = (intptr_t)pl_strdup(value->items[0]->s);
-        *role = (intptr_t)pl_strdup(value->items[1]->s);
-    }
-    jfree(root);
-    return ok;
-}
 /* a rule thread: one request after another */
 static void *rule_thread(void *file) {
     pl_thread_begin(file);
@@ -2026,8 +1759,6 @@ static void *rule_thread(void *file) {
                 status = 404;
                 buf_puts(&page, "Not found");
             }
-        } else if (mfa_routes()) {
-            /* Authored account routes use the trusted authority in the private profile. */
         } else if (rq->bad_upload) {
             handled = 1;
             status = 400;
@@ -2180,13 +1911,6 @@ static void *job_thread(void *arg) {
 /* Work on requests with as many rule threads as the computer has cores (PLAIN_WEB_THREADS to choose), until
    PLAIN_WEB_EXIT_AFTER requests were answered (for tests), or for ever. */
 void pl_web_serve(void (*the_rules)(void)) {
-    if (mfa_profile != !!pl_account_app_configured() ||
-        (mfa_profile && (uploads_enabled || shared_mode())))
-        pl_fail_kind("site", "The account authority profile and configuration must match.");
-#ifdef PL_ACCOUNT_RUNTIME
-    if (!pl_account_app_start())
-        pl_fail_kind("site", "The account authority could not start.");
-#endif
     rules = the_rules;
     pl_log_say = log_say;
     pthread_rwlockattr_t attr;
@@ -2214,9 +1938,6 @@ void pl_web_serve(void (*the_rules)(void)) {
     for (size_t i = 0; i < workers; i++) pthread_join(threads[i], NULL);
     for (size_t i = 0; i < running; i++) pthread_join(scheduled[i], NULL);
     ws_shutdown();
-#ifdef PL_ACCOUNT_RUNTIME
-    pl_account_app_stop();
-#endif
     pthread_mutex_lock(&mu);
     while (sending) pthread_cond_wait(&sent_cv, &mu);
     for (int i = 0; i < nwatchers; i++) close_connection(watchers[i].fd, watchers[i].ssl);
@@ -2525,179 +2246,181 @@ static const char APP_CSS[] =
     "inline-block;margin-top:16px}button.danger{color:var(--danger);background:transparent;box-shadow:inset 0 0 0 1"
     "px color-mix(in srgb,var(--danger) 55%,transparent)}button.danger:hover{filter:none;background:color-mix(in sr"
     "gb,var(--danger) 10%,transparent)}:focus-visible{outline:2px solid var(--accent-text,var(--accent));outline-of"
-    "fset:2px}img{max-width:100%;border-radius:var(--radius-l);display:block;margin:0 0 var(--space-3)}a.link{displ"
-    "ay:inline-block;color:var(--accent-text,var(--accent));margin:0 0 var(--space-3)}.popup{position:fixed;left:50"
-    "%;top:var(--space-4);transform:translateX(-50%);background:var(--accent-fill,var(--accent));color:var(--ink);p"
-    "adding:10px 18px;border-radius:var(--radius-full);font-weight:600;box-shadow:var(--shadow-2);animation:popup 3"
-    ".5s forwards;z-index:3;white-space:nowrap}@keyframes popup{0%,85%{opacity:1}100%{opacity:0;visibility:hidden}}"
-    "@view-transition{navigation:auto}main{view-transition-name:screen}.popup{view-transition-name:popup}::view-tra"
-    "nsition-old(screen){animation:screen-out 90ms var(--ease) both}::view-transition-new(screen){animation:screen-"
-    "in 220ms var(--ease) both}@keyframes screen-out{to{opacity:0}}@keyframes screen-in{from{opacity:0;transform:tr"
-    "anslateY(8px)}}.loading{position:fixed;top:0;left:0;right:0;height:3px;z-index:9;pointer-events:none;opacity:0"
-    ";transition:opacity 240ms var(--ease) 160ms}.loading.on{opacity:1;transition-delay:0s}.loading i{display:block"
-    ";height:100%;background:var(--accent);transform:scaleX(0);transform-origin:0 50%;transition:transform 150ms li"
-    "near;box-shadow:0 0 10px color-mix(in srgb,var(--accent) 60%,transparent)}body[aria-busy=true]{cursor:progress"
-    "}main[tabindex=\"-1\"]:focus,h1[tabindex=\"-1\"]:focus{outline:none}nav.bar{position:fixed;left:0;right:0;bottom:0"
-    ";z-index:2;display:flex;justify-content:center;gap:var(--space-1);background:var(--card);border-top:1px solid "
-    "var(--line);padding:8px 8px calc(8px + env(safe-area-inset-bottom))}nav.bar .brand{display:none}nav.bar a{flex"
-    ":1;max-width:180px;text-align:center;padding:10px 4px;color:var(--muted);text-decoration:none;font-size:var(--"
-    "text-s);border-radius:var(--radius-s);transition:background var(--fast) var(--ease),color var(--fast) var(--ea"
-    "se)}nav.bar a{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px}nav.bar a:h"
-    "over{color:var(--fg)}nav.bar a.here{color:var(--accent-text,var(--accent));font-weight:650;background:var(--bg"
-    ")}.icon{width:1.15em;height:1.15em;flex:none;vertical-align:-.2em;fill:none;stroke:currentColor;stroke-width:2"
-    ";stroke-linecap:round;stroke-linejoin:round}h1>.icon,h2>.icon,.card strong>.icon,.stat span>.icon,a.link>.icon"
-    "{color:var(--accent);margin-right:.42em}h1>.icon{width:1em;height:1em;vertical-align:-.12em}h2>.icon{width:15p"
-    "x;height:15px;vertical-align:-3px;stroke-width:2.25}.card>.icon{color:var(--accent);align-self:center}.stat sp"
-    "an>.icon{width:18px;height:18px;vertical-align:-4px}button>.icon{width:18px;height:18px;vertical-align:-4px;ma"
-    "rgin-right:8px}nav.bar .icon{width:22px;height:22px;vertical-align:0}.empty{display:flex;flex-direction:column"
-    ";align-items:center;gap:6px;text-align:center;color:var(--muted);padding:36px var(--space-5);margin:0 0 var(--"
-    "space-3);border-radius:var(--radius-l);border:1.5px dashed color-mix(in srgb,var(--muted) 38%,transparent)}.em"
-    "pty h2{display:flex;flex-direction:column;align-items:center;gap:14px;margin:0;color:var(--fg);font-size:17px;"
-    "font-weight:650;letter-spacing:-.01em;text-transform:none}.empty h2>.icon{width:22px;height:22px;margin:0;padd"
-    "ing:13px;box-sizing:content-box;border-radius:50%;stroke-width:2;background:color-mix(in srgb,var(--accent) 13"
-    "%,transparent)}.empty p{margin:0;max-width:42ch}.empty button,.empty a.link{width:auto;min-width:0;margin:12px"
-    " 0 0;padding:11px 22px}.empty a.link{padding:0}.tabs{margin:0 0 var(--space-3)}.tablist{display:flex;gap:2px;m"
-    "argin:0 0 var(--space-4);border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none}.tablist but"
-    "ton{width:auto;min-width:0;margin:0 0 -1px;padding:10px 14px;border-radius:0;background:none;color:var(--muted"
-    ");font-weight:600;white-space:nowrap;border-bottom:2px solid transparent;transition:color var(--fast) var(--ea"
-    "se),border-color var(--fast) var(--ease)}.tablist button:hover{color:var(--fg);filter:none}.tablist button:act"
-    "ive{transform:none}.tablist button[aria-selected=true]{color:var(--fg);border-bottom-color:var(--accent)}.pane"
-    "l:focus-visible{outline-offset:6px;border-radius:4px}.fold{background:var(--card);border:1px solid var(--line)"
-    ";border-radius:var(--radius-l);box-shadow:var(--shadow-1);margin:0 0 var(--space-3)}.fold summary{display:flex"
-    ";align-items:center;justify-content:space-between;gap:12px;padding:14px var(--space-4);font-weight:650;cursor:"
-    "pointer;list-style:none;border-radius:inherit}.fold summary::-webkit-details-marker{display:none}.fold summary"
-    "::after{content:\"\";width:7px;height:7px;margin-right:4px;border:solid var(--muted);border-width:0 2px 2px 0;tr"
-    "ansform:translateY(-2px) rotate(45deg);transition:transform var(--fast) var(--ease)}.fold[open] summary::after"
-    "{transform:translateY(2px) rotate(-135deg)}.fold-body{padding:2px var(--space-4) var(--space-4)}.fold-body>:la"
-    "st-child{margin-bottom:0}dialog.dialog{width:min(520px,calc(100vw - 32px));max-height:calc(100vh - 64px);paddi"
-    "ng:var(--space-5);color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:var(--radi"
-    "us-l);box-shadow:var(--shadow-2)}dialog.dialog[open]{animation:rise var(--fast) var(--ease)}dialog.dialog::bac"
-    "kdrop{background:rgb(0 0 0 / .45);backdrop-filter:blur(2px)}@keyframes rise{from{opacity:0;transform:translate"
-    "Y(10px) scale(.98)}}dialog.dialog header{display:flex;align-items:center;justify-content:space-between;gap:12p"
-    "x;margin:0 0 var(--space-4)}dialog.dialog header h2{margin:0;color:var(--fg);font-size:18px;letter-spacing:-.0"
-    "1em;text-transform:none}dialog .close{display:grid;place-items:center;width:36px;height:36px;min-width:0;margi"
-    "n:0 -8px 0 0;padding:0;color:var(--muted);background:transparent;border-radius:var(--radius-m)}dialog .close:h"
-    "over{color:var(--fg);background:var(--soft);filter:none}dialog .close .icon{width:18px;height:18px;vertical-al"
-    "ign:0}dialog.ask{width:min(420px,calc(100vw - 32px))}dialog.ask p{margin:0 0 var(--space-5);font-size:var(--te"
-    "xt-m);line-height:1.5}.actions{display:flex;justify-content:flex-end;gap:10px}.actions button{width:auto;min-w"
-    "idth:0;margin:0;padding:11px 20px}.actions .quiet{color:var(--fg);background:var(--soft)}@media (max-width:599"
-    "px){dialog.dialog{width:100%;max-width:100%;margin:auto 0 0;border-radius:var(--radius-l) var(--radius-l) 0 0}"
-    ".actions button{flex:1}}.badge{--b:var(--muted);display:inline-flex;align-items:center;gap:6px;padding:2px 10p"
-    "x 2px 8px;border-radius:var(--radius-full);font-size:13px;font-weight:600;line-height:20px;white-space:nowrap;"
-    "color:var(--bt,color-mix(in srgb,var(--b) 72%,var(--fg)));background:color-mix(in srgb,var(--b) 16%,transparen"
-    "t)}.badge::before{content:\"\";width:6px;height:6px;border-radius:50%;background:var(--b)}.card .badge{align-sel"
-    "f:center}form>.badge,.row>.badge,.cols>.badge,.panel>.badge,.fold-body>.badge,dialog>.badge{margin:0 0 var(--s"
-    "pace-4)}.table{margin:0 0 var(--space-4)}.table .search{margin:0 0 var(--space-3);max-width:320px}.table .scro"
-    "ll{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:var(--radius-l);box-shado"
-    "w:var(--shadow-1)}.table table{width:100%;border-collapse:collapse;font-size:15px}.table th,.table td{padding:"
-    "12px var(--space-4);text-align:left;white-space:nowrap}.table th{border-bottom:1px solid var(--line);backgroun"
-    "d:var(--soft);position:sticky;top:0}.table th button{all:unset;cursor:pointer;font-size:var(--text-xs);font-we"
-    "ight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}.table th button:focus-visible{outli"
-    "ne:2px solid var(--accent-text,var(--accent));outline-offset:4px;border-radius:4px}.table th[aria-sort] button"
-    "{color:var(--fg)}.table th[aria-sort=ascending] button::after{content:\" \\2191\"}.table th[aria-sort=descending]"
-    " button::after{content:\" \\2193\"}.table td{border-bottom:1px solid var(--line)}.table tbody tr:last-child td{bo"
-    "rder-bottom:0}.table tbody tr:hover td{background:var(--soft)}.table tr.opens-row{position:relative;cursor:poi"
-    "nter}.table .row-link{color:inherit;font-weight:600;text-decoration:none}.table .row-link::after{content:\"\";po"
-    "sition:absolute;inset:0}.table .row-link:focus-visible{outline:0}.table tr.opens-row:has(.row-link:focus-visib"
-    "le) td{background:var(--soft)}.table tr.opens-row:has(.row-link:focus-visible) td:first-child{box-shadow:inset"
-    " 3px 0 0 var(--accent)}.table .num{text-align:right;font-variant-numeric:tabular-nums}.table .none{color:var(-"
-    "-muted);padding:var(--space-3) var(--space-4)}body.light{--c1:#257de0;--c2:#f47230;--c3:#00b894;--c4:#f2a600;-"
-    "-c5:#ee7fac;--c6:#008a17;--c7:#6a4ce2;--c8:#ec4647}body.dark{--c1:#338ced;--c2:#e76624;--c3:#00a888;--c4:#d28e"
-    "05;--c5:#e24d8b;--c6:#0aac23;--c7:#9887ef;--c8:#eb6263}.c1{--c:var(--c1)}.c2{--c:var(--c2)}.c3{--c:var(--c3)}."
-    "c4{--c:var(--c4)}.c5{--c:var(--c5)}.c6{--c:var(--c6)}.c7{--c:var(--c7)}.c8{--c:var(--c8)}.chart{margin:0 0 var"
-    "(--space-4);padding:var(--space-5);background:var(--card);border:1px solid var(--line);border-radius:var(--rad"
-    "ius-l);box-shadow:var(--shadow-1);font-size:var(--text-s)}.chart figcaption{margin:0 0 var(--space-4);font-siz"
-    "e:15px;font-weight:650;color:var(--fg)}.chart-none{margin:0;padding:var(--space-6) 0;text-align:center;color:v"
-    "ar(--muted)}.bars{display:grid;grid-template-columns:fit-content(40%) minmax(0,1fr) max-content;gap:10px 14px;"
-    "align-items:center}.bars>div{display:contents}.bars span:first-child{color:var(--muted);overflow-wrap:anywhere"
-    "}.bars .track{display:flex;height:14px;border-left:1px solid var(--line)}.bars i{display:block;background:var("
-    "--accent);border-radius:0 4px 4px 0}.bars b{font-weight:600;text-align:right;font-variant-numeric:tabular-nums"
-    "}.line .plot{position:relative;height:200px;margin-top:var(--space-4)}.line svg{display:block;width:100%;heigh"
-    "t:100%;overflow:visible}.line line{stroke:var(--line);stroke-width:1;vector-effect:non-scaling-stroke}.line po"
-    "lyline{fill:none;stroke:var(--accent);stroke-width:2;stroke-linejoin:round;stroke-linecap:round;vector-effect:"
-    "non-scaling-stroke}.line .area{fill:var(--accent);opacity:.1}.marks{position:absolute;inset:0}.tick{position:a"
-    "bsolute;left:0;transform:translateY(-100%);padding-bottom:2px;font-size:var(--text-xs);line-height:1.3;color:v"
-    "ar(--muted);font-variant-numeric:tabular-nums}.end,.hit i{position:absolute;width:10px;height:10px;margin:-5px"
-    " 0 0 -5px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--card)}.hit{position:absolute;t"
-    "op:0;bottom:0;transform:translateX(-50%)}.hit::before{content:\"\";position:absolute;left:50%;top:0;bottom:0;bor"
-    "der-left:1px solid var(--muted);opacity:.5}.hit i{left:50%;top:var(--y);z-index:1}.hit::before,.hit i,.tip{dis"
-    "play:none}.hit:hover::before,.hit:hover i,.hit:hover .tip{display:block}.tip{position:absolute;left:50%;top:va"
-    "r(--y);z-index:2;transform:translate(-50%,calc(-100% - 12px));padding:5px 10px;border-radius:var(--radius-s);b"
-    "ackground:var(--fg);color:var(--bg);font-size:var(--text-xs);white-space:nowrap;pointer-events:none;box-shadow"
-    ":var(--shadow-2)}.end + .hit .tip{transform:translate(-12px,calc(-100% - 12px))}.hit:last-child .tip{transform"
-    ":translate(calc(-100% + 12px),calc(-100% - 12px))}.xs{position:relative;height:18px;margin-top:var(--space-2);"
-    "font-size:var(--text-xs);color:var(--muted)}.xs span{position:absolute;top:0;transform:translateX(-50%);white-"
-    "space:nowrap}.xs span:first-child:not(:last-child){transform:none}.xs span:last-child:not(:first-child){transf"
-    "orm:translateX(-100%)}.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-sp"
-    "ace:nowrap}.pie{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:var(--space-4) var(-"
-    "-space-8)}.donut{position:relative;width:148px;height:148px;flex:none}.donut svg{width:100%;height:100%;transf"
-    "orm:rotate(-90deg)}.donut circle{fill:none;stroke:var(--c);stroke-width:6}.total{position:absolute;inset:0;dis"
-    "play:flex;flex-direction:column;align-items:center;justify-content:center;padding:0 30px;text-align:center;lin"
-    "e-height:1.2}.total b{font-size:17px;font-weight:650}.total small{color:var(--muted);font-size:var(--text-xs);"
-    "margin-top:2px}.legend{flex:1 1 220px;max-width:420px;display:grid;gap:var(--space-2);margin:0;padding:0;list-"
-    "style:none}.legend li{display:grid;grid-template-columns:10px minmax(0,1fr) auto 3.2em;gap:10px;align-items:ce"
-    "nter}.legend i{width:10px;height:10px;border-radius:3px;background:var(--c)}.legend span{overflow-wrap:anywher"
-    "e}.legend b{font-weight:600;font-variant-numeric:tabular-nums}.legend small{color:var(--muted);text-align:righ"
-    "t;font-variant-numeric:tabular-nums}body.cards-glass{background:radial-gradient(60rem 40rem at 0% -10%,color-m"
-    "ix(in srgb,var(--accent) 28%,transparent),transparent 70%),radial-gradient(50rem 40rem at 100% 0%,color-mix(in"
-    " srgb,var(--accent) 10%,transparent),transparent 70%),var(--bg);background-attachment:fixed}.cards-glass .card"
-    ",.cards-glass .stat,.cards-glass .ring,.cards-glass .chart,.cards-glass .table .scroll,.cards-glass .fold,.car"
-    "ds-glass nav.bar,.cards-glass input,.cards-glass select{background-color:color-mix(in srgb,var(--card) 58%,tra"
-    "nsparent);border-color:color-mix(in srgb,var(--fg) 11%,transparent);-webkit-backdrop-filter:blur(20px) saturat"
-    "e(1.5);backdrop-filter:blur(20px) saturate(1.5)}.cards-glass .table th{background:color-mix(in srgb,var(--soft"
-    ") 50%,transparent)}.cards-outlined .card,.cards-outlined .stat,.cards-outlined .ring,.cards-outlined .chart,.c"
-    "ards-outlined .table .scroll,.cards-outlined .fold{background:transparent;box-shadow:none}.cards-flat .card,.c"
-    "ards-flat .stat,.cards-flat .ring,.cards-flat .chart,.cards-flat .table .scroll,.cards-flat .fold{background:v"
-    "ar(--soft);border-color:transparent;box-shadow:none}body.sharp{--radius-s:4px;--radius-m:6px;--radius-l:8px}.c"
-    "ompact main{padding-top:20px}.compact h1{margin-bottom:var(--space-3)}.compact h2{margin:20px 0 8px}.compact ."
-    "card,.compact .stat{padding:10px max(0px,var(--space-4) - 2px);margin-bottom:8px}.compact .ring,.compact .char"
-    "t{padding:var(--space-3) var(--space-4)}.compact .table th,.compact .table td{padding:8px max(0px,var(--space-"
-    "4) - 4px)}.compact input,.compact select{padding:9px 12px}.compact label{margin-bottom:10px}.compact button{pa"
-    "dding-top:10px;padding-bottom:10px}.compact .row{gap:var(--space-2)}.compact .cols{gap:var(--plain-gap,var(--s"
-    "pace-2))}.spacious h2{margin:40px 0 14px}.spacious .card,.spacious .stat{padding:20px max(0px,var(--space-4) +"
-    " 6px);margin-bottom:14px}.spacious .chart{padding:var(--space-6)}.spacious .table th,.spacious .table td{paddi"
-    "ng:16px max(0px,var(--space-4) + 4px)}.spacious .row{gap:var(--space-6)}.spacious .cols{gap:var(--plain-gap,va"
-    "r(--space-6))}.row,.cols{display:grid;gap:var(--space-3);margin:0 0 var(--space-3)}.row{grid-template-columns:"
-    "repeat(auto-fit,minmax(min(100%,150px),1fr))}.table .search[hidden]{display:none}.cols{--plain-gap:initial;--p"
-    "lain-align:initial;--plain-tracks:initial;gap:var(--plain-gap,var(--space-3));align-items:var(--plain-align,no"
-    "rmal);grid-template-columns:var(--plain-tracks,minmax(0,1fr))}.row>*,.cols>*{margin:0;min-width:0}.row>.stat{f"
-    "lex-direction:column;align-items:flex-start;gap:2px}.row>.stat b{font-size:26px;line-height:1.2;text-align:lef"
-    "t}.row>button{align-self:end}@media (min-width:600px){main{max-width:720px;padding:36px 28px 112px}.cols-2,.co"
-    "ls-3,.cols-4{grid-template-columns:var(--plain-tracks,repeat(2,minmax(0,1fr)))}}@media (min-width:960px){body."
-    "has-nav{padding-left:var(--sidebar)}main{max-width:var(--content);padding:48px 48px 64px}body.wide main{max-wi"
-    "dth:none}h1{font-size:var(--text-2xl);margin-bottom:var(--space-6)}label{max-width:var(--field)}button{width:a"
-    "uto;min-width:180px;padding:13px 28px}.row label,.cols label{max-width:none}.row>button,.cols>button{width:100"
-    "%}.cols-3{grid-template-columns:var(--plain-tracks,repeat(3,minmax(0,1fr)))}.cols-4{grid-template-columns:var("
-    "--plain-tracks,repeat(4,minmax(0,1fr)))}.row{gap:var(--space-4)}.cols{gap:var(--plain-gap,var(--space-4))}nav."
-    "bar{top:0;right:auto;width:var(--sidebar);flex-direction:column;justify-content:flex-start;gap:2px;padding:var"
-    "(--space-6) var(--space-3);border-top:0;border-right:1px solid var(--line)}nav.bar .brand{display:block;font-s"
-    "ize:17px;font-weight:700;letter-spacing:-.01em;color:var(--fg);padding:0 14px var(--space-5)}nav.bar a{flex:no"
-    "ne;max-width:none;text-align:left;padding:10px 14px;font-size:15px;flex-direction:row;justify-content:flex-sta"
-    "rt;gap:11px}nav.bar .icon{width:18px;height:18px}nav.bar a.here{background:var(--soft)}}@media (prefers-reduce"
-    "d-motion:reduce){dialog.dialog[open]{animation:none}*,*::before,*::after{transition-duration:1ms !important}::"
-    "view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none !important}}.table ."
-    "windowed{max-height:min(60vh,640px);overflow-anchor:none}.table .windowed th{z-index:1}.table .windowed tbody "
-    "tr[aria-rowindex]{height:52px}.table .windowed tbody td{padding-block:0}.table .windowed tbody tr[aria-hidden]"
-    " td{border:0;padding:0;line-height:0}.table .windowed tbody tr[aria-selected=true] td{background:var(--soft);b"
-    "ox-shadow:inset 0 -3px var(--accent)}[data-record-list] ul{margin:0;padding:0;list-style:none}[data-record-lis"
-    "t] li:not([aria-hidden]),.list-heads{display:flex;align-items:center;gap:var(--space-4);padding-inline:var(--s"
-    "pace-4);min-width:max-content}[data-record-list] li:not([aria-hidden]){min-height:52px;box-shadow:inset 0 -1px"
-    " var(--line)}[data-record-list] li[data-selected=true]{background:var(--soft);box-shadow:inset 0 -3px var(--ac"
-    "cent)}[data-record-list] .list-heads{position:sticky;top:0;z-index:1;background:var(--soft);min-height:40px}[d"
-    "ata-record-list] .list-heads button{font:inherit}[data-record-list] [data-sort=ascending] button::after{conten"
-    "t:\" \\2191\"}[data-record-list] [data-sort=descending] button::after{content:\" \\2193\"}[data-record-list] li.open"
-    "s-row{position:relative}[data-record-list] li:has(.row-link:focus-visible){box-shadow:inset 3px 0 var(--accent"
-    ")}fieldset[data-repeat-controller][hidden],[data-repeat-refresh][hidden]{display:none}.reorder-handle{width:au"
-    "to;margin:0 0 0 auto;padding:var(--space-2);touch-action:none;cursor:grab}.reorder-handle[aria-pressed=true]{c"
-    "ursor:grabbing}[data-reorder-lane]{min-height:var(--space-8)}[data-reorder-edge=before]{box-shadow:0 -3px var("
-    "--accent)}[data-reorder-edge=after]{box-shadow:0 3px var(--accent)}[data-reorder-edge=empty]{outline:2px dashe"
-    "d var(--accent);outline-offset:-2px}.reorder-status{display:block;color:var(--muted);margin:var(--space-3) 0}["
-    "data-route-visual]{position:relative;min-height:15rem;border:1px solid var(--line);border-radius:var(--radius)"
-    ";background:var(--soft);margin-block:.5rem}[data-route-visual]>svg{position:absolute;inset:0;width:100%;height"
-    ":100%}[data-route-visual] polyline{fill:none;stroke:var(--accent);stroke-width:2;vector-effect:non-scaling-str"
-    "oke}.route-marker{position:absolute;transform:translate(-50%,-50%);padding:.35rem .55rem;color:var(--fg);backg"
-    "round:var(--soft);border:2px solid var(--accent);border-radius:var(--radius);font-weight:600}.route-marker:foc"
-    "us-visible{outline:3px solid var(--fg);outline-offset:2px}";
+    "fset:2px}.qr{max-width:260px;margin:0 0 var(--space-3);overflow-wrap:anywhere;font-size:var(--text-s);color:va"
+    "r(--muted)}.qr svg{display:block;width:100%;height:auto;border-radius:var(--radius-m)}img{max-width:100%;borde"
+    "r-radius:var(--radius-l);display:block;margin:0 0 var(--space-3)}a.link{display:inline-block;color:var(--accen"
+    "t-text,var(--accent));margin:0 0 var(--space-3)}.popup{position:fixed;left:50%;top:var(--space-4);transform:tr"
+    "anslateX(-50%);background:var(--accent-fill,var(--accent));color:var(--ink);padding:10px 18px;border-radius:va"
+    "r(--radius-full);font-weight:600;box-shadow:var(--shadow-2);animation:popup 3.5s forwards;z-index:3;white-spac"
+    "e:nowrap}@keyframes popup{0%,85%{opacity:1}100%{opacity:0;visibility:hidden}}@view-transition{navigation:auto}"
+    "main{view-transition-name:screen}.popup{view-transition-name:popup}::view-transition-old(screen){animation:scr"
+    "een-out 90ms var(--ease) both}::view-transition-new(screen){animation:screen-in 220ms var(--ease) both}@keyfra"
+    "mes screen-out{to{opacity:0}}@keyframes screen-in{from{opacity:0;transform:translateY(8px)}}.loading{position:"
+    "fixed;top:0;left:0;right:0;height:3px;z-index:9;pointer-events:none;opacity:0;transition:opacity 240ms var(--e"
+    "ase) 160ms}.loading.on{opacity:1;transition-delay:0s}.loading i{display:block;height:100%;background:var(--acc"
+    "ent);transform:scaleX(0);transform-origin:0 50%;transition:transform 150ms linear;box-shadow:0 0 10px color-mi"
+    "x(in srgb,var(--accent) 60%,transparent)}body[aria-busy=true]{cursor:progress}main[tabindex=\"-1\"]:focus,h1[tab"
+    "index=\"-1\"]:focus{outline:none}nav.bar{position:fixed;left:0;right:0;bottom:0;z-index:2;display:flex;justify-c"
+    "ontent:center;gap:var(--space-1);background:var(--card);border-top:1px solid var(--line);padding:8px 8px calc("
+    "8px + env(safe-area-inset-bottom))}nav.bar .brand{display:none}nav.bar a{flex:1;max-width:180px;text-align:cen"
+    "ter;padding:10px 4px;color:var(--muted);text-decoration:none;font-size:var(--text-s);border-radius:var(--radiu"
+    "s-s);transition:background var(--fast) var(--ease),color var(--fast) var(--ease)}nav.bar a{display:flex;flex-d"
+    "irection:column;align-items:center;justify-content:center;gap:3px}nav.bar a:hover{color:var(--fg)}nav.bar a.he"
+    "re{color:var(--accent-text,var(--accent));font-weight:650;background:var(--bg)}.icon{width:1.15em;height:1.15e"
+    "m;flex:none;vertical-align:-.2em;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-line"
+    "join:round}h1>.icon,h2>.icon,.card strong>.icon,.stat span>.icon,a.link>.icon{color:var(--accent);margin-right"
+    ":.42em}h1>.icon{width:1em;height:1em;vertical-align:-.12em}h2>.icon{width:15px;height:15px;vertical-align:-3px"
+    ";stroke-width:2.25}.card>.icon{color:var(--accent);align-self:center}.stat span>.icon{width:18px;height:18px;v"
+    "ertical-align:-4px}button>.icon{width:18px;height:18px;vertical-align:-4px;margin-right:8px}nav.bar .icon{widt"
+    "h:22px;height:22px;vertical-align:0}.empty{display:flex;flex-direction:column;align-items:center;gap:6px;text-"
+    "align:center;color:var(--muted);padding:36px var(--space-5);margin:0 0 var(--space-3);border-radius:var(--radi"
+    "us-l);border:1.5px dashed color-mix(in srgb,var(--muted) 38%,transparent)}.empty h2{display:flex;flex-directio"
+    "n:column;align-items:center;gap:14px;margin:0;color:var(--fg);font-size:17px;font-weight:650;letter-spacing:-."
+    "01em;text-transform:none}.empty h2>.icon{width:22px;height:22px;margin:0;padding:13px;box-sizing:content-box;b"
+    "order-radius:50%;stroke-width:2;background:color-mix(in srgb,var(--accent) 13%,transparent)}.empty p{margin:0;"
+    "max-width:42ch}.empty button,.empty a.link{width:auto;min-width:0;margin:12px 0 0;padding:11px 22px}.empty a.l"
+    "ink{padding:0}.tabs{margin:0 0 var(--space-3)}.tablist{display:flex;gap:2px;margin:0 0 var(--space-4);border-b"
+    "ottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none}.tablist button{width:auto;min-width:0;margin"
+    ":0 0 -1px;padding:10px 14px;border-radius:0;background:none;color:var(--muted);font-weight:600;white-space:now"
+    "rap;border-bottom:2px solid transparent;transition:color var(--fast) var(--ease),border-color var(--fast) var("
+    "--ease)}.tablist button:hover{color:var(--fg);filter:none}.tablist button:active{transform:none}.tablist butto"
+    "n[aria-selected=true]{color:var(--fg);border-bottom-color:var(--accent)}.panel:focus-visible{outline-offset:6p"
+    "x;border-radius:4px}.fold{background:var(--card);border:1px solid var(--line);border-radius:var(--radius-l);bo"
+    "x-shadow:var(--shadow-1);margin:0 0 var(--space-3)}.fold summary{display:flex;align-items:center;justify-conte"
+    "nt:space-between;gap:12px;padding:14px var(--space-4);font-weight:650;cursor:pointer;list-style:none;border-ra"
+    "dius:inherit}.fold summary::-webkit-details-marker{display:none}.fold summary::after{content:\"\";width:7px;heig"
+    "ht:7px;margin-right:4px;border:solid var(--muted);border-width:0 2px 2px 0;transform:translateY(-2px) rotate(4"
+    "5deg);transition:transform var(--fast) var(--ease)}.fold[open] summary::after{transform:translateY(2px) rotate"
+    "(-135deg)}.fold-body{padding:2px var(--space-4) var(--space-4)}.fold-body>:last-child{margin-bottom:0}dialog.d"
+    "ialog{width:min(520px,calc(100vw - 32px));max-height:calc(100vh - 64px);padding:var(--space-5);color:var(--fg)"
+    ";background:var(--card);border:1px solid var(--line);border-radius:var(--radius-l);box-shadow:var(--shadow-2)}"
+    "dialog.dialog[open]{animation:rise var(--fast) var(--ease)}dialog.dialog::backdrop{background:rgb(0 0 0 / .45)"
+    ";backdrop-filter:blur(2px)}@keyframes rise{from{opacity:0;transform:translateY(10px) scale(.98)}}dialog.dialog"
+    " header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 var(--space-4)}dialo"
+    "g.dialog header h2{margin:0;color:var(--fg);font-size:18px;letter-spacing:-.01em;text-transform:none}dialog .c"
+    "lose{display:grid;place-items:center;width:36px;height:36px;min-width:0;margin:0 -8px 0 0;padding:0;color:var("
+    "--muted);background:transparent;border-radius:var(--radius-m)}dialog .close:hover{color:var(--fg);background:v"
+    "ar(--soft);filter:none}dialog .close .icon{width:18px;height:18px;vertical-align:0}dialog.ask{width:min(420px,"
+    "calc(100vw - 32px))}dialog.ask p{margin:0 0 var(--space-5);font-size:var(--text-m);line-height:1.5}.actions{di"
+    "splay:flex;justify-content:flex-end;gap:10px}.actions button{width:auto;min-width:0;margin:0;padding:11px 20px"
+    "}.actions .quiet{color:var(--fg);background:var(--soft)}@media (max-width:599px){dialog.dialog{width:100%;max-"
+    "width:100%;margin:auto 0 0;border-radius:var(--radius-l) var(--radius-l) 0 0}.actions button{flex:1}}.badge{--"
+    "b:var(--muted);display:inline-flex;align-items:center;gap:6px;padding:2px 10px 2px 8px;border-radius:var(--rad"
+    "ius-full);font-size:13px;font-weight:600;line-height:20px;white-space:nowrap;color:var(--bt,color-mix(in srgb,"
+    "var(--b) 72%,var(--fg)));background:color-mix(in srgb,var(--b) 16%,transparent)}.badge::before{content:\"\";widt"
+    "h:6px;height:6px;border-radius:50%;background:var(--b)}.card .badge{align-self:center}form>.badge,.row>.badge,"
+    ".cols>.badge,.panel>.badge,.fold-body>.badge,dialog>.badge{margin:0 0 var(--space-4)}.table{margin:0 0 var(--s"
+    "pace-4)}.table .search{margin:0 0 var(--space-3);max-width:320px}.table .scroll{overflow-x:auto;background:var"
+    "(--card);border:1px solid var(--line);border-radius:var(--radius-l);box-shadow:var(--shadow-1)}.table table{wi"
+    "dth:100%;border-collapse:collapse;font-size:15px}.table th,.table td{padding:12px var(--space-4);text-align:le"
+    "ft;white-space:nowrap}.table th{border-bottom:1px solid var(--line);background:var(--soft);position:sticky;top"
+    ":0}.table th button{all:unset;cursor:pointer;font-size:var(--text-xs);font-weight:600;letter-spacing:.06em;tex"
+    "t-transform:uppercase;color:var(--muted)}.table th button:focus-visible{outline:2px solid var(--accent-text,va"
+    "r(--accent));outline-offset:4px;border-radius:4px}.table th[aria-sort] button{color:var(--fg)}.table th[aria-s"
+    "ort=ascending] button::after{content:\" \\2191\"}.table th[aria-sort=descending] button::after{content:\" \\2193\"}."
+    "table td{border-bottom:1px solid var(--line)}.table tbody tr:last-child td{border-bottom:0}.table tbody tr:hov"
+    "er td{background:var(--soft)}.table tr.opens-row{position:relative;cursor:pointer}.table .row-link{color:inher"
+    "it;font-weight:600;text-decoration:none}.table .row-link::after{content:\"\";position:absolute;inset:0}.table .r"
+    "ow-link:focus-visible{outline:0}.table tr.opens-row:has(.row-link:focus-visible) td{background:var(--soft)}.ta"
+    "ble tr.opens-row:has(.row-link:focus-visible) td:first-child{box-shadow:inset 3px 0 0 var(--accent)}.table .nu"
+    "m{text-align:right;font-variant-numeric:tabular-nums}.table .none{color:var(--muted);padding:var(--space-3) va"
+    "r(--space-4)}body.light{--c1:#257de0;--c2:#f47230;--c3:#00b894;--c4:#f2a600;--c5:#ee7fac;--c6:#008a17;--c7:#6a"
+    "4ce2;--c8:#ec4647}body.dark{--c1:#338ced;--c2:#e76624;--c3:#00a888;--c4:#d28e05;--c5:#e24d8b;--c6:#0aac23;--c7"
+    ":#9887ef;--c8:#eb6263}.c1{--c:var(--c1)}.c2{--c:var(--c2)}.c3{--c:var(--c3)}.c4{--c:var(--c4)}.c5{--c:var(--c5"
+    ")}.c6{--c:var(--c6)}.c7{--c:var(--c7)}.c8{--c:var(--c8)}.chart{margin:0 0 var(--space-4);padding:var(--space-5"
+    ");background:var(--card);border:1px solid var(--line);border-radius:var(--radius-l);box-shadow:var(--shadow-1)"
+    ";font-size:var(--text-s)}.chart figcaption{margin:0 0 var(--space-4);font-size:15px;font-weight:650;color:var("
+    "--fg)}.chart-none{margin:0;padding:var(--space-6) 0;text-align:center;color:var(--muted)}.bars{display:grid;gr"
+    "id-template-columns:fit-content(40%) minmax(0,1fr) max-content;gap:10px 14px;align-items:center}.bars>div{disp"
+    "lay:contents}.bars span:first-child{color:var(--muted);overflow-wrap:anywhere}.bars .track{display:flex;height"
+    ":14px;border-left:1px solid var(--line)}.bars i{display:block;background:var(--accent);border-radius:0 4px 4px"
+    " 0}.bars b{font-weight:600;text-align:right;font-variant-numeric:tabular-nums}.line .plot{position:relative;he"
+    "ight:200px;margin-top:var(--space-4)}.line svg{display:block;width:100%;height:100%;overflow:visible}.line lin"
+    "e{stroke:var(--line);stroke-width:1;vector-effect:non-scaling-stroke}.line polyline{fill:none;stroke:var(--acc"
+    "ent);stroke-width:2;stroke-linejoin:round;stroke-linecap:round;vector-effect:non-scaling-stroke}.line .area{fi"
+    "ll:var(--accent);opacity:.1}.marks{position:absolute;inset:0}.tick{position:absolute;left:0;transform:translat"
+    "eY(-100%);padding-bottom:2px;font-size:var(--text-xs);line-height:1.3;color:var(--muted);font-variant-numeric:"
+    "tabular-nums}.end,.hit i{position:absolute;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;backg"
+    "round:var(--accent);box-shadow:0 0 0 2px var(--card)}.hit{position:absolute;top:0;bottom:0;transform:translate"
+    "X(-50%)}.hit::before{content:\"\";position:absolute;left:50%;top:0;bottom:0;border-left:1px solid var(--muted);o"
+    "pacity:.5}.hit i{left:50%;top:var(--y);z-index:1}.hit::before,.hit i,.tip{display:none}.hit:hover::before,.hit"
+    ":hover i,.hit:hover .tip{display:block}.tip{position:absolute;left:50%;top:var(--y);z-index:2;transform:transl"
+    "ate(-50%,calc(-100% - 12px));padding:5px 10px;border-radius:var(--radius-s);background:var(--fg);color:var(--b"
+    "g);font-size:var(--text-xs);white-space:nowrap;pointer-events:none;box-shadow:var(--shadow-2)}.end + .hit .tip"
+    "{transform:translate(-12px,calc(-100% - 12px))}.hit:last-child .tip{transform:translate(calc(-100% + 12px),cal"
+    "c(-100% - 12px))}.xs{position:relative;height:18px;margin-top:var(--space-2);font-size:var(--text-xs);color:va"
+    "r(--muted)}.xs span{position:absolute;top:0;transform:translateX(-50%);white-space:nowrap}.xs span:first-child"
+    ":not(:last-child){transform:none}.xs span:last-child:not(:first-child){transform:translateX(-100%)}.sr{positio"
+    "n:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}.pie{display:flex;flex"
+    "-wrap:wrap;align-items:center;justify-content:center;gap:var(--space-4) var(--space-8)}.donut{position:relativ"
+    "e;width:148px;height:148px;flex:none}.donut svg{width:100%;height:100%;transform:rotate(-90deg)}.donut circle{"
+    "fill:none;stroke:var(--c);stroke-width:6}.total{position:absolute;inset:0;display:flex;flex-direction:column;a"
+    "lign-items:center;justify-content:center;padding:0 30px;text-align:center;line-height:1.2}.total b{font-size:1"
+    "7px;font-weight:650}.total small{color:var(--muted);font-size:var(--text-xs);margin-top:2px}.legend{flex:1 1 2"
+    "20px;max-width:420px;display:grid;gap:var(--space-2);margin:0;padding:0;list-style:none}.legend li{display:gri"
+    "d;grid-template-columns:10px minmax(0,1fr) auto 3.2em;gap:10px;align-items:center}.legend i{width:10px;height:"
+    "10px;border-radius:3px;background:var(--c)}.legend span{overflow-wrap:anywhere}.legend b{font-weight:600;font-"
+    "variant-numeric:tabular-nums}.legend small{color:var(--muted);text-align:right;font-variant-numeric:tabular-nu"
+    "ms}body.cards-glass{background:radial-gradient(60rem 40rem at 0% -10%,color-mix(in srgb,var(--accent) 28%,tran"
+    "sparent),transparent 70%),radial-gradient(50rem 40rem at 100% 0%,color-mix(in srgb,var(--accent) 10%,transpare"
+    "nt),transparent 70%),var(--bg);background-attachment:fixed}.cards-glass .card,.cards-glass .stat,.cards-glass "
+    ".ring,.cards-glass .chart,.cards-glass .table .scroll,.cards-glass .fold,.cards-glass nav.bar,.cards-glass inp"
+    "ut,.cards-glass select{background-color:color-mix(in srgb,var(--card) 58%,transparent);border-color:color-mix("
+    "in srgb,var(--fg) 11%,transparent);-webkit-backdrop-filter:blur(20px) saturate(1.5);backdrop-filter:blur(20px)"
+    " saturate(1.5)}.cards-glass .table th{background:color-mix(in srgb,var(--soft) 50%,transparent)}.cards-outline"
+    "d .card,.cards-outlined .stat,.cards-outlined .ring,.cards-outlined .chart,.cards-outlined .table .scroll,.car"
+    "ds-outlined .fold{background:transparent;box-shadow:none}.cards-flat .card,.cards-flat .stat,.cards-flat .ring"
+    ",.cards-flat .chart,.cards-flat .table .scroll,.cards-flat .fold{background:var(--soft);border-color:transpare"
+    "nt;box-shadow:none}body.sharp{--radius-s:4px;--radius-m:6px;--radius-l:8px}.compact main{padding-top:20px}.com"
+    "pact h1{margin-bottom:var(--space-3)}.compact h2{margin:20px 0 8px}.compact .card,.compact .stat{padding:10px "
+    "max(0px,var(--space-4) - 2px);margin-bottom:8px}.compact .ring,.compact .chart{padding:var(--space-3) var(--sp"
+    "ace-4)}.compact .table th,.compact .table td{padding:8px max(0px,var(--space-4) - 4px)}.compact input,.compact"
+    " select{padding:9px 12px}.compact label{margin-bottom:10px}.compact button{padding-top:10px;padding-bottom:10p"
+    "x}.compact .row{gap:var(--space-2)}.compact .cols{gap:var(--plain-gap,var(--space-2))}.spacious h2{margin:40px"
+    " 0 14px}.spacious .card,.spacious .stat{padding:20px max(0px,var(--space-4) + 6px);margin-bottom:14px}.spaciou"
+    "s .chart{padding:var(--space-6)}.spacious .table th,.spacious .table td{padding:16px max(0px,var(--space-4) + "
+    "4px)}.spacious .row{gap:var(--space-6)}.spacious .cols{gap:var(--plain-gap,var(--space-6))}.row,.cols{display:"
+    "grid;gap:var(--space-3);margin:0 0 var(--space-3)}.row{grid-template-columns:repeat(auto-fit,minmax(min(100%,1"
+    "50px),1fr))}.table .search[hidden]{display:none}.cols{--plain-gap:initial;--plain-align:initial;--plain-tracks"
+    ":initial;gap:var(--plain-gap,var(--space-3));align-items:var(--plain-align,normal);grid-template-columns:var(-"
+    "-plain-tracks,minmax(0,1fr))}.row>*,.cols>*{margin:0;min-width:0}.row>.stat{flex-direction:column;align-items:"
+    "flex-start;gap:2px}.row>.stat b{font-size:26px;line-height:1.2;text-align:left}.row>button{align-self:end}@med"
+    "ia (min-width:600px){main{max-width:720px;padding:36px 28px 112px}.cols-2,.cols-3,.cols-4{grid-template-column"
+    "s:var(--plain-tracks,repeat(2,minmax(0,1fr)))}}@media (min-width:960px){body.has-nav{padding-left:var(--sideba"
+    "r)}main{max-width:var(--content);padding:48px 48px 64px}body.wide main{max-width:none}h1{font-size:var(--text-"
+    "2xl);margin-bottom:var(--space-6)}label{max-width:var(--field)}button{width:auto;min-width:180px;padding:13px "
+    "28px}.row label,.cols label{max-width:none}.row>button,.cols>button{width:100%}.cols-3{grid-template-columns:v"
+    "ar(--plain-tracks,repeat(3,minmax(0,1fr)))}.cols-4{grid-template-columns:var(--plain-tracks,repeat(4,minmax(0,"
+    "1fr)))}.row{gap:var(--space-4)}.cols{gap:var(--plain-gap,var(--space-4))}nav.bar{top:0;right:auto;width:var(--"
+    "sidebar);flex-direction:column;justify-content:flex-start;gap:2px;padding:var(--space-6) var(--space-3);border"
+    "-top:0;border-right:1px solid var(--line)}nav.bar .brand{display:block;font-size:17px;font-weight:700;letter-s"
+    "pacing:-.01em;color:var(--fg);padding:0 14px var(--space-5)}nav.bar a{flex:none;max-width:none;text-align:left"
+    ";padding:10px 14px;font-size:15px;flex-direction:row;justify-content:flex-start;gap:11px}nav.bar .icon{width:1"
+    "8px;height:18px}nav.bar a.here{background:var(--soft)}}@media (prefers-reduced-motion:reduce){dialog.dialog[op"
+    "en]{animation:none}*,*::before,*::after{transition-duration:1ms !important}::view-transition-group(*),::view-t"
+    "ransition-old(*),::view-transition-new(*){animation:none !important}}.table .windowed{max-height:min(60vh,640p"
+    "x);overflow-anchor:none}.table .windowed th{z-index:1}.table .windowed tbody tr[aria-rowindex]{height:52px}.ta"
+    "ble .windowed tbody td{padding-block:0}.table .windowed tbody tr[aria-hidden] td{border:0;padding:0;line-heigh"
+    "t:0}.table .windowed tbody tr[aria-selected=true] td{background:var(--soft);box-shadow:inset 0 -3px var(--acce"
+    "nt)}[data-record-list] ul{margin:0;padding:0;list-style:none}[data-record-list] li:not([aria-hidden]),.list-he"
+    "ads{display:flex;align-items:center;gap:var(--space-4);padding-inline:var(--space-4);min-width:max-content}[da"
+    "ta-record-list] li:not([aria-hidden]){min-height:52px;box-shadow:inset 0 -1px var(--line)}[data-record-list] l"
+    "i[data-selected=true]{background:var(--soft);box-shadow:inset 0 -3px var(--accent)}[data-record-list] .list-he"
+    "ads{position:sticky;top:0;z-index:1;background:var(--soft);min-height:40px}[data-record-list] .list-heads butt"
+    "on{font:inherit}[data-record-list] [data-sort=ascending] button::after{content:\" \\2191\"}[data-record-list] [da"
+    "ta-sort=descending] button::after{content:\" \\2193\"}[data-record-list] li.opens-row{position:relative}[data-rec"
+    "ord-list] li:has(.row-link:focus-visible){box-shadow:inset 3px 0 var(--accent)}fieldset[data-repeat-controller"
+    "][hidden],[data-repeat-refresh][hidden]{display:none}.reorder-handle{width:auto;margin:0 0 0 auto;padding:var("
+    "--space-2);touch-action:none;cursor:grab}.reorder-handle[aria-pressed=true]{cursor:grabbing}[data-reorder-lane"
+    "]{min-height:var(--space-8)}[data-reorder-edge=before]{box-shadow:0 -3px var(--accent)}[data-reorder-edge=afte"
+    "r]{box-shadow:0 3px var(--accent)}[data-reorder-edge=empty]{outline:2px dashed var(--accent);outline-offset:-2"
+    "px}.reorder-status{display:block;color:var(--muted);margin:var(--space-3) 0}[data-route-visual]{position:relat"
+    "ive;min-height:15rem;border:1px solid var(--line);border-radius:var(--radius);background:var(--soft);margin-bl"
+    "ock:.5rem}[data-route-visual]>svg{position:absolute;inset:0;width:100%;height:100%}[data-route-visual] polylin"
+    "e{fill:none;stroke:var(--accent);stroke-width:2;vector-effect:non-scaling-stroke}.route-marker{position:absolu"
+    "te;transform:translate(-50%,-50%);padding:.35rem .55rem;color:var(--fg);background:var(--soft);border:2px soli"
+    "d var(--accent);border-radius:var(--radius);font-weight:600}.route-marker:focus-visible{outline:3px solid var("
+    "--fg);outline-offset:2px}";
 
 static const char APP_JS[] =
     "(function () {\nvar zone = Intl.DateTimeFormat().resolvedOptions().timeZone;\nif (zone && zone.length <= 200 && "
@@ -2830,306 +2553,363 @@ static const char APP_JS[] =
     "(!reorderDraft || reorderDraft.pointer !== e.pointerId) return;\nif (reorderPoint(e)) reorderSend();\nelse clear"
     "Reorder();\n});\nfunction reorderPointerCanceled(e) {\nif (reorderDraft && reorderDraft.pointer === e.pointerId) "
     "clearReorder();\n}\ndocument.addEventListener(\"pointercancel\", reorderPointerCanceled);\ndocument.addEventListene"
-    "r(\"lostpointercapture\", reorderPointerCanceled);\nvar repeatVisibility = function () {\ndocument.querySelectorAl"
-    "l('fieldset[data-repeat-controller]').forEach(function (group) {\nvar picker = group.form.elements.namedItem(gr"
-    "oup.dataset.repeatController);\ngroup.disabled = group.hidden = !picker || picker.value !== group.dataset.repea"
-    "tWhen;\nif (group.hidden) group.querySelectorAll('[aria-invalid=true]').forEach(function (box) {\nbox.removeAttr"
-    "ibute('aria-invalid');\nvar message = document.getElementById(box.getAttribute('aria-describedby'));\nif (messag"
-    "e) message.textContent = '';\n});\n});\n};\ndocument.addEventListener('change', function (event) {\nif (event.targe"
-    "t.tagName === 'SELECT') repeatVisibility();\n});\nvar routeMaps = function () {\ndocument.querySelectorAll(\"[data"
-    "-route-map]\").forEach(function (section) {\nvar visual = section.querySelector(\"[data-route-visual]\"), note = s"
-    "ection.querySelector(\"[data-route-note]\");\nif (!visual.hidden || !note.hidden) return;\nvar points = [], invali"
-    "d = [];\nvar coord = function (word, limit) {\nword = word.replace(/^[ \\t\\r\\n]+|[ \\t\\r\\n]+$/g, \"\");\nif (word.len"
-    "gth > 64) return null;\nif (!/^[+-]?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)$/.test(word)) return null;\nvar n = Number("
-    "word);\nreturn Number.isFinite(n) && Math.abs(n) <= limit ? n : null;\n};\nsection.querySelectorAll(\"ol > li\").fo"
-    "rEach(function (li) {\nvar lat = coord(li.dataset.lat, 90), lon = coord(li.dataset.lon, 180), link = li.querySe"
-    "lector(\"a\");\nif (lat === null || lon === null) invalid.push(link.textContent);\nelse points.push({lat: lat, lon"
-    ": lon, link: link});\n});\nif (invalid.length || !points.length) {\nnote.textContent = \"Invalid route coordinates"
-    " for \" + invalid.join(\", \") +\n\". Latitude must be -90 to 90 and longitude -180 to 180. Use the route stops bel"
-    "ow.\";\nnote.hidden = false;\nreturn;\n}\nif (!document.createElementNS) return;\nvar svg = document.createElementNS"
-    "(\"http://www.w3.org/2000/svg\", \"svg\"),\nline = document.createElementNS(svg.namespaceURI, \"polyline\");\nvar lats"
-    " = points.map(function (p) { return p.lat; }), lons = points.map(function (p) { return p.lon; });\nvar minLat ="
-    " Math.min.apply(null,lats), maxLat = Math.max.apply(null,lats);\nvar minLon = Math.min.apply(null,lons), maxLon"
-    " = Math.max.apply(null,lons);\nvar scale = function (n, min, max) { return min == max ? 50 : 14 + 72 * (n - min"
-    ") / (max - min); };\nsvg.setAttribute(\"viewBox\", \"0 0 100 100\");\nsvg.setAttribute(\"preserveAspectRatio\", \"none\""
-    ");\nsvg.setAttribute(\"aria-hidden\", \"true\");\nvisual.append(svg);\nvar route = [];\npoints.forEach(function (point"
-    ") {\nvar x = scale(point.lon,minLon,maxLon), y = 100-scale(point.lat,minLat,maxLat);\nroute.push(x+\",\"+y);\nvar m"
-    "arker = point.link.cloneNode(true);\nmarker.className = \"route-marker\";\nmarker.style.left = x+\"%\";\nmarker.style"
-    ".top = y+\"%\";\nvisual.append(marker);\n});\nline.setAttribute(\"points\", route.join(\" \"));\nsvg.append(line);\nvisua"
-    "l.hidden = false;\n});\n};\nvar start = function () {\nrouteMaps();\nrepeatVisibility();\ndocument.querySelectorAll("
-    "'[data-repeat-refresh]').forEach(function (button) { button.hidden = true; });\ndocument.querySelectorAll(\"[dat"
-    "a-table]\").forEach(function (box) {\nvar table = box.querySelector(\"table\"), list = !table;\nvar body = list ? b"
-    "ox.querySelector(\"ul\") : table.tBodies[0];\nvar rows = [].slice.call(list ? body.children : body.rows);\nif (lis"
-    "t) rows.forEach(function (row) { row.cells = row.children; });\nvar heads = [].slice.call((list ? box.querySele"
-    "ctor(\".list-heads\").children : table.tHead.rows[0].cells)), by = -1, dir = 1;\nvar data = box.querySelector('sc"
-    "ript[type=\"application/x-plain-rows\"],noscript[data-plain-records]');\nvar refresh;\nif (data) {\nvar decode = fu"
-    "nction (s) {\nreturn s.replace(/<[^>]+>/g, \"\").replace(/&lt;/g, \"<\").replace(/&gt;/g, \">\")\n.replace(/&quot;/g, "
-    "'\"').replace(/&#39;/g, \"'\").replace(/&amp;/g, \"&\");\n};\nrows = data.textContent.trim().split(/\\s*(?=<(?:tr|li)["
-    " >])/).map(function (html, index) {\nvar cells = [], key = html.match(/class=\"row-link\" href=\"([^\"]*)\"/);\nhtml."
-    "replace(list ? /<span( class=\"num\")?>([\\s\\S]*?)<\\/span>/g : /<td( class=\"num\")?>([\\s\\S]*?)<\\/td>/g, function ("
-    "_, num, content) {\ncells.push({className: num ? \"num\" : \"\", textContent: decode(content)});\n});\nreturn {key: k"
-    "ey ? key[1] : String(index), html: html, cells: cells, textContent: decode(html)};\n});\ndata.remove();\nvar pane"
-    " = body.parentNode;\nif (!list) pane = table.parentNode;\nvar visible = rows, selected = null, height = 52;\npane"
-    ".classList.add(\"windowed\");\npane.tabIndex = 0;\npane.setAttribute(\"aria-label\", (list ? \"List\" : \"Table\") + \". "
-    "Use arrow keys to select an item.\");\nvar pad = function () {\nvar tr = list ? body.appendChild(document.createE"
-    "lement(\"li\")) : body.insertRow();\ntr.setAttribute(\"aria-hidden\", \"true\");\nif (!list) tr.insertCell().colSpan ="
-    " heads.length;\nreturn tr;\n};\nvar before = pad(), after = pad(), mounted = new Map();\nvar paint = function () {"
-    "\nvar first = Math.max(0, Math.floor(pane.scrollTop / height) - 4);\nvar end = Math.min(visible.length, Math.cei"
-    "l((pane.scrollTop + pane.clientHeight) / height) + 4);\nvar wanted = new Set(visible.slice(first, end));\nmounte"
-    "d.forEach(function (node, row) {\nif (!wanted.has(row)) {\nif (node.contains(document.activeElement)) pane.focus"
-    "({preventScroll:true});\nnode.remove();\nmounted.delete(row);\n}\n});\n(list ? before : before.cells[0]).style.heig"
-    "ht = first * height + \"px\";\n(list ? after : after.cells[0]).style.height = (visible.length - end) * height + \""
-    "px\";\nvar next = after;\nfor (var j = end - 1; j >= first; j--) {\nvar row = visible[j], node = mounted.get(row);"
-    "\nif (!node) {\nnext.insertAdjacentHTML(\"beforebegin\", row.html);\nnode = next.previousElementSibling;\nmounted.se"
-    "t(row, node);\n} else if (node.nextElementSibling !== next) body.insertBefore(node, next);\nif (list) {\nnode.set"
-    "Attribute(\"aria-posinset\", j + 1);\nnode.setAttribute(\"aria-setsize\", visible.length);\nnode.dataset.selected = "
-    "row.key === selected;\n} else {\nnode.setAttribute(\"aria-rowindex\", j + 2);\nnode.setAttribute(\"aria-selected\", r"
-    "ow.key === selected);\n}\nnext = node;\n}\n};\nvar reveal = function (index) {\npane.scrollTop = Math.max(0, index *"
-    " height - pane.clientHeight / 2);\npaint();\n};\nrefresh = function () {\nvisible = rows.filter(function (r) { ret"
-    "urn !r.hidden; });\nif (!list) table.setAttribute(\"aria-rowcount\", visible.length + 1);\npaint();\nreveal(visible"
-    ".findIndex(function (r) { return r.key === selected; }));\n};\nvar select = function (e) {\nvar tr = e.target.clo"
-    "sest(list ? \"li[aria-posinset]\" : \"tr[aria-rowindex]\");\nif (!tr) return;\nselected = visible[(list ? Number(tr."
-    "getAttribute(\"aria-posinset\")) - 1 : Number(tr.getAttribute(\"aria-rowindex\")) - 2)].key;\npaint();\n};\nbody.addE"
-    "ventListener(\"click\", select);\nbody.addEventListener(\"focusin\", select);\npane.addEventListener(\"keydown\", func"
-    "tion (e) {\nif (e.target !== pane && !body.contains(e.target)) return;\nif (!visible.length || e.key !== \"ArrowD"
-    "own\" && e.key !== \"ArrowUp\") return;\ne.preventDefault();\nvar old = visible.findIndex(function (r) { return r.k"
-    "ey === selected; });\nvar index = Math.max(0, Math.min(visible.length - 1, old + (e.key === \"ArrowDown\" ? 1 : -"
-    "1)));\nselected = visible[index].key;\nreveal(index);\nvar link = mounted.get(visible[index]).querySelector(\"a\");"
-    "\nif (link) link.focus({preventScroll:true});\n});\npane.addEventListener(\"scroll\", paint);\nnew ResizeObserver(pa"
-    "int).observe(pane);\nrefresh();\n}\nvar value = function (row, i) {\nvar cell = row.cells[i];\nreturn cell.classNam"
-    "e == \"num\" ? parseFloat(cell.textContent.replace(/,/g, \"\")) : cell.textContent.toLowerCase();\n};\nheads.forEach"
-    "(function (th, i) {\nif (rows.length && rows.every(function (r) { return r.cells[i].className == \"num\"; })) th."
-    "className = \"num\";\nth.querySelector(\"button\").addEventListener(\"click\", function () {\ndir = by == i ? -dir : 1"
-    ";\nby = i;\nheads.forEach(function (h) { h.removeAttribute(list ? \"data-sort\" : \"aria-sort\"); });\nth.setAttribut"
-    "e(list ? \"data-sort\" : \"aria-sort\", dir == 1 ? \"ascending\" : \"descending\");\nrows.sort(function (a, b) {\nvar x "
-    "= value(a, i), y = value(b, i);\nif (typeof x != typeof y) return typeof x == \"number\" ? -dir : dir;\nreturn (x "
-    "< y ? -1 : x > y ? 1 : 0) * dir;\n});\nif (refresh) refresh();\nelse rows.forEach(function (r) { body.appendChild"
-    "(r); });\n});\n});\nvar search = box.querySelector(\".search\"), none = box.querySelector(\".none\");\nif (rows.length"
-    " > 5) {\nsearch.hidden = false;\nsearch.addEventListener(\"keydown\", function (e) { if (e.key == \"Enter\") e.preve"
-    "ntDefault(); });\nsearch.addEventListener(\"input\", function () {\nvar words = search.value.toLowerCase().trim(),"
-    " shown = 0;\nrows.forEach(function (r) {\nr.hidden = words != \"\" && r.textContent.toLowerCase().indexOf(words) <"
-    " 0;\nif (!r.hidden) shown++;\n});\nnone.hidden = shown > 0;\nif (refresh) refresh();\n});\n}\n});\ndocument.querySelec"
-    "torAll(\".tabs\").forEach(function (box, n) {\nvar tabs = [].slice.call(box.querySelector(\".tablist\").children);\n"
-    "var panels = [].slice.call(box.children).filter(function (c) { return c.getAttribute(\"role\") == \"tabpanel\"; })"
-    ";\nvar key = \"tab \" + location.pathname + \" \" + n;\nvar pick = function (i, focus) {\ntabs.forEach(function (t, j"
-    ") {\nt.setAttribute(\"aria-selected\", i == j ? \"true\" : \"false\");\nt.tabIndex = i == j ? 0 : -1;\npanels[j].hidden"
-    " = i != j;\n});\nif (focus) tabs[i].focus();\ntry { sessionStorage.setItem(key, i); } catch (e) {}\n};\ntabs.forEac"
-    "h(function (t, i) {\nt.id = \"tab-\" + n + \"-\" + i;\npanels[i].id = \"panel-\" + n + \"-\" + i;\npanels[i].tabIndex = 0"
-    ";\nt.setAttribute(\"aria-controls\", panels[i].id);\npanels[i].setAttribute(\"aria-labelledby\", t.id);\nt.addEventLi"
-    "stener(\"click\", function () { pick(i); });\nt.addEventListener(\"keydown\", function (e) {\nvar to = {ArrowRight: "
-    "i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1}[e.key];\nif (to === undefined) return;\ne.preventDefault"
-    "();\npick((to + tabs.length) % tabs.length, true);\n});\n});\nvar kept = null;\ntry { kept = sessionStorage.getItem"
-    "(key); } catch (e) {}\nif (kept !== null && tabs[+kept]) pick(+kept);\n});\ndocument.querySelectorAll(\"dialog.dia"
-    "log\").forEach(function (d) {\nd.previousElementSibling.addEventListener(\"click\", function () { d.showModal(); }"
-    ");\nd.querySelector(\".close\").addEventListener(\"click\", function () { d.close(); });\nd.addEventListener(\"click\""
-    ", function (e) { if (e.target == d && outside(d, e)) d.close(); });\nvar wrong = d.querySelector(\"[aria-invalid"
-    "=true]\");\nif (wrong) {\nd.showModal();\nwrong.focus();\n}\n});\ndocument.querySelectorAll(\"form\").forEach(function "
-    "(f) { f.noValidate = true; });\nvar said = document.getElementById(\"said\"), pop = document.querySelector(\".popu"
-    "p\");\nif (!said) {\nsaid = document.body.appendChild(document.createElement(\"div\"));\nsaid.id = \"said\";\nsaid.clas"
-    "sName = \"sr\";\nsaid.setAttribute(\"role\", \"status\");\n}\nif (pop) {\npop.removeAttribute(\"role\");\npop.setAttribute("
-    "\"aria-hidden\", \"true\");\nsetTimeout(function () { said.textContent = pop.textContent; }, 300);\n} else said.text"
-    "Content = \"\";\n};\nstart();\nsetupReorder();\nvar problem = function (box) {\nvar d = box.dataset, v = box.value, b"
-    "ad = box.validity && box.validity.badInput;\nif (d.number && bad) return d.number;\nif (d.required && v == \"\") r"
-    "eturn d.required;\nif (v == \"\") return \"\";\nif (d.like) {\ntry {\nif (!new RegExp(\"^(?:\" + d.like + \")$\").test(v))"
-    " return d.likeMessage;\n} catch (e) {}\n}\nif (d.range) {\nvar lo = box.getAttribute(\"min\") || box.getAttribute(\"m"
-    "inlength\");\nvar hi = box.getAttribute(\"max\") || box.getAttribute(\"maxlength\");\nvar x = box.type == \"number\" ? "
-    "parseFloat(v) : v.length;\nif (x < +lo || x > +hi) return d.range;\n}\nif (d.matching) {\nvar other = box.form.ele"
-    "ments.namedItem(d.matching);\nif (!other || other.value !== v) return d.matchingMessage;\n}\nreturn \"\";\n};\nvar ma"
-    "rk = function (box) {\nvar said = problem(box), m = document.getElementById(box.getAttribute(\"aria-describedby\""
-    "));\nif (said) box.setAttribute(\"aria-invalid\", \"true\");\nelse box.removeAttribute(\"aria-invalid\");\nif (m) m.tex"
-    "tContent = said;\nreturn said;\n};\ndocument.addEventListener(\"click\", function (e) {\nvar b = e.target.closest &&"
-    " e.target.closest(\"button[data-checks]\"), wrong = null;\nif (!b) return;\nb.dataset.checks.split(\" \").forEach(fu"
-    "nction (name) {\nvar box = b.form.elements[name];\nif (box && !box.matches(\":disabled\") && mark(box) && !wrong) "
-    "wrong = box;\n});\nif (wrong) {\ne.preventDefault();\ne.stopPropagation();\nwrong.focus();\n}\n}, true);\ndocument.add"
-    "EventListener(\"input\", function (e) {\nif (e.target.getAttribute && (e.target.getAttribute(\"aria-invalid\") || e"
-    ".target.dataset.matching && e.target.value)) mark(e.target);\nif (e.target.form) e.target.form.querySelectorAll"
-    "(\"[data-matching]\").forEach(function (box) {\nif (box.dataset.matching === e.target.name && (box.value || box.h"
-    "asAttribute(\"aria-invalid\"))) mark(box);\n});\n});\nvar ask = null, asking = null;\ndocument.addEventListener(\"cli"
-    "ck\", function (e) {\nvar b = e.target.closest && e.target.closest(\"button[data-ask]\");\nif (!b || b.dataset.aske"
-    "d) return;\ne.preventDefault();\nif (!ask) {\nask = document.createElement(\"dialog\");\nask.className = \"dialog ask"
-    "\";\nask.setAttribute(\"role\", \"alertdialog\");\nask.appendChild(document.createElement(\"p\")).id = \"ask-text\";\nask."
-    "setAttribute(\"aria-describedby\", \"ask-text\");\nvar row = ask.appendChild(document.createElement(\"div\")), no = d"
-    "ocument.createElement(\"button\");\nrow.className = \"actions\";\nno.type = \"button\";\nno.className = \"quiet\";\nno.tex"
-    "tContent = \"Cancel\";\nno.addEventListener(\"click\", function () { ask.close(); });\nrow.appendChild(no);\nvar yes "
-    "= row.appendChild(document.createElement(\"button\"));\nyes.type = \"button\";\nyes.addEventListener(\"click\", functi"
-    "on () {\nask.close();\nasking.dataset.asked = \"1\";\nasking.click();\ndelete asking.dataset.asked;\n});\nask.addEvent"
-    "Listener(\"click\", function (e) { if (e.target == ask && outside(ask, e)) ask.close(); });\ndocument.body.append"
-    "Child(ask);\n}\nasking = b;\nask.querySelector(\"p\").textContent = b.dataset.ask;\nask.querySelector(\".actions butt"
-    "on:last-child\").textContent = b.textContent;\nask.showModal();\nask.querySelector(\".quiet\").focus();\n});\nif (!wi"
-    "ndow.fetch || !window.DOMParser || !history.pushState) return;\nhistory.scrollRestoration = \"manual\";\nvar bar ="
-    " document.createElement(\"div\"), fill = bar.appendChild(document.createElement(\"i\")), timer = 0, turn = 0;\nbar."
-    "className = \"loading\";\nbar.setAttribute(\"aria-hidden\", \"true\");\ndocument.body.appendChild(bar);\nvar loading = "
-    "function (on) {\nclearInterval(timer);\nif (on) {\nvar x = 0;\nfill.style.transition = \"none\";\nfill.style.transfor"
-    "m = \"scaleX(0)\";\ntimer = setInterval(function () {\nx = x ? x + (0.9 - x) * 0.15 : 0.1;\nfill.style.transition ="
-    " \"\";\nfill.style.transform = \"scaleX(\" + x + \")\";\nbar.className = \"loading on\";\n}, 150);\n} else if (bar.classNa"
-    "me == \"loading on\") {\nfill.style.transform = \"scaleX(1)\";\nbar.className = \"loading done\";\n}\n};\nvar screen = fu"
-    "nction (url) {\nvar a = document.createElement(\"a\");\na.href = url;\nreturn a.origin == location.origin && !/\\.[a"
-    "-z0-9]+$/i.test(a.pathname) && a.pathname.indexOf(\"/tap/\") != 0 &&\na.pathname.indexOf(\"/sign-in/\") != 0;\n};\nva"
-    "r keep = function () {\nhistory.replaceState({y: window.scrollY}, \"\");\n};\nvar flatBadge = function (node) {\nret"
-    "urn node.nodeType == 1 && node.localName == \"b\" && node.className == \"badge\" &&\nnode.hasAttribute(\"data-v\") &&"
-    " !node.children.length &&\nArray.from(node.attributes).every(function (a) { return [\"class\", \"data-v\", \"style\"]"
-    ".includes(a.name); });\n};\nvar badgePresence = function (old, incoming, changes) {\nif (!old.matches(\"main > for"
-    "m\") || !incoming.matches(\"main > form\")) return false;\nvar children = function (parent) {\nreturn Array.from(pa"
-    "rent.childNodes).filter(function (node) {\nreturn node.nodeType != 3 || /[^\\t\\n\\r ]/.test(node.textContent);\n})"
-    ";\n};\nvar before = children(old), after = children(incoming);\nif (Math.abs(after.length - before.length) != 1) "
-    "return false;\nvar insert = after.length > before.length, longer = insert ? after : before, shorter = insert ? "
-    "before : after;\nvar matches = longer.map(function (node, index) { return flatBadge(node) &&\nshorter.every(func"
-    "tion (part, i) { return part.isEqualNode(longer[i < index ? i : i + 1]); }) ? index : -1;\n}).filter(function ("
-    "index) { return index >= 0; });\nif (matches.length != 1) return false;\nvar index = matches[0];\nchanges.push({p"
-    "arent: old, node: longer[index], insert: insert, before: before[index] || null});\nreturn true;\n};\nvar motion ="
-    " function (badge, frames) {\nreturn badge.animate && !matchMedia(\"(prefers-reduced-motion: reduce)\").matches ?\n"
-    "badge.animate(frames, {duration: 160, easing: \"ease-out\"}) : null;\n};\nvar leaveBadge = function (badge) {\nif ("
-    "badge.animate && !matchMedia(\"(prefers-reduced-motion: reduce)\").matches) {\nvar box = badge.getBoundingClientR"
-    "ect(), ghost = badge.cloneNode(true);\nghost.setAttribute(\"aria-hidden\", \"true\");\nghost.setAttribute(\"inert\", \""
-    "\");\nghost.setAttribute(\"data-badge-exit\", \"\");\nObject.assign(ghost.style, {position: \"fixed\", left: box.left +"
-    " \"px\", top: box.top + \"px\",\nwidth: box.width + \"px\", height: box.height + \"px\", margin: \"0\", pointerEvents: \"n"
-    "one\"});\ndocument.body.append(ghost);\nvar effect = motion(ghost, [{opacity: 1}, {opacity: 0}]);\nif (effect) eff"
-    "ect.finished.then(function () { ghost.remove(); }, function () { ghost.remove(); });\nelse ghost.remove();\n}\nba"
-    "dge.remove();\n};\nvar badgeChanges = function (old, incoming, changes) {\nif (old.isEqualNode(incoming)) return "
-    "true;\nif (old.nodeType != 1 || incoming.nodeType != 1 || old.localName != incoming.localName) return false;\nva"
-    "r badge = flatBadge(old) && flatBadge(incoming);\nvar attrs = function (el) {\nreturn Array.from(el.attributes)."
-    "filter(function (a) { return !badge || (a.name != \"style\" && a.name != \"data-v\"); });\n};\nvar before = attrs(ol"
-    "d), after = attrs(incoming);\nif (before.length != after.length || before.some(function (a) { return incoming.g"
-    "etAttribute(a.name) !== a.value; })) return false;\nif (badge) {\nchanges.push([old, incoming]);\nreturn true;\n}\n"
-    "if (old.childNodes.length != incoming.childNodes.length) return badgePresence(old, incoming, changes);\nreturn "
-    "Array.from(old.childNodes).every(function (node, i) { return badgeChanges(node, incoming.childNodes[i], change"
-    "s); });\n};\nvar updateBadges = function (page, main) {\nif (getComputedStyle(document.documentElement).getProper"
-    "tyValue(\"--plain-badge-motion\").trim() != \"1\") return false;\nvar current = document.querySelector(\"main\"), nav"
-    " = document.querySelector(\"nav.bar\"),\nnext = page.querySelector(\"nav.bar\"), changes = [];\nif (document.title !"
-    "= page.title || document.body.className != page.body.className ||\nBoolean(nav) != Boolean(next) || (nav && !na"
-    "v.isEqualNode(next))) return false;\nif (Array.from(current.querySelectorAll(\"input.search\")).some(function (bo"
-    "x) { return box.value; })) return false;\nmain.querySelectorAll(\"form\").forEach(function (form) { form.noValida"
-    "te = true; });\nvar styles = Array.from(document.head.querySelectorAll(\"style\")), sent = page.head.querySelecto"
-    "rAll(\"style\");\nif (styles.length != sent.length || styles.some(function (style, i) { return style.textContent "
-    "!= sent[i].textContent; }) ||\n!badgeChanges(current, main, changes) || !changes.length) return false;\nchanges."
-    "forEach(function (pair) {\nif (pair.parent) {\nif (pair.insert) {\nvar added = document.adoptNode(pair.node);\npai"
-    "r.parent.insertBefore(added, pair.before);\nmotion(added, [{opacity: 0}, {opacity: 1}]);\n} else leaveBadge(pair"
-    ".node);\nreturn;\n}\nvar badge = pair[0], style = pair[1].getAttribute(\"style\");\nbadge.textContent = pair[1].text"
-    "Content;\nbadge.setAttribute(\"data-v\", pair[1].getAttribute(\"data-v\"));\nif (style === null) badge.removeAttribu"
-    "te(\"style\");\nelse badge.setAttribute(\"style\", style);\nmotion(badge, [{opacity: 0.55}, {opacity: 1}]);\n});\nif ("
-    "page.body.dataset.live) document.body.dataset.live = page.body.dataset.live;\nreturn true;\n};\nvar manifestOn = "
-    "function (page) { return page.querySelector(\"template[data-plain-manifest]\"); };\nvar storeManifest = function "
-    "(value) {\nvar node = manifestOn(document);\nif (!value) { if (node) node.remove(); return; }\nif (!node) node = "
-    "document.body.appendChild(document.createElement(\"template\"));\nnode.dataset.plainManifest = value;\n};\nvar show"
-    " = function (html, url, how, focus, after) {\nhtml = html.replace(/<noscript data-plain-records>([\\s\\S]*?)<\\/no"
-    "script>/g, function (_, rows) {\nreturn '<script type=\"application/x-plain-rows\">' + rows + '</' + 'script>';\n}"
-    ");\nvar page = new DOMParser().parseFromString(html, \"text/html\"), main = page.querySelector(\"main\");\nif (!main"
-    " || !page.querySelector(\"main > form\")) return false;\nvar same = url.split(\"#\")[0] == location.href.split(\"#\")"
-    "[0];\nvar received = manifestOn(page);\nif (same && how != \"pop\" && updateBadges(page, main)) {\nstoreManifest(re"
-    "ceived && received.dataset.plainManifest);\nif (focus && document.activeElement == document.body) {\nvar retaine"
-    "d = Array.from(document.querySelectorAll(\"main button[formaction]\")).find(function (button) {\nreturn button.ge"
-    "tAttribute(\"formaction\") == focus;\n});\nif (retained) retained.focus({preventScroll: true});\n}\nif (after) after"
-    "();\nreturn true;\n}\nvar change = function () {\nif (how == \"push\" && !same) history.pushState({y: 0}, \"\", url);\n"
-    "if (how != \"pop\" && same) history.replaceState(history.state, \"\", url);\ndocument.title = page.title;\ndocument."
-    "body.className = page.body.className;\nif (page.body.dataset.live) document.body.dataset.live = page.body.datas"
-    "et.live;\nvar styles = document.head.querySelectorAll(\"style\"), sent = page.head.querySelectorAll(\"style\");\nfor"
-    " (var i = 0; i < styles.length && i < sent.length; i++) {\nif (styles[i].textContent != sent[i].textContent) st"
-    "yles[i].textContent = sent[i].textContent;\n}\nvar savedBox = same && how == \"saved\" && document.activeElement.c"
-    "losest(\"[data-save]\");\nvar savedNote = savedBox && savedBox.querySelector(\"output\").textContent;\nvar savedPart"
-    " = savedBox && document.activeElement.matches(\"select\");\nvar focusedCard = same && how == \"live\" && reorderCar"
-    "d(document.activeElement);\nvar oldAnnouncement = focusedCard && reorderBoard.announce.textContent;\nunmountComp"
-    "onents();\ndocument.querySelector(\"main\").replaceWith(document.adoptNode(main));\nstoreManifest(received && rece"
-    "ived.dataset.plainManifest);\ntyped = false;\nvar nav = document.querySelector(\"nav.bar\"), next = page.querySele"
-    "ctor(\"nav.bar\");\nif (nav && next) nav.replaceWith(document.adoptNode(next));\nelse if (nav) nav.remove();\nelse "
-    "if (next) document.body.insertBefore(document.adoptNode(next), main.nextSibling);\nstart();\nsetupReorder();\nmou"
-    "ntComponents();\nlocalize();\nvar wrong = main.querySelector(\"[aria-invalid=true]\");\nif (wrong) {\nif (!wrong.clo"
-    "sest(\"dialog\")) wrong.focus();\n} else if (!same) {\nvar h = main.querySelector(\"h1\") || main;\nh.tabIndex = -1;\n"
-    "h.focus({preventScroll: true});\n} else if (savedBox) {\nvar box = Array.from(main.querySelectorAll(\"[data-save]"
-    "\")).find(function (b) { return sameSave(b, savedBox); });\nif (box) {\nbox.querySelector(\"output\").textContent ="
-    " savedNote;\nif (!savedPart && mounted.has(box)) mounted.get(box).focus();\nelse box.querySelector(\"select\").foc"
-    "us({preventScroll: true});\n}\n} else if (focusedCard && reorderBoard) {\nvar restored = reorderBoard.cards.find("
-    "function (card) { return card.key === focusedCard.key; });\nif (restored) restored.handle.focus({preventScroll:"
-    " true});\nreorderBoard.announce.textContent = oldAnnouncement;\n} else if (focus) {\nvar again = main.querySelect"
-    "or('button[formaction=\"' + focus + '\"]');\nif (again) again.focus({preventScroll: true});\n}\nif (after) after();"
-    "\nif (how == \"pop\") window.scrollTo(0, (history.state && history.state.y) || 0);\nelse if (!same) window.scrollT"
-    "o(0, 0);\n};\nif (document.startViewTransition && !same) document.startViewTransition(change);\nelse change();\nre"
-    "turn true;\n};\nvar go = function (url, how, form, button, liveVersion) {\nvar mine = ++turn, ask = {headers: {\"A"
-    "ccept\": \"text/html\"}, credentials: \"same-origin\"};\nif (form) {\nask.method = \"POST\";\nvar data = new FormData(fo"
-    "rm);\nvar token = data.get(\"_csrf\");\nif (token) ask.headers[\"X-Plain-CSRF\"] = token;\nif (form.enctype == \"multi"
-    "part/form-data\") ask.body = data;\nelse {\nask.body = new URLSearchParams(data);\nask.headers[\"Content-Type\"] = \""
-    "application/x-www-form-urlencoded\";\n}\n}\nif (how != \"pop\") keep();\nif (how != \"live\" && how != \"saved\") loading"
-    "(true);\ndocument.body.setAttribute(\"aria-busy\", \"true\");\nif (button) button.disabled = true;\nvar done = functi"
-    "on () {\nif (mine != turn) return false;\nloading(false);\ndocument.body.removeAttribute(\"aria-busy\");\nif (button"
-    ") button.disabled = false;\nreturn true;\n};\nfetch(url, ask).then(function (r) {\nreturn r.text().then(function ("
-    "html) {\nif (!done()) return;\nif (how == \"saved\" && (document.querySelector(\"[data-saving], dialog[open]\") || t"
-    "yped || (showLater = inOtherBox()))) return;\nif (how == \"live\" && busy()) {\nbehind = behind || liveVersion;\nfu"
-    "llNeeded = true;\nreturn;\n}\nvar type = r.headers.get(\"Content-Type\") || \"\";\nif (r.ok && type.indexOf(\"text/html"
-    "\") == 0 && show(html, r.url, how, button && button.getAttribute(\"formaction\"))) return;\nif (how == \"live\" || h"
-    "ow == \"saved\") return;\nif (!form) return location.assign(r.url);\nunmountComponents();\ndocument.open();\ndocumen"
-    "t.write(html);\ndocument.close();\n});\n}).catch(function () {\nif (!done() || how == \"live\" || how == \"saved\") re"
-    "turn;\nif (!form) return location.assign(url);\nform.action = url;\nHTMLFormElement.prototype.submit.call(form);\n"
-    "});\n};\ndocument.addEventListener(\"click\", function (e) {\nvar a = e.target.closest && e.target.closest(\"a[href]"
-    "\");\nif (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;\nif ("
-    "a.target || a.hasAttribute(\"download\") || !screen(a.href)) return;\nif (a.pathname == location.pathname && a.se"
-    "arch == location.search && a.hash) return;\ne.preventDefault();\ngo(a.href, \"push\");\n});\nvar sameSave = function"
-    " (a, b) {\nreturn a.dataset.save == b.dataset.save && a.dataset.place == b.dataset.place && a.dataset.key == b."
-    "dataset.key;\n};\nvar saveChoice = function (box, select) {\nvar out = box.querySelector(\"output\"), token = docum"
-    "ent.querySelector('main input[name=\"_csrf\"]'), sent = select.value;\nbox.setAttribute(\"data-saving\", \"\");\nout.t"
-    "extContent = \"Saving\\u2026\";\nvar refused = function (why) {\nif (select.value == sent) select.value = box.datas"
-    "et.kept;\nout.textContent = why;\n};\nfetch(box.dataset.save, {method: \"POST\", credentials: \"same-origin\", redire"
-    "ct: \"error\",\nheaders: {\"X-Plain-CSRF\": token ? token.value : \"\"},\nbody: new URLSearchParams({place: box.datase"
-    "t.place, key: box.dataset.key, value: sent})\n}).then(function (reply) {\nreturn reply.json().then(function (ans"
-    "wer) {\nif (reply.ok && answer.saved) {\nbox.dataset.kept = sent;\nout.textContent = \"Saved\";\nvar part = mounted."
-    "get(box);\nif (part) try { part.update(); } catch (error) { console.error(error); }\n} else refused(answer.why |"
-    "| \"Not saved. Load the page again to see what changed.\");\n});\n}).catch(function () {\nrefused(\"Not saved. Check"
-    " the connection and try again.\");\n}).finally(function () {\nbox.removeAttribute(\"data-saving\");\nif (!box.isConn"
-    "ected) return;\nif (select.value != box.dataset.kept) saveChoice(box, select);        // changed again meanwhil"
-    "e\nelse if (out.textContent == \"Saved\") afterSave();\n});\n};\nvar showLater = false;\nvar inOtherBox = function ()"
-    " {\nvar a = document.activeElement;\nreturn a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.closest(\"main\""
-    ") && !a.closest(\"[data-kept]\");\n};\nvar afterSave = function () {\nif (document.querySelector(\"[data-saving], di"
-    "alog[open]\") || typed || document.body.hasAttribute(\"aria-busy\")) return;\nshowLater = inOtherBox();\nif (!showL"
-    "ater) go(location.href, \"saved\");\n};\ndocument.addEventListener(\"focusout\", function () {\nif (showLater) setTim"
-    "eout(function () { if (showLater) afterSave(); });\n});\ndocument.addEventListener(\"change\", function (e) {\nvar "
-    "box = e.target.matches(\"[data-save] select\") && e.target.closest(\"[data-save]\");\nif (!box) return;\nif (!(\"kept"
-    "\" in box.dataset)) {\nvar shown = e.target.querySelector(\"option[selected]\") || e.target.options[0];\nbox.datase"
-    "t.kept = shown.value;\n}\nif (!box.hasAttribute(\"data-saving\")) saveChoice(box, e.target);\n});\nvar pressed = nul"
-    "l;\ndocument.addEventListener(\"click\", function (e) {\npressed = e.target.closest && e.target.closest(\"button[ty"
-    "pe=submit]\");\n}, true);\ndocument.addEventListener(\"submit\", function (e) {\nvar form = e.target, button = e.sub"
-    "mitter || pressed;\nvar url = (button && button.getAttribute(\"formaction\")) || form.getAttribute(\"action\");\nif "
-    "(e.defaultPrevented || form.method != \"post\" || !url) return;\nif ([\"/tap/sign-in\", \"/tap/sign-out\", \"/tap/crea"
-    "te-account\"].includes(url)) {\ntry {\nif (localStorage.getItem(\"plain:offline-enabled:v1\") === \"1\") {\nsessionSto"
-    "rage.removeItem(\"plain:offline-notes:v1\");\nlocalStorage.setItem(\"plain:offline-account:v1\", String(Date.now())"
-    " + \":\" + Math.random());\n}\n} catch (_) {}\n}\ne.preventDefault();\nfor (var box of form.querySelectorAll(\"input[d"
-    "ata-file-limit]\")) {\nvar file = box.files[0], allowed = box.accept.split(\",\");\nbox.setCustomValidity(!file ? \""
-    "\" : file.size > +box.dataset.fileLimit ? \"The uploaded file is too large.\" :\nallowed.some(function (ext) { ret"
-    "urn file.name.toLowerCase().endsWith(ext); }) ? \"\" :\n\"The uploaded file is not one of the allowed kinds.\");\nif"
-    " (!box.reportValidity()) return;\n}\ngo(new URL(url, location.href).href, \"push\", form, button);\n});\ndocument.ad"
-    "dEventListener(\"change\", function (e) {\nif (e.target.matches(\"input[data-file-limit]\")) e.target.setCustomVali"
-    "dity(\"\");\n});\nwindow.addEventListener(\"popstate\", function () {\ngo(location.href, \"pop\");\n});\nif (!window.Even"
-    "tSource || !document.body.dataset.live) return;\nvar behind = false, typed = false;\nvar busy = function () {\nva"
-    "r a = document.activeElement;\nreturn reorderDraft || reorderPending || typed || document.body.hasAttribute(\"ar"
-    "ia-busy\") || document.querySelector(\"dialog[open], [data-saving]\") ||\n(a && a.closest && a.closest(\"[data-save"
-    "]\")) ||\n(a && a.closest && a.closest(\"main\") && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));\n};\nvar pending ="
-    " false, fullNeeded = false;\nvar validateManifest = function (s) {\nreturn typeof s == \"string\" && s.length <= 8"
-    "00 &&\n/^[a-f0-9]{64}(;[a-z][a-z0-9-]{0,23}=[a-f0-9]{64}){1,8}$/.test(s);\n};\nvar applyFragments = function (pay"
-    "load, original) {\nif (!payload || !/^\\d{1,31}$/.test(payload.version) || !validateManifest(payload.manifest) |"
-    "|\n!Array.isArray(payload.changes)) return false;\nvar old = original.split(\";\"), next = payload.manifest.split("
-    "\";\");\nif (old.length != next.length || old[0] !== next[0]) return false;\nvar commit = [], k = 0;\nfor (var i = "
-    "1; i < old.length; i++) {\nvar entry = next[i].split(\"=\"), id = entry[0];\nif (!old[i].startsWith(id + \"=\")) ret"
-    "urn false;\nvar host = document.querySelectorAll('main [data-plain-fragment=\"' + id + '\"]');\nif (host.length !="
-    "= 1) return false;\nif (old[i] === next[i]) continue;\nvar change = payload.changes[k++];\nif (!change || change."
-    "id !== id || change.hash !== entry[1] ||\ntypeof change.html !== \"string\" || change.html.length > 16384) return"
-    " false;\nvar part = document.createElement(\"template\");\npart.innerHTML = change.html;\nif (part.content.querySel"
-    "ector(\"script, form, input, select, button, textarea, iframe, a, template, [tabindex]\")) return false;\ncommit."
-    "push([host[0], part.content]);\n}\nif (k !== payload.changes.length) return false;\nvar x = window.scrollX, y = w"
-    "indow.scrollY;\ncommit.forEach(function (item) { item[0].replaceChildren(item[1]); });\nlocalize();\nif (window.s"
-    "crollX !== x || window.scrollY !== y) window.scrollTo(x, y);\nstoreManifest(payload.manifest);\ndocument.body.da"
-    "taset.live = payload.version;\nreturn true;\n};\nvar catchUp = function () {\nif (!behind || pending) return;\nif ("
-    "behind === document.body.dataset.live) { behind = false; fullNeeded = false; return; }\nvar marker = manifestOn"
-    "(document), manifest = marker && marker.dataset.plainManifest;\nif (!fullNeeded && validateManifest(manifest) &"
-    "& !document.body.hasAttribute(\"aria-busy\")) {\npending = true;\nvar seen = behind, mine = turn;\nfetch(location.h"
-    "ref, {credentials: \"same-origin\", headers: {\"X-Plain-Fragments\": manifest}}).then(function (r) {\nif (!r.ok || "
-    "r.redirected || (r.headers.get(\"Content-Type\") || \"\") !== \"application/vnd.plain.fragments+json\")\nreturn null;"
-    "\nreturn r.json();\n}).then(function (data) {\nif (mine !== turn) return;\nif (data && applyFragments(data, manife"
-    "st)) {\nif (behind === seen || behind === data.version) behind = false;\n} else fullNeeded = true;\n}).catch(func"
-    "tion () { if (mine === turn) fullNeeded = true; }).finally(function () {\npending = false;\nif (mine === turn) c"
-    "atchUp();\n});\nreturn;\n}\nif (busy()) return;\nvar version = behind;\nbehind = false;\nfullNeeded = false;\ngo(locat"
-    "ion.href, \"live\", null, null, version);\n};\ndocument.addEventListener(\"input\", function (e) {\nif (e.target.clos"
-    "est && !e.target.closest(\"[data-save]\") &&\ne.target.closest(\"main form\") && e.target.type != \"search\") typed ="
-    " true;\n});\ndocument.addEventListener(\"submit\", function () { typed = false; }, true);\ndocument.addEventListene"
-    "r(\"focusout\", function () { setTimeout(catchUp, 0); });\ndocument.addEventListener(\"close\", function () { setTi"
-    "meout(catchUp, 0); }, true);\nnew EventSource(\"/events\").addEventListener(\"message\", function (e) {\nif (e.data "
-    "== document.body.dataset.live) return;\nbehind = e.data;\ncatchUp();\n});\n})();";
+    "r(\"lostpointercapture\", reorderPointerCanceled);\nvar qrRows = function (text) {\nvar perBlock = [10, 16, 26, 18"
+    ", 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, "
+    "28, 28, 28, 28, 28, 28, 28, 28, 28];\nvar blockCount = [1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 1"
+    "3, 14, 16, 17, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47, 49];\nvar bytes = new Te"
+    "xtEncoder().encode(text), version = 0, total, room, align;\ndo {\nif (++version > 40) return null;\nalign = versi"
+    "on > 1 ? (version / 7 | 0) + 2 : 0;\ntotal = (16 * version + 128) * version + 64 - (align ? (25 * align - 10) *"
+    " align - 55 : 0) - (version > 6 ? 36 : 0) >> 3;\nroom = 8 * (total - perBlock[version - 1] * blockCount[version"
+    " - 1]);\n} while (room < (version < 10 ? 12 : 20) + 8 * bytes.length);\nvar bits = [], put = function (value, n)"
+    " { while (n--) bits.push(value >> n & 1); };\nput(4, 4);\nput(bytes.length, version < 10 ? 8 : 16);\nbytes.forEac"
+    "h(function (b) { put(b, 8); });\nput(0, Math.min(4, room - bits.length));\nput(0, -bits.length & 7);\nfor (var pa"
+    "d = 236; bits.length < room; pad ^= 253) put(pad, 8);\nvar times = function (a, b) {\nfor (var z = 0, i = 7; i >"
+    "= 0; i--) z = z << 1 ^ (z >> 7) * 285 ^ (b >> i & 1) * a;\nreturn z;\n};\nvar degree = perBlock[version - 1], cou"
+    "nt = blockCount[version - 1], divisor = Array(degree).fill(0), root = 1, i, j, k;\ndivisor[degree - 1] = 1;\nfor"
+    " (i = 0; i < degree; i++) {\nfor (j = 0; j < degree; j++) divisor[j] = times(divisor[j], root) ^ (j + 1 < degre"
+    "e ? divisor[j + 1] : 0);\nroot = times(root, 2);\n}\nvar short = (total / count | 0) - degree, long = total % cou"
+    "nt, blocks = [], at = 0, words = [];\nfor (i = 0; i < count; i++) {\nvar data = [], rest = Array(degree).fill(0)"
+    ";\nfor (j = short + (i >= count - long ? 1 : 0); j > 0; j--, at += 8) data.push(parseInt(bits.slice(at, at + 8)"
+    ".join(\"\"), 2));\ndata.forEach(function (word) {\nvar factor = word ^ rest.shift();\nrest.push(0);\ndivisor.forEach"
+    "(function (d, n) { rest[n] ^= times(d, factor); });\n});\nblocks.push({data: data, rest: rest});\n}\nfor (i = 0; i"
+    " <= short; i++) blocks.forEach(function (b) { if (i < b.data.length) words.push(b.data[i]); });\nfor (i = 0; i "
+    "< degree; i++) blocks.forEach(function (b) { words.push(b.rest[i]); });\nvar size = 4 * version + 17, grid = Ar"
+    "ray.from({length: size}, function () { return Array(size).fill(null); });\nvar set = function (x, y, dark) { if"
+    " (x >= 0 && y >= 0 && x < size && y < size) grid[y][x] = dark ? 1 : 0; };\nfor (i = 0; i < size; i++) {\nset(6, "
+    "i, i % 2 == 0);\nset(i, 6, i % 2 == 0);\n}\n[[3, 3], [size - 4, 3], [3, size - 4]].forEach(function (c) {\nfor (va"
+    "r dy = -4; dy < 5; dy++) for (var dx = -4; dx < 5; dx++) {\nvar far = Math.max(Math.abs(dx), Math.abs(dy));\nset"
+    "(c[0] + dx, c[1] + dy, far != 2 && far != 4);\n}\n});\nvar places = align ? [6] : [], step = version == 32 ? 26 :"
+    " align ? Math.ceil((4 * version + 4) / (2 * align - 2)) * 2 : 0;\nfor (i = size - 7; places.length < align; i -"
+    "= step) places.splice(1, 0, i);\nplaces.forEach(function (x, a) {\nplaces.forEach(function (y, b) {\nif (a == 0 &"
+    "& (b == 0 || b == align - 1) || a == align - 1 && b == 0) return;\nfor (var dy = -2; dy < 3; dy++) for (var dx "
+    "= -2; dx < 3; dx++) set(x + dx, y + dy, Math.max(Math.abs(dx), Math.abs(dy)) != 1);\n});\n});\nvar remainder = fu"
+    "nction (value, divide, n) {\nfor (var rest = value, i = 0; i < n; i++) rest = rest << 1 ^ (rest >> n - 1) * div"
+    "ide;\nreturn value << n | rest;\n};\nvar format = function (mask) {\nvar code = remainder(mask, 1335, 10) ^ 21522;"
+    "\nfor (var i = 0; i < 15; i++) {\nvar on = code >> i & 1;\nif (i < 6) set(8, i, on);\nelse if (i < 8) set(8, i + 1"
+    ", on);\nelse set(i == 8 ? 7 : 14 - i, 8, on);\nif (i < 8) set(size - 1 - i, 8, on);\nelse set(8, size - 15 + i, o"
+    "n);\n}\nset(8, size - 8, 1);\n};\nformat(0);\nif (version > 6) {\nvar number = remainder(version, 7973, 12);\nfor (i "
+    "= 0; i < 18; i++) {\nset(size - 11 + i % 3, i / 3 | 0, number >> i & 1);\nset(i / 3 | 0, size - 11 + i % 3, numb"
+    "er >> i & 1);\n}\n}\nvar free = grid.map(function (row) { return row.map(function (v) { return v === null; }); })"
+    ";\nfor (i = 0, k = size - 1; k > 0; k -= 2) {\nif (k == 6) k = 5;\nfor (j = 0; j < size; j++) for (var side = 0; "
+    "side < 2; side++) {\nvar row = (k + 1 & 2) == 0 ? size - 1 - j : j;\nif (free[row][k - side]) grid[row][k - side"
+    "] = i < 8 * total ? words[i >> 3] >> 7 - (i++ & 7) & 1 : 0;\n}\n}\nvar masks = [\nfunction (x, y) { return (x + y)"
+    " % 2; }, function (x, y) { return y % 2; }, function (x) { return x % 3; },\nfunction (x, y) { return (x + y) %"
+    " 3; }, function (x, y) { return ((x / 3 | 0) + (y / 2 | 0)) % 2; },\nfunction (x, y) { return x * y % 2 + x * y"
+    " % 3; }, function (x, y) { return (x * y % 2 + x * y % 3) % 2; },\nfunction (x, y) { return ((x + y) % 2 + x * "
+    "y % 3) % 2; }\n];\nvar best = null, least = Infinity, unmasked = grid;\nmasks.forEach(function (flip, mask) {\ngri"
+    "d = unmasked.map(function (row, y) { return row.map(function (v, x) { return free[y][x] && !flip(x, y) ? 1 - v"
+    " : v; }); });\nformat(mask);\nvar rows = grid.map(function (row) { return row.join(\"\"); }), cost = 0, dark = 0;\n"
+    "var columns = grid.map(function (_, x) { return grid.map(function (row) { return row[x]; }).join(\"\"); });\nrows"
+    ".concat(columns).forEach(function (line) {\n(line.match(/0{5,}|1{5,}/g) || []).forEach(function (run) { cost +="
+    " run.length - 2; });\ncost += 40 * (line.match(/(?=10111010000|00001011101)/g) || []).length;\n});\ngrid.forEach("
+    "function (row, y) {\nrow.forEach(function (v, x) {\ndark += v;\nif (y && x && v == row[x - 1] && v == grid[y - 1]"
+    "[x] && v == grid[y - 1][x - 1]) cost += 3;\n});\n});\ncost += 10 * Math.floor(Math.abs(dark * 20 / (size * size) "
+    "- 10));\nif (cost < least) {\nleast = cost;\nbest = rows;\n}\n});\nreturn best;\n};\nvar drawQr = function () {\ndocume"
+    "nt.querySelectorAll(\"main .qr[data-qr]\").forEach(function (box) {\nif (box.querySelector(\"svg\")) return;\nvar ro"
+    "ws = qrRows(box.dataset.qr);\nif (!rows) return;\nvar path = \"\";\nrows.forEach(function (row, y) {\nfor (var run, "
+    "find = /1+/g; run = find.exec(row);) path += \"M\" + (run.index + 4) + \" \" + (y + 4) + \"h\" + run[0].length + \"v1"
+    "h-\" + run[0].length + \"z\";\n});\nvar side = rows.length + 8;\nbox.innerHTML = '<svg viewBox=\"0 0 ' + side + \" \" +"
+    " side + '\" shape-rendering=\"crispEdges\" aria-hidden=\"true\"><path fill=\"#fff\" d=\"M0 0h' + side + \"v\" + side + '"
+    "H0z\"/><path d=\"' + path + '\"/></svg>';\n});\n};\nvar repeatVisibility = function () {\ndocument.querySelectorAll('"
+    "fieldset[data-repeat-controller]').forEach(function (group) {\nvar picker = group.form.elements.namedItem(group"
+    ".dataset.repeatController);\ngroup.disabled = group.hidden = !picker || picker.value !== group.dataset.repeatWh"
+    "en;\nif (group.hidden) group.querySelectorAll('[aria-invalid=true]').forEach(function (box) {\nbox.removeAttribu"
+    "te('aria-invalid');\nvar message = document.getElementById(box.getAttribute('aria-describedby'));\nif (message) "
+    "message.textContent = '';\n});\n});\n};\ndocument.addEventListener('change', function (event) {\nif (event.target.t"
+    "agName === 'SELECT') repeatVisibility();\n});\nvar routeMaps = function () {\ndocument.querySelectorAll(\"[data-ro"
+    "ute-map]\").forEach(function (section) {\nvar visual = section.querySelector(\"[data-route-visual]\"), note = sect"
+    "ion.querySelector(\"[data-route-note]\");\nif (!visual.hidden || !note.hidden) return;\nvar points = [], invalid ="
+    " [];\nvar coord = function (word, limit) {\nword = word.replace(/^[ \\t\\r\\n]+|[ \\t\\r\\n]+$/g, \"\");\nif (word.length"
+    " > 64) return null;\nif (!/^[+-]?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)$/.test(word)) return null;\nvar n = Number(wor"
+    "d);\nreturn Number.isFinite(n) && Math.abs(n) <= limit ? n : null;\n};\nsection.querySelectorAll(\"ol > li\").forEa"
+    "ch(function (li) {\nvar lat = coord(li.dataset.lat, 90), lon = coord(li.dataset.lon, 180), link = li.querySelec"
+    "tor(\"a\");\nif (lat === null || lon === null) invalid.push(link.textContent);\nelse points.push({lat: lat, lon: l"
+    "on, link: link});\n});\nif (invalid.length || !points.length) {\nnote.textContent = \"Invalid route coordinates fo"
+    "r \" + invalid.join(\", \") +\n\". Latitude must be -90 to 90 and longitude -180 to 180. Use the route stops below."
+    "\";\nnote.hidden = false;\nreturn;\n}\nif (!document.createElementNS) return;\nvar svg = document.createElementNS(\"h"
+    "ttp://www.w3.org/2000/svg\", \"svg\"),\nline = document.createElementNS(svg.namespaceURI, \"polyline\");\nvar lats = "
+    "points.map(function (p) { return p.lat; }), lons = points.map(function (p) { return p.lon; });\nvar minLat = Ma"
+    "th.min.apply(null,lats), maxLat = Math.max.apply(null,lats);\nvar minLon = Math.min.apply(null,lons), maxLon = "
+    "Math.max.apply(null,lons);\nvar scale = function (n, min, max) { return min == max ? 50 : 14 + 72 * (n - min) /"
+    " (max - min); };\nsvg.setAttribute(\"viewBox\", \"0 0 100 100\");\nsvg.setAttribute(\"preserveAspectRatio\", \"none\");\n"
+    "svg.setAttribute(\"aria-hidden\", \"true\");\nvisual.append(svg);\nvar route = [];\npoints.forEach(function (point) {"
+    "\nvar x = scale(point.lon,minLon,maxLon), y = 100-scale(point.lat,minLat,maxLat);\nroute.push(x+\",\"+y);\nvar mark"
+    "er = point.link.cloneNode(true);\nmarker.className = \"route-marker\";\nmarker.style.left = x+\"%\";\nmarker.style.to"
+    "p = y+\"%\";\nvisual.append(marker);\n});\nline.setAttribute(\"points\", route.join(\" \"));\nsvg.append(line);\nvisual.h"
+    "idden = false;\n});\n};\nvar start = function () {\nrouteMaps();\ndrawQr();\nrepeatVisibility();\ndocument.querySelec"
+    "torAll('[data-repeat-refresh]').forEach(function (button) { button.hidden = true; });\ndocument.querySelectorAl"
+    "l(\"[data-table]\").forEach(function (box) {\nvar table = box.querySelector(\"table\"), list = !table;\nvar body = l"
+    "ist ? box.querySelector(\"ul\") : table.tBodies[0];\nvar rows = [].slice.call(list ? body.children : body.rows);\n"
+    "if (list) rows.forEach(function (row) { row.cells = row.children; });\nvar heads = [].slice.call((list ? box.qu"
+    "erySelector(\".list-heads\").children : table.tHead.rows[0].cells)), by = -1, dir = 1;\nvar data = box.querySelec"
+    "tor('script[type=\"application/x-plain-rows\"],noscript[data-plain-records]');\nvar refresh;\nif (data) {\nvar deco"
+    "de = function (s) {\nreturn s.replace(/<[^>]+>/g, \"\").replace(/&lt;/g, \"<\").replace(/&gt;/g, \">\")\n.replace(/&qu"
+    "ot;/g, '\"').replace(/&#39;/g, \"'\").replace(/&amp;/g, \"&\");\n};\nrows = data.textContent.trim().split(/\\s*(?=<(?:"
+    "tr|li)[ >])/).map(function (html, index) {\nvar cells = [], key = html.match(/class=\"row-link\" href=\"([^\"]*)\"/)"
+    ";\nhtml.replace(list ? /<span( class=\"num\")?>([\\s\\S]*?)<\\/span>/g : /<td( class=\"num\")?>([\\s\\S]*?)<\\/td>/g, fun"
+    "ction (_, num, content) {\ncells.push({className: num ? \"num\" : \"\", textContent: decode(content)});\n});\nreturn "
+    "{key: key ? key[1] : String(index), html: html, cells: cells, textContent: decode(html)};\n});\ndata.remove();\nv"
+    "ar pane = body.parentNode;\nif (!list) pane = table.parentNode;\nvar visible = rows, selected = null, height = 5"
+    "2;\npane.classList.add(\"windowed\");\npane.tabIndex = 0;\npane.setAttribute(\"aria-label\", (list ? \"List\" : \"Table\""
+    ") + \". Use arrow keys to select an item.\");\nvar pad = function () {\nvar tr = list ? body.appendChild(document."
+    "createElement(\"li\")) : body.insertRow();\ntr.setAttribute(\"aria-hidden\", \"true\");\nif (!list) tr.insertCell().co"
+    "lSpan = heads.length;\nreturn tr;\n};\nvar before = pad(), after = pad(), mounted = new Map();\nvar paint = functi"
+    "on () {\nvar first = Math.max(0, Math.floor(pane.scrollTop / height) - 4);\nvar end = Math.min(visible.length, M"
+    "ath.ceil((pane.scrollTop + pane.clientHeight) / height) + 4);\nvar wanted = new Set(visible.slice(first, end));"
+    "\nmounted.forEach(function (node, row) {\nif (!wanted.has(row)) {\nif (node.contains(document.activeElement)) pan"
+    "e.focus({preventScroll:true});\nnode.remove();\nmounted.delete(row);\n}\n});\n(list ? before : before.cells[0]).sty"
+    "le.height = first * height + \"px\";\n(list ? after : after.cells[0]).style.height = (visible.length - end) * hei"
+    "ght + \"px\";\nvar next = after;\nfor (var j = end - 1; j >= first; j--) {\nvar row = visible[j], node = mounted.ge"
+    "t(row);\nif (!node) {\nnext.insertAdjacentHTML(\"beforebegin\", row.html);\nnode = next.previousElementSibling;\nmou"
+    "nted.set(row, node);\n} else if (node.nextElementSibling !== next) body.insertBefore(node, next);\nif (list) {\nn"
+    "ode.setAttribute(\"aria-posinset\", j + 1);\nnode.setAttribute(\"aria-setsize\", visible.length);\nnode.dataset.sele"
+    "cted = row.key === selected;\n} else {\nnode.setAttribute(\"aria-rowindex\", j + 2);\nnode.setAttribute(\"aria-selec"
+    "ted\", row.key === selected);\n}\nnext = node;\n}\n};\nvar reveal = function (index) {\npane.scrollTop = Math.max(0, "
+    "index * height - pane.clientHeight / 2);\npaint();\n};\nrefresh = function () {\nvisible = rows.filter(function (r"
+    ") { return !r.hidden; });\nif (!list) table.setAttribute(\"aria-rowcount\", visible.length + 1);\npaint();\nreveal("
+    "visible.findIndex(function (r) { return r.key === selected; }));\n};\nvar select = function (e) {\nvar tr = e.tar"
+    "get.closest(list ? \"li[aria-posinset]\" : \"tr[aria-rowindex]\");\nif (!tr) return;\nselected = visible[(list ? Num"
+    "ber(tr.getAttribute(\"aria-posinset\")) - 1 : Number(tr.getAttribute(\"aria-rowindex\")) - 2)].key;\npaint();\n};\nbo"
+    "dy.addEventListener(\"click\", select);\nbody.addEventListener(\"focusin\", select);\npane.addEventListener(\"keydown"
+    "\", function (e) {\nif (e.target !== pane && !body.contains(e.target)) return;\nif (!visible.length || e.key !== "
+    "\"ArrowDown\" && e.key !== \"ArrowUp\") return;\ne.preventDefault();\nvar old = visible.findIndex(function (r) { ret"
+    "urn r.key === selected; });\nvar index = Math.max(0, Math.min(visible.length - 1, old + (e.key === \"ArrowDown\" "
+    "? 1 : -1)));\nselected = visible[index].key;\nreveal(index);\nvar link = mounted.get(visible[index]).querySelecto"
+    "r(\"a\");\nif (link) link.focus({preventScroll:true});\n});\npane.addEventListener(\"scroll\", paint);\nnew ResizeObse"
+    "rver(paint).observe(pane);\nrefresh();\n}\nvar value = function (row, i) {\nvar cell = row.cells[i];\nreturn cell.c"
+    "lassName == \"num\" ? parseFloat(cell.textContent.replace(/,/g, \"\")) : cell.textContent.toLowerCase();\n};\nheads."
+    "forEach(function (th, i) {\nif (rows.length && rows.every(function (r) { return r.cells[i].className == \"num\"; "
+    "})) th.className = \"num\";\nth.querySelector(\"button\").addEventListener(\"click\", function () {\ndir = by == i ? -"
+    "dir : 1;\nby = i;\nheads.forEach(function (h) { h.removeAttribute(list ? \"data-sort\" : \"aria-sort\"); });\nth.setA"
+    "ttribute(list ? \"data-sort\" : \"aria-sort\", dir == 1 ? \"ascending\" : \"descending\");\nrows.sort(function (a, b) {"
+    "\nvar x = value(a, i), y = value(b, i);\nif (typeof x != typeof y) return typeof x == \"number\" ? -dir : dir;\nret"
+    "urn (x < y ? -1 : x > y ? 1 : 0) * dir;\n});\nif (refresh) refresh();\nelse rows.forEach(function (r) { body.appe"
+    "ndChild(r); });\n});\n});\nvar search = box.querySelector(\".search\"), none = box.querySelector(\".none\");\nif (rows"
+    ".length > 5) {\nsearch.hidden = false;\nsearch.addEventListener(\"keydown\", function (e) { if (e.key == \"Enter\") "
+    "e.preventDefault(); });\nsearch.addEventListener(\"input\", function () {\nvar words = search.value.toLowerCase()."
+    "trim(), shown = 0;\nrows.forEach(function (r) {\nr.hidden = words != \"\" && r.textContent.toLowerCase().indexOf(w"
+    "ords) < 0;\nif (!r.hidden) shown++;\n});\nnone.hidden = shown > 0;\nif (refresh) refresh();\n});\n}\n});\ndocument.que"
+    "rySelectorAll(\".tabs\").forEach(function (box, n) {\nvar tabs = [].slice.call(box.querySelector(\".tablist\").chil"
+    "dren);\nvar panels = [].slice.call(box.children).filter(function (c) { return c.getAttribute(\"role\") == \"tabpan"
+    "el\"; });\nvar key = \"tab \" + location.pathname + \" \" + n;\nvar pick = function (i, focus) {\ntabs.forEach(functio"
+    "n (t, j) {\nt.setAttribute(\"aria-selected\", i == j ? \"true\" : \"false\");\nt.tabIndex = i == j ? 0 : -1;\npanels[j]"
+    ".hidden = i != j;\n});\nif (focus) tabs[i].focus();\ntry { sessionStorage.setItem(key, i); } catch (e) {}\n};\ntabs"
+    ".forEach(function (t, i) {\nt.id = \"tab-\" + n + \"-\" + i;\npanels[i].id = \"panel-\" + n + \"-\" + i;\npanels[i].tabIn"
+    "dex = 0;\nt.setAttribute(\"aria-controls\", panels[i].id);\npanels[i].setAttribute(\"aria-labelledby\", t.id);\nt.add"
+    "EventListener(\"click\", function () { pick(i); });\nt.addEventListener(\"keydown\", function (e) {\nvar to = {Arrow"
+    "Right: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1}[e.key];\nif (to === undefined) return;\ne.prevent"
+    "Default();\npick((to + tabs.length) % tabs.length, true);\n});\n});\nvar kept = null;\ntry { kept = sessionStorage."
+    "getItem(key); } catch (e) {}\nif (kept !== null && tabs[+kept]) pick(+kept);\n});\ndocument.querySelectorAll(\"dia"
+    "log.dialog\").forEach(function (d) {\nd.previousElementSibling.addEventListener(\"click\", function () { d.showMod"
+    "al(); });\nd.querySelector(\".close\").addEventListener(\"click\", function () { d.close(); });\nd.addEventListener("
+    "\"click\", function (e) { if (e.target == d && outside(d, e)) d.close(); });\nvar wrong = d.querySelector(\"[aria-"
+    "invalid=true]\");\nif (wrong) {\nd.showModal();\nwrong.focus();\n}\n});\ndocument.querySelectorAll(\"form\").forEach(fu"
+    "nction (f) { f.noValidate = true; });\nvar said = document.getElementById(\"said\"), pop = document.querySelector"
+    "(\".popup\");\nif (!said) {\nsaid = document.body.appendChild(document.createElement(\"div\"));\nsaid.id = \"said\";\nsa"
+    "id.className = \"sr\";\nsaid.setAttribute(\"role\", \"status\");\n}\nif (pop) {\npop.removeAttribute(\"role\");\npop.setAtt"
+    "ribute(\"aria-hidden\", \"true\");\nsetTimeout(function () { said.textContent = pop.textContent; }, 300);\n} else sa"
+    "id.textContent = \"\";\n};\nstart();\nsetupReorder();\nvar problem = function (box) {\nvar d = box.dataset, v = box.v"
+    "alue, bad = box.validity && box.validity.badInput;\nif (d.number && bad) return d.number;\nif (d.required && v ="
+    "= \"\") return d.required;\nif (v == \"\") return \"\";\nif (d.like) {\ntry {\nif (!new RegExp(\"^(?:\" + d.like + \")$\").t"
+    "est(v)) return d.likeMessage;\n} catch (e) {}\n}\nif (d.range) {\nvar lo = box.getAttribute(\"min\") || box.getAttri"
+    "bute(\"minlength\");\nvar hi = box.getAttribute(\"max\") || box.getAttribute(\"maxlength\");\nvar x = box.type == \"num"
+    "ber\" ? parseFloat(v) : v.length;\nif (x < +lo || x > +hi) return d.range;\n}\nif (d.matching) {\nvar other = box.f"
+    "orm.elements.namedItem(d.matching);\nif (!other || other.value !== v) return d.matchingMessage;\n}\nreturn \"\";\n};"
+    "\nvar mark = function (box) {\nvar said = problem(box), m = document.getElementById(box.getAttribute(\"aria-descr"
+    "ibedby\"));\nif (said) box.setAttribute(\"aria-invalid\", \"true\");\nelse box.removeAttribute(\"aria-invalid\");\nif (m"
+    ") m.textContent = said;\nreturn said;\n};\ndocument.addEventListener(\"click\", function (e) {\nvar b = e.target.clo"
+    "sest && e.target.closest(\"button[data-checks]\"), wrong = null;\nif (!b) return;\nb.dataset.checks.split(\" \").for"
+    "Each(function (name) {\nvar box = b.form.elements[name];\nif (box && !box.matches(\":disabled\") && mark(box) && !"
+    "wrong) wrong = box;\n});\nif (wrong) {\ne.preventDefault();\ne.stopPropagation();\nwrong.focus();\n}\n}, true);\ndocum"
+    "ent.addEventListener(\"input\", function (e) {\nif (e.target.getAttribute && (e.target.getAttribute(\"aria-invalid"
+    "\") || e.target.dataset.matching && e.target.value)) mark(e.target);\nif (e.target.form) e.target.form.querySele"
+    "ctorAll(\"[data-matching]\").forEach(function (box) {\nif (box.dataset.matching === e.target.name && (box.value |"
+    "| box.hasAttribute(\"aria-invalid\"))) mark(box);\n});\n});\nvar ask = null, asking = null;\ndocument.addEventListen"
+    "er(\"click\", function (e) {\nvar b = e.target.closest && e.target.closest(\"button[data-ask]\");\nif (!b || b.datas"
+    "et.asked) return;\ne.preventDefault();\nif (!ask) {\nask = document.createElement(\"dialog\");\nask.className = \"dia"
+    "log ask\";\nask.setAttribute(\"role\", \"alertdialog\");\nask.appendChild(document.createElement(\"p\")).id = \"ask-text"
+    "\";\nask.setAttribute(\"aria-describedby\", \"ask-text\");\nvar row = ask.appendChild(document.createElement(\"div\")),"
+    " no = document.createElement(\"button\");\nrow.className = \"actions\";\nno.type = \"button\";\nno.className = \"quiet\";"
+    "\nno.textContent = \"Cancel\";\nno.addEventListener(\"click\", function () { ask.close(); });\nrow.appendChild(no);\nv"
+    "ar yes = row.appendChild(document.createElement(\"button\"));\nyes.type = \"button\";\nyes.addEventListener(\"click\","
+    " function () {\nask.close();\nasking.dataset.asked = \"1\";\nasking.click();\ndelete asking.dataset.asked;\n});\nask.a"
+    "ddEventListener(\"click\", function (e) { if (e.target == ask && outside(ask, e)) ask.close(); });\ndocument.body"
+    ".appendChild(ask);\n}\nasking = b;\nask.querySelector(\"p\").textContent = b.dataset.ask;\nask.querySelector(\".actio"
+    "ns button:last-child\").textContent = b.textContent;\nask.showModal();\nask.querySelector(\".quiet\").focus();\n});\n"
+    "if (!window.fetch || !window.DOMParser || !history.pushState) return;\nhistory.scrollRestoration = \"manual\";\nva"
+    "r bar = document.createElement(\"div\"), fill = bar.appendChild(document.createElement(\"i\")), timer = 0, turn = "
+    "0;\nbar.className = \"loading\";\nbar.setAttribute(\"aria-hidden\", \"true\");\ndocument.body.appendChild(bar);\nvar loa"
+    "ding = function (on) {\nclearInterval(timer);\nif (on) {\nvar x = 0;\nfill.style.transition = \"none\";\nfill.style.t"
+    "ransform = \"scaleX(0)\";\ntimer = setInterval(function () {\nx = x ? x + (0.9 - x) * 0.15 : 0.1;\nfill.style.trans"
+    "ition = \"\";\nfill.style.transform = \"scaleX(\" + x + \")\";\nbar.className = \"loading on\";\n}, 150);\n} else if (bar."
+    "className == \"loading on\") {\nfill.style.transform = \"scaleX(1)\";\nbar.className = \"loading done\";\n}\n};\nvar scre"
+    "en = function (url) {\nvar a = document.createElement(\"a\");\na.href = url;\nreturn a.origin == location.origin &&"
+    " !/\\.[a-z0-9]+$/i.test(a.pathname) && a.pathname.indexOf(\"/tap/\") != 0 &&\na.pathname.indexOf(\"/sign-in/\") != 0"
+    ";\n};\nvar keep = function () {\nhistory.replaceState({y: window.scrollY}, \"\");\n};\nvar flatBadge = function (node"
+    ") {\nreturn node.nodeType == 1 && node.localName == \"b\" && node.className == \"badge\" &&\nnode.hasAttribute(\"data"
+    "-v\") && !node.children.length &&\nArray.from(node.attributes).every(function (a) { return [\"class\", \"data-v\", \""
+    "style\"].includes(a.name); });\n};\nvar badgePresence = function (old, incoming, changes) {\nif (!old.matches(\"mai"
+    "n > form\") || !incoming.matches(\"main > form\")) return false;\nvar children = function (parent) {\nreturn Array."
+    "from(parent.childNodes).filter(function (node) {\nreturn node.nodeType != 3 || /[^\\t\\n\\r ]/.test(node.textConte"
+    "nt);\n});\n};\nvar before = children(old), after = children(incoming);\nif (Math.abs(after.length - before.length)"
+    " != 1) return false;\nvar insert = after.length > before.length, longer = insert ? after : before, shorter = in"
+    "sert ? before : after;\nvar matches = longer.map(function (node, index) { return flatBadge(node) &&\nshorter.eve"
+    "ry(function (part, i) { return part.isEqualNode(longer[i < index ? i : i + 1]); }) ? index : -1;\n}).filter(fun"
+    "ction (index) { return index >= 0; });\nif (matches.length != 1) return false;\nvar index = matches[0];\nchanges."
+    "push({parent: old, node: longer[index], insert: insert, before: before[index] || null});\nreturn true;\n};\nvar m"
+    "otion = function (badge, frames) {\nreturn badge.animate && !matchMedia(\"(prefers-reduced-motion: reduce)\").mat"
+    "ches ?\nbadge.animate(frames, {duration: 160, easing: \"ease-out\"}) : null;\n};\nvar leaveBadge = function (badge)"
+    " {\nif (badge.animate && !matchMedia(\"(prefers-reduced-motion: reduce)\").matches) {\nvar box = badge.getBounding"
+    "ClientRect(), ghost = badge.cloneNode(true);\nghost.setAttribute(\"aria-hidden\", \"true\");\nghost.setAttribute(\"in"
+    "ert\", \"\");\nghost.setAttribute(\"data-badge-exit\", \"\");\nObject.assign(ghost.style, {position: \"fixed\", left: box"
+    ".left + \"px\", top: box.top + \"px\",\nwidth: box.width + \"px\", height: box.height + \"px\", margin: \"0\", pointerEve"
+    "nts: \"none\"});\ndocument.body.append(ghost);\nvar effect = motion(ghost, [{opacity: 1}, {opacity: 0}]);\nif (effe"
+    "ct) effect.finished.then(function () { ghost.remove(); }, function () { ghost.remove(); });\nelse ghost.remove("
+    ");\n}\nbadge.remove();\n};\nvar badgeChanges = function (old, incoming, changes) {\nif (old.isEqualNode(incoming)) "
+    "return true;\nif (old.nodeType != 1 || incoming.nodeType != 1 || old.localName != incoming.localName) return fa"
+    "lse;\nvar badge = flatBadge(old) && flatBadge(incoming);\nvar attrs = function (el) {\nreturn Array.from(el.attri"
+    "butes).filter(function (a) { return !badge || (a.name != \"style\" && a.name != \"data-v\"); });\n};\nvar before = a"
+    "ttrs(old), after = attrs(incoming);\nif (before.length != after.length || before.some(function (a) { return inc"
+    "oming.getAttribute(a.name) !== a.value; })) return false;\nif (badge) {\nchanges.push([old, incoming]);\nreturn t"
+    "rue;\n}\nif (old.childNodes.length != incoming.childNodes.length) return badgePresence(old, incoming, changes);\n"
+    "return Array.from(old.childNodes).every(function (node, i) { return badgeChanges(node, incoming.childNodes[i],"
+    " changes); });\n};\nvar updateBadges = function (page, main) {\nif (getComputedStyle(document.documentElement).ge"
+    "tPropertyValue(\"--plain-badge-motion\").trim() != \"1\") return false;\nvar current = document.querySelector(\"main"
+    "\"), nav = document.querySelector(\"nav.bar\"),\nnext = page.querySelector(\"nav.bar\"), changes = [];\nif (document."
+    "title != page.title || document.body.className != page.body.className ||\nBoolean(nav) != Boolean(next) || (nav"
+    " && !nav.isEqualNode(next))) return false;\nif (Array.from(current.querySelectorAll(\"input.search\")).some(funct"
+    "ion (box) { return box.value; })) return false;\nmain.querySelectorAll(\"form\").forEach(function (form) { form.n"
+    "oValidate = true; });\nvar styles = Array.from(document.head.querySelectorAll(\"style\")), sent = page.head.query"
+    "SelectorAll(\"style\");\nif (styles.length != sent.length || styles.some(function (style, i) { return style.textC"
+    "ontent != sent[i].textContent; }) ||\n!badgeChanges(current, main, changes) || !changes.length) return false;\nc"
+    "hanges.forEach(function (pair) {\nif (pair.parent) {\nif (pair.insert) {\nvar added = document.adoptNode(pair.nod"
+    "e);\npair.parent.insertBefore(added, pair.before);\nmotion(added, [{opacity: 0}, {opacity: 1}]);\n} else leaveBad"
+    "ge(pair.node);\nreturn;\n}\nvar badge = pair[0], style = pair[1].getAttribute(\"style\");\nbadge.textContent = pair["
+    "1].textContent;\nbadge.setAttribute(\"data-v\", pair[1].getAttribute(\"data-v\"));\nif (style === null) badge.remove"
+    "Attribute(\"style\");\nelse badge.setAttribute(\"style\", style);\nmotion(badge, [{opacity: 0.55}, {opacity: 1}]);\n}"
+    ");\nif (page.body.dataset.live) document.body.dataset.live = page.body.dataset.live;\nreturn true;\n};\nvar manife"
+    "stOn = function (page) { return page.querySelector(\"template[data-plain-manifest]\"); };\nvar storeManifest = fu"
+    "nction (value) {\nvar node = manifestOn(document);\nif (!value) { if (node) node.remove(); return; }\nif (!node) "
+    "node = document.body.appendChild(document.createElement(\"template\"));\nnode.dataset.plainManifest = value;\n};\nv"
+    "ar show = function (html, url, how, focus, after) {\nhtml = html.replace(/<noscript data-plain-records>([\\s\\S]*"
+    "?)<\\/noscript>/g, function (_, rows) {\nreturn '<script type=\"application/x-plain-rows\">' + rows + '</' + 'scri"
+    "pt>';\n});\nvar page = new DOMParser().parseFromString(html, \"text/html\"), main = page.querySelector(\"main\");\nif"
+    " (!main || !page.querySelector(\"main > form\")) return false;\nvar same = url.split(\"#\")[0] == location.href.spl"
+    "it(\"#\")[0];\nvar received = manifestOn(page);\nif (same && how != \"pop\" && updateBadges(page, main)) {\nstoreMani"
+    "fest(received && received.dataset.plainManifest);\nif (focus && document.activeElement == document.body) {\nvar "
+    "retained = Array.from(document.querySelectorAll(\"main button[formaction]\")).find(function (button) {\nreturn bu"
+    "tton.getAttribute(\"formaction\") == focus;\n});\nif (retained) retained.focus({preventScroll: true});\n}\nif (after"
+    ") after();\nreturn true;\n}\nvar change = function () {\nif (how == \"push\" && !same) history.pushState({y: 0}, \"\","
+    " url);\nif (how != \"pop\" && same) history.replaceState(history.state, \"\", url);\ndocument.title = page.title;\ndo"
+    "cument.body.className = page.body.className;\nif (page.body.dataset.live) document.body.dataset.live = page.bod"
+    "y.dataset.live;\nvar styles = document.head.querySelectorAll(\"style\"), sent = page.head.querySelectorAll(\"style"
+    "\");\nfor (var i = 0; i < styles.length && i < sent.length; i++) {\nif (styles[i].textContent != sent[i].textCont"
+    "ent) styles[i].textContent = sent[i].textContent;\n}\nvar savedBox = same && how == \"saved\" && document.activeEl"
+    "ement.closest(\"[data-save]\");\nvar savedNote = savedBox && savedBox.querySelector(\"output\").textContent;\nvar sa"
+    "vedPart = savedBox && document.activeElement.matches(\"select\");\nvar focusedCard = same && how == \"live\" && reo"
+    "rderCard(document.activeElement);\nvar oldAnnouncement = focusedCard && reorderBoard.announce.textContent;\nunmo"
+    "untComponents();\ndocument.querySelector(\"main\").replaceWith(document.adoptNode(main));\nstoreManifest(received "
+    "&& received.dataset.plainManifest);\ntyped = false;\nvar nav = document.querySelector(\"nav.bar\"), next = page.qu"
+    "erySelector(\"nav.bar\");\nif (nav && next) nav.replaceWith(document.adoptNode(next));\nelse if (nav) nav.remove()"
+    ";\nelse if (next) document.body.insertBefore(document.adoptNode(next), main.nextSibling);\nstart();\nsetupReorder"
+    "();\nmountComponents();\nlocalize();\nvar wrong = main.querySelector(\"[aria-invalid=true]\");\nif (wrong) {\nif (!wr"
+    "ong.closest(\"dialog\")) wrong.focus();\n} else if (!same) {\nvar h = main.querySelector(\"h1\") || main;\nh.tabIndex"
+    " = -1;\nh.focus({preventScroll: true});\n} else if (savedBox) {\nvar box = Array.from(main.querySelectorAll(\"[dat"
+    "a-save]\")).find(function (b) { return sameSave(b, savedBox); });\nif (box) {\nbox.querySelector(\"output\").textCo"
+    "ntent = savedNote;\nif (!savedPart && mounted.has(box)) mounted.get(box).focus();\nelse box.querySelector(\"selec"
+    "t\").focus({preventScroll: true});\n}\n} else if (focusedCard && reorderBoard) {\nvar restored = reorderBoard.card"
+    "s.find(function (card) { return card.key === focusedCard.key; });\nif (restored) restored.handle.focus({prevent"
+    "Scroll: true});\nreorderBoard.announce.textContent = oldAnnouncement;\n} else if (focus) {\nvar again = main.quer"
+    "ySelector('button[formaction=\"' + focus + '\"]');\nif (again) again.focus({preventScroll: true});\n}\nif (after) a"
+    "fter();\nif (how == \"pop\") window.scrollTo(0, (history.state && history.state.y) || 0);\nelse if (!same) window."
+    "scrollTo(0, 0);\n};\nif (document.startViewTransition && !same) document.startViewTransition(change);\nelse chang"
+    "e();\nreturn true;\n};\nvar go = function (url, how, form, button, liveVersion) {\nvar mine = ++turn, ask = {heade"
+    "rs: {\"Accept\": \"text/html\"}, credentials: \"same-origin\"};\nif (form) {\nask.method = \"POST\";\nvar data = new Form"
+    "Data(form);\nvar token = data.get(\"_csrf\");\nif (token) ask.headers[\"X-Plain-CSRF\"] = token;\nif (form.enctype =="
+    " \"multipart/form-data\") ask.body = data;\nelse {\nask.body = new URLSearchParams(data);\nask.headers[\"Content-Typ"
+    "e\"] = \"application/x-www-form-urlencoded\";\n}\n}\nif (how != \"pop\") keep();\nif (how != \"live\" && how != \"saved\") "
+    "loading(true);\ndocument.body.setAttribute(\"aria-busy\", \"true\");\nif (button) button.disabled = true;\nvar done ="
+    " function () {\nif (mine != turn) return false;\nloading(false);\ndocument.body.removeAttribute(\"aria-busy\");\nif "
+    "(button) button.disabled = false;\nreturn true;\n};\nfetch(url, ask).then(function (r) {\nreturn r.text().then(fun"
+    "ction (html) {\nif (!done()) return;\nif (how == \"saved\" && (document.querySelector(\"[data-saving], dialog[open]"
+    "\") || typed || (showLater = inOtherBox()))) return;\nif (how == \"live\" && busy()) {\nbehind = behind || liveVers"
+    "ion;\nfullNeeded = true;\nreturn;\n}\nvar type = r.headers.get(\"Content-Type\") || \"\";\nif (r.ok && type.indexOf(\"te"
+    "xt/html\") == 0 && show(html, r.url, how, button && button.getAttribute(\"formaction\"))) return;\nif (how == \"liv"
+    "e\" || how == \"saved\") return;\nif (!form) return location.assign(r.url);\nunmountComponents();\ndocument.open();\n"
+    "document.write(html);\ndocument.close();\n});\n}).catch(function () {\nif (!done() || how == \"live\" || how == \"sav"
+    "ed\") return;\nif (!form) return location.assign(url);\nform.action = url;\nHTMLFormElement.prototype.submit.call("
+    "form);\n});\n};\ndocument.addEventListener(\"click\", function (e) {\nvar a = e.target.closest && e.target.closest(\""
+    "a[href]\");\nif (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) retur"
+    "n;\nif (a.target || a.hasAttribute(\"download\") || !screen(a.href)) return;\nif (a.pathname == location.pathname "
+    "&& a.search == location.search && a.hash) return;\ne.preventDefault();\ngo(a.href, \"push\");\n});\nvar sameSave = f"
+    "unction (a, b) {\nreturn a.dataset.save == b.dataset.save && a.dataset.place == b.dataset.place && a.dataset.ke"
+    "y == b.dataset.key;\n};\nvar saveChoice = function (box, select) {\nvar out = box.querySelector(\"output\"), token "
+    "= document.querySelector('main input[name=\"_csrf\"]'), sent = select.value;\nbox.setAttribute(\"data-saving\", \"\")"
+    ";\nout.textContent = \"Saving\\u2026\";\nvar refused = function (why) {\nif (select.value == sent) select.value = bo"
+    "x.dataset.kept;\nout.textContent = why;\n};\nfetch(box.dataset.save, {method: \"POST\", credentials: \"same-origin\","
+    " redirect: \"error\",\nheaders: {\"X-Plain-CSRF\": token ? token.value : \"\"},\nbody: new URLSearchParams({place: box"
+    ".dataset.place, key: box.dataset.key, value: sent})\n}).then(function (reply) {\nreturn reply.json().then(functi"
+    "on (answer) {\nif (reply.ok && answer.saved) {\nbox.dataset.kept = sent;\nout.textContent = \"Saved\";\nvar part = m"
+    "ounted.get(box);\nif (part) try { part.update(); } catch (error) { console.error(error); }\n} else refused(answe"
+    "r.why || \"Not saved. Load the page again to see what changed.\");\n});\n}).catch(function () {\nrefused(\"Not saved"
+    ". Check the connection and try again.\");\n}).finally(function () {\nbox.removeAttribute(\"data-saving\");\nif (!box"
+    ".isConnected) return;\nif (select.value != box.dataset.kept) saveChoice(box, select);        // changed again m"
+    "eanwhile\nelse if (out.textContent == \"Saved\") afterSave();\n});\n};\nvar showLater = false;\nvar inOtherBox = func"
+    "tion () {\nvar a = document.activeElement;\nreturn a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.closest"
+    "(\"main\") && !a.closest(\"[data-kept]\");\n};\nvar afterSave = function () {\nif (document.querySelector(\"[data-savi"
+    "ng], dialog[open]\") || typed || document.body.hasAttribute(\"aria-busy\")) return;\nshowLater = inOtherBox();\nif "
+    "(!showLater) go(location.href, \"saved\");\n};\ndocument.addEventListener(\"focusout\", function () {\nif (showLater)"
+    " setTimeout(function () { if (showLater) afterSave(); });\n});\ndocument.addEventListener(\"change\", function (e)"
+    " {\nvar box = e.target.matches(\"[data-save] select\") && e.target.closest(\"[data-save]\");\nif (!box) return;\nif ("
+    "!(\"kept\" in box.dataset)) {\nvar shown = e.target.querySelector(\"option[selected]\") || e.target.options[0];\nbox"
+    ".dataset.kept = shown.value;\n}\nif (!box.hasAttribute(\"data-saving\")) saveChoice(box, e.target);\n});\nvar presse"
+    "d = null;\ndocument.addEventListener(\"click\", function (e) {\npressed = e.target.closest && e.target.closest(\"bu"
+    "tton[type=submit]\");\n}, true);\ndocument.addEventListener(\"submit\", function (e) {\nvar form = e.target, button "
+    "= e.submitter || pressed;\nvar url = (button && button.getAttribute(\"formaction\")) || form.getAttribute(\"action"
+    "\");\nif (e.defaultPrevented || form.method != \"post\" || !url) return;\nif ([\"/tap/sign-in\", \"/tap/sign-out\", \"/t"
+    "ap/create-account\"].includes(url)) {\ntry {\nif (localStorage.getItem(\"plain:offline-enabled:v1\") === \"1\") {\nses"
+    "sionStorage.removeItem(\"plain:offline-notes:v1\");\nlocalStorage.setItem(\"plain:offline-account:v1\", String(Date"
+    ".now()) + \":\" + Math.random());\n}\n} catch (_) {}\n}\ne.preventDefault();\nfor (var box of form.querySelectorAll(\""
+    "input[data-file-limit]\")) {\nvar file = box.files[0], allowed = box.accept.split(\",\");\nbox.setCustomValidity(!f"
+    "ile ? \"\" : file.size > +box.dataset.fileLimit ? \"The uploaded file is too large.\" :\nallowed.some(function (ext"
+    ") { return file.name.toLowerCase().endsWith(ext); }) ? \"\" :\n\"The uploaded file is not one of the allowed kinds"
+    ".\");\nif (!box.reportValidity()) return;\n}\ngo(new URL(url, location.href).href, \"push\", form, button);\n});\ndocu"
+    "ment.addEventListener(\"change\", function (e) {\nif (e.target.matches(\"input[data-file-limit]\")) e.target.setCus"
+    "tomValidity(\"\");\n});\nwindow.addEventListener(\"popstate\", function () {\ngo(location.href, \"pop\");\n});\nif (!wind"
+    "ow.EventSource || !document.body.dataset.live) return;\nvar behind = false, typed = false;\nvar busy = function "
+    "() {\nvar a = document.activeElement;\nreturn reorderDraft || reorderPending || typed || document.body.hasAttrib"
+    "ute(\"aria-busy\") || document.querySelector(\"dialog[open], [data-saving]\") ||\n(a && a.closest && a.closest(\"[da"
+    "ta-save]\")) ||\n(a && a.closest && a.closest(\"main\") && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));\n};\nvar pe"
+    "nding = false, fullNeeded = false;\nvar validateManifest = function (s) {\nreturn typeof s == \"string\" && s.leng"
+    "th <= 800 &&\n/^[a-f0-9]{64}(;[a-z][a-z0-9-]{0,23}=[a-f0-9]{64}){1,8}$/.test(s);\n};\nvar applyFragments = functi"
+    "on (payload, original) {\nif (!payload || !/^\\d{1,31}$/.test(payload.version) || !validateManifest(payload.mani"
+    "fest) ||\n!Array.isArray(payload.changes)) return false;\nvar old = original.split(\";\"), next = payload.manifest"
+    ".split(\";\");\nif (old.length != next.length || old[0] !== next[0]) return false;\nvar commit = [], k = 0;\nfor (v"
+    "ar i = 1; i < old.length; i++) {\nvar entry = next[i].split(\"=\"), id = entry[0];\nif (!old[i].startsWith(id + \"="
+    "\")) return false;\nvar host = document.querySelectorAll('main [data-plain-fragment=\"' + id + '\"]');\nif (host.le"
+    "ngth !== 1) return false;\nif (old[i] === next[i]) continue;\nvar change = payload.changes[k++];\nif (!change || "
+    "change.id !== id || change.hash !== entry[1] ||\ntypeof change.html !== \"string\" || change.html.length > 16384)"
+    " return false;\nvar part = document.createElement(\"template\");\npart.innerHTML = change.html;\nif (part.content.q"
+    "uerySelector(\"script, form, input, select, button, textarea, iframe, a, template, [tabindex]\")) return false;\n"
+    "commit.push([host[0], part.content]);\n}\nif (k !== payload.changes.length) return false;\nvar x = window.scrollX"
+    ", y = window.scrollY;\ncommit.forEach(function (item) { item[0].replaceChildren(item[1]); });\nlocalize();\nif (w"
+    "indow.scrollX !== x || window.scrollY !== y) window.scrollTo(x, y);\nstoreManifest(payload.manifest);\ndocument."
+    "body.dataset.live = payload.version;\nreturn true;\n};\nvar catchUp = function () {\nif (!behind || pending) retur"
+    "n;\nif (behind === document.body.dataset.live) { behind = false; fullNeeded = false; return; }\nvar marker = man"
+    "ifestOn(document), manifest = marker && marker.dataset.plainManifest;\nif (!fullNeeded && validateManifest(mani"
+    "fest) && !document.body.hasAttribute(\"aria-busy\")) {\npending = true;\nvar seen = behind, mine = turn;\nfetch(loc"
+    "ation.href, {credentials: \"same-origin\", headers: {\"X-Plain-Fragments\": manifest}}).then(function (r) {\nif (!r"
+    ".ok || r.redirected || (r.headers.get(\"Content-Type\") || \"\") !== \"application/vnd.plain.fragments+json\")\nretur"
+    "n null;\nreturn r.json();\n}).then(function (data) {\nif (mine !== turn) return;\nif (data && applyFragments(data,"
+    " manifest)) {\nif (behind === seen || behind === data.version) behind = false;\n} else fullNeeded = true;\n}).cat"
+    "ch(function () { if (mine === turn) fullNeeded = true; }).finally(function () {\npending = false;\nif (mine === "
+    "turn) catchUp();\n});\nreturn;\n}\nif (busy()) return;\nvar version = behind;\nbehind = false;\nfullNeeded = false;\ng"
+    "o(location.href, \"live\", null, null, version);\n};\ndocument.addEventListener(\"input\", function (e) {\nif (e.targ"
+    "et.closest && !e.target.closest(\"[data-save]\") &&\ne.target.closest(\"main form\") && e.target.type != \"search\") "
+    "typed = true;\n});\ndocument.addEventListener(\"submit\", function () { typed = false; }, true);\ndocument.addEvent"
+    "Listener(\"focusout\", function () { setTimeout(catchUp, 0); });\ndocument.addEventListener(\"close\", function () "
+    "{ setTimeout(catchUp, 0); }, true);\nnew EventSource(\"/events\").addEventListener(\"message\", function (e) {\nif ("
+    "e.data == document.body.dataset.live) return;\nbehind = e.data;\ncatchUp();\n});\n})();";
 
 static const char ICONS[] =
     "activity\t<path d=\"M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l"
@@ -3584,7 +3364,6 @@ char *pl_app_piece(const char *kind, List *l) {
     kind = nz(kind);
     if (!strcmp(kind, "typed check")) return typed_check(part(l, 0), part(l, 1));
     if (!strcmp(kind, "websocket room")) {
-        if (mfa_profile) { status = 404; return ""; }
         return ws_open(part(l, 0), !strcmp(part(l, 1), "account"));
     }
     if (!strcmp(kind, "websocket denied")) return ws_error(403,"{\"error\":\"Forbidden\"}");
@@ -3902,6 +3681,14 @@ char *pl_app_piece(const char *kind, List *l) {
         buf_puts(&b, "\" alt=\"");
         put_html(&b, part(l, 1));
         buf_puts(&b, "\">");
+    } else if (!strcmp(kind, "qr")) {                       /* app.js draws it; without JavaScript the text is there to copy */
+        buf_puts(&b, "<div class=\"qr\" role=\"img\" aria-label=\"");
+        put_html(&b, part(l, 1));
+        buf_puts(&b, "\" data-qr=\"");
+        put_html(&b, part(l, 0));
+        buf_puts(&b, "\">");
+        put_html(&b, part(l, 0));
+        buf_puts(&b, "</div>");
     } else if (!strcmp(kind, "link")) {
         buf_puts(&b, "<a class=\"link\" href=\"");
         put_html(&b, part(l, 1));

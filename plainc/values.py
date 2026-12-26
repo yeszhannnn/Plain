@@ -1912,6 +1912,8 @@ def app_piece(kind, parts, csrf="", nonce="", visitor_zone=False):
         return f'<div class="stat"><span>{icon(nth(parts, 2))}{e(parts[0])}</span><b>{e(parts[1])}</b></div>'
     if kind == "picture":
         return f'<img src="{e(parts[0])}" alt="{e(nth(parts, 1))}">'
+    if kind == "qr":                           # app.js draws it; without JavaScript the text is there to copy
+        return f'<div class="qr" role="img" aria-label="{e(nth(parts, 1))}" data-qr="{e(parts[0])}">{e(parts[0])}</div>'
     if kind == "link":
         return f'<a class="link" href="{e(parts[1])}">{icon(nth(parts, 2))}{e(parts[0])}</a>'
     if kind == "button":

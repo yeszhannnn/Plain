@@ -18,7 +18,7 @@ mod windows_path;
 
 const DECLS: &str = include_str!("../../runtime/declarations.llvm"); // shared with plainc
 
-pub const RUNTIME: [(&str, &str); 43] = [
+pub const RUNTIME: [(&str, &str); 44] = [
     ("python.c", include_str!("../../runtime/python.c")),
     ("archive_runner.h", include_str!("../../runtime/archive_runner.h")),
     ("crypto.c", include_str!("../../runtime/crypto.c")),
@@ -55,6 +55,7 @@ pub const RUNTIME: [(&str, &str); 43] = [
     ("files.c", include_str!("../../runtime/files.c")),
     ("json.c", include_str!("../../runtime/json.c")),
     ("net.c", include_str!("../../runtime/net.c")),
+    ("two_step.h", include_str!("../../runtime/two_step.h")),
     ("sign_in.h", include_str!("../../runtime/sign_in.h")),
     ("s3_upload.h", include_str!("../../runtime/s3_upload.h")),
     ("telegram.c", include_str!("../../runtime/telegram.c")),
@@ -1230,9 +1231,10 @@ impl<'a> Gen<'a> {
         let fl = float();
         let n = if n == "chart_value" { "thousands" } else { n }; // a chart's value is written with thousands separators
         Ok(match n {
-            "link_nonce" | "link_digest" | "link_stage" | "site_origin" | "signin_address" | "signin_person" => {
+            "link_nonce" | "link_digest" | "link_stage" | "site_origin" | "signin_address" | "signin_person"
+            | "step_secret" | "step_time" | "step_digest" | "step_link" => {
                 let name = format!("pl_{n}");
-                let arg = if matches!(n, "link_digest" | "link_stage" | "signin_address" | "signin_person") { "ptr" } else { "" };
+                let arg = if matches!(n, "link_nonce" | "site_origin" | "step_secret") { "" } else { "ptr" };
                 self.cdecls.insert(name.clone(), format!("declare ptr @{name}({arg})"));
                 let actual = if arg.is_empty() { String::new() } else { format!("ptr {a}") };
                 self.call("ptr", &name, &actual)
@@ -1470,11 +1472,6 @@ impl<'a> Gen<'a> {
                 "0".to_string()
             }
             "error_kind" => self.call("ptr", "pl_error_kind", ""),
-            "mfa_refresh" => {
-                self.cdecls.insert("pl_mfa_refresh".into(), "declare i64 @pl_mfa_refresh(i32, i32)".into());
-                let slots = format!("i32 {}, i32 {}", self.users["their.email"], self.users["their.role"]);
-                self.call("i64", "pl_mfa_refresh", &slots)
-            }
             "web_is" => self.truthy("pl_web_is", &format!("ptr {}, ptr {}", vs[0], vs[1])),
             "body_form_valid" | "body_form_has" | "body_form_value" => {
                 let symbol = format!("pl_{}", n);
@@ -2821,10 +2818,6 @@ impl<'a> Gen<'a> {
                 self.emit(format!("call void @pl_schedule(i64 {}, i32 {}, i32 {}, ptr @pl.every.{})", every, at, weekday, k));
             }
         }
-        if std::env::var("PLAIN_PRIVATE_MFA_REFRESH").as_deref() == Ok("1") {
-            self.cdecls.insert("pl_mfa_enable".into(), "declare void @pl_mfa_enable()".into());
-            self.call("void", "pl_mfa_enable", "");
-        }
         self.emit("call void @pl_web_serve(ptr @pl.rules)".to_string());
         Ok(())
     }
@@ -3421,19 +3414,6 @@ fn mysql_preview_headers(db: bool) -> Res<Vec<(String, String)>> {
 fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py: bool, debug: bool,
                    profile: Option<&str>, flags: &NativeFlags, mode: NativeRuntime, redis: bool) -> Res<Vec<PathBuf>> {
     let mut runtime = runtime_mode_sources(mode);
-    let mfa = web && std::env::var("PLAIN_PRIVATE_MFA_REFRESH").as_deref() == Ok("1");
-    runtime.push(("account_factor_ui.h", include_str!("../../runtime/account_factor_ui.h")));
-    if mfa {
-        if !cfg!(target_os = "linux") {
-            return Err(EngError::new("The private account authority requires native Linux.", 0, ""));
-        }
-        runtime.extend([
-            ("account_app.c", include_str!("../../runtime/account_app.c")),
-            ("account_transport.c", include_str!("../../runtime/account_transport.c")),
-            ("account_transport.h", include_str!("../../runtime/account_transport.h")),
-            ("account_app.h", include_str!("../../runtime/account_app.h")),
-        ]);
-    }
     if redis { runtime.push(("redis.c", include_str!("../../runtime/redis.c"))); }
     if profile == Some("cpu") {
         runtime.push(("cpu_profile.c", include_str!("../../runtime/cpu_profile.c")));
@@ -3451,7 +3431,6 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
     }
     parts.push(profile.unwrap_or("default"));
     if redis { parts.push("workspace-redis-runtime-v1"); }
-    if mfa { parts.push("private-account-runtime-v1"); }
     if web && !bot { parts.push("web-memory-only-v1"); }
     parts.extend(flags.runtime.iter().copied());
     parts.extend(mode.flags().iter().copied());
@@ -3493,7 +3472,6 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
     }
     if web {
         sources.push("web.c");
-        if mfa { sources.extend(["account_app.c", "account_transport.c"]); }
     }
     if redis { sources.push("redis.c"); }
     if db {
@@ -3514,7 +3492,6 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
             cmd.args(&flags.runtime).args(mode.flags());
             if !mysql.is_empty() { cmd.arg("-DPLAIN_MYSQL_PREVIEW").arg("-I").arg(&include); }
             if redis && name == "db.c" { cmd.arg("-DPLAIN_WORKSPACE_REDIS_RUNTIME"); }
-            if mfa { cmd.arg("-DPL_ACCOUNT_RUNTIME"); }
             if web && !bot && name == "telegram.c" { cmd.arg("-DPLAIN_WEB_MEMORY_ONLY"); }
             cmd.args(["-c", "-DPLAIN_TELEGRAM"]).arg(cache.join(name)).arg("-o").arg(&tmp);
             run(&mut cmd)?;

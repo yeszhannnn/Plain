@@ -1904,6 +1904,9 @@ impl<'a> Parser<'a> {
         if &*self.file == "accounts.eng" && res.is_empty() {
             match t.value.as_str() {
                 "linknonce" => return Ok(vec![(builtin("link_nonce", vec![]), i + 1)]),
+                "stepsecret" => return Ok(vec![(builtin("step_secret", vec![]), i + 1)]),
+                "steptime" | "stepdigest" | "steplink" => return Ok(self.tight(toks, i + 1)?.into_iter()
+                    .map(|(x, j)| (builtin(&format!("step_{}", &t.value[4..]), vec![x]), j)).collect()),
                 "siteorigin" => return Ok(vec![(builtin("site_origin", vec![]), i + 1)]),
                 "signinaddress" | "signinperson" => return Ok(self.tight(toks, i + 1)?.into_iter()
                     .map(|(x, j)| (builtin(if t.value == "signinaddress" { "signin_address" } else { "signin_person" }, vec![x]), j)).collect()),
@@ -4641,6 +4644,7 @@ fn quoted_list(xs: &[String]) -> String {
 }
 
 const ACCOUNTS: &str = include_str!("../../runtime/accounts.eng");
+const ACCOUNT_TWO_STEP: &str = include_str!("../../runtime/account_two_step.eng");
 const ACCOUNT_PROVIDERS: &str = include_str!("../../runtime/account_providers.eng");
 const ACCOUNT_EMAIL_LINKS: &str = include_str!("../../runtime/account_email_links.eng");
 /// What a password is checked against when the email has no account: the same work, so the time tells nothing.
@@ -4702,9 +4706,46 @@ fn accounts_source(text: &str) -> Option<String> {
         roles.push("member");
     }
     let linked = words.get(4..7).is_some_and(|p| p.iter().zip(["with", "email", "links"]).all(|(a, b)| a.eq_ignore_ascii_case(b)));
+    let two_step = words.get(if linked { 7..12 } else { 4..9 }).is_some_and(|p|
+        p.iter().zip([if linked { "and" } else { "with" }, "two", "step", "sign", "in"]).all(|(a, b)| a.eq_ignore_ascii_case(b)));
     let template = if linked { ACCOUNT_EMAIL_LINKS } else { ACCOUNTS };
     let template = if by < words.len() { with_providers(template, &words[by + 2..], linked) } else { template.to_string() };
+    let template = if two_step { with_two_steps(&template, linked) } else { template };
     Some(template.replace("{first role}", roles[0]).replace("{role}", roles[roles.len() - 1]).replace("{unknown}", UNKNOWN_HASH))
+}
+
+/// What an account does once it is signed in, and the same when it has a second step.
+const SIGNED_IN: &str = r#"    start a new visit.
+    if their destination is "", set their destination to "/".
+    go to their destination.
+    set their destination to "".
+"#;
+const CODE_FIRST: &str = r#"    set their stepemail to "".
+    for every account in the accounts where the email of account is their email and the step secret of account is not "", set their stepemail to their email.
+    if their stepemail is not ""
+      set their email to "".
+      set their role to "".
+      set their stepuntil to (the current time in milliseconds) plus 300000.
+      go to "/enter-code".
+    otherwise
+      start a new visit.
+      if their destination is "", set their destination to "/".
+      go to their destination.
+      set their destination to "".
+    that's all.
+"#;
+
+/// accounts.eng for an app that asks for a code from the phone after the password (runtime/account_two_step.eng).
+fn with_two_steps(src: &str, linked: bool) -> String {
+    let added: String = ACCOUNT_TWO_STEP.split_inclusive('\n')
+        .filter(|line| linked || !line.starts_with("{links}")).map(|line| line.strip_prefix("{links}").unwrap_or(line)).collect();
+    let trimmed = "  set their login to their login trimmed in lowercase.\n";
+    let sign_out = "    show a button \"Sign out\".\n";
+    let src = src.replace("an account has an email,", "an account has an email, a step secret, a step used, a recovery digests,")
+        .replace(SIGNED_IN, CODE_FIRST)
+        .replace(trimmed, &format!("{trimmed}  set their stepemail to \"\".\n"))
+        .replace(sign_out, &format!("    show a link \"Two-step sign-in\" to the \"Two-step sign-in\" screen.\n{sign_out}"));
+    format!("{src}\n{added}")
 }
 
 /// The words of a sentence as they are written; a quoted text is one, with its quotes.
@@ -5505,7 +5546,7 @@ const ICON_PIECES: [&str; 6] = ["heading", "title", "card", "stat", "link", "but
 
 const PIECES: [&str; 15] = ["repeater", "heading", "title", "card", "progress", "stat", "picture", "link", "button", "box", "choice", "popup", "table", "roster", "routemap"];
 const TEXT_BOXES: [&str; 2] = ["text box", "password box"];
-const PIECE_LIST: &str = "heading, title, card, table, progress ring, stat, picture, link, button, text box, number box, decimal box, password box, choice and popup; any other text is shown with show or say";
+const PIECE_LIST: &str = "heading, title, card, table, progress ring, stat, picture, QR code, link, button, text box, number box, decimal box, password box, choice and popup; any other text is shown with show or say";
 
 pub struct AppInfo {
     name: String,
@@ -5527,9 +5568,13 @@ pub struct AppInfo {
     keeps: IndexMap<String, String>, // the app keeps shards: the name, and as it is written
     stored: IndexMap<String, String>, // the app keeps shards in the database "ops.db": the name, and the file
     email_links: bool,
+    two_steps: bool,
     providers: Vec<String>,           // who else signs people in: "Google", "GitHub"
     accounts: Option<Vec<String>>,    // the app has accounts: its roles
 }
+
+/// What runtime/account_two_step.eng keeps for a visitor.
+const STEP_STATE: [&str; 7] = ["stepemail", "stepuntil", "stepkey", "stepcodes", "stepcode", "steptimes", "stepwho"];
 
 fn new_app() -> AppInfo {
     AppInfo {
@@ -5553,6 +5598,7 @@ fn new_app() -> AppInfo {
         stored: IndexMap::new(),
         accounts: None,
         email_links: false,
+        two_steps: false,
         providers: vec![],
     }
 }
@@ -6131,6 +6177,7 @@ impl<'a> Parser<'a> {
                 }
             }
             let linked_rest;
+            let stepped_rest;
             if accounts {
                 // the app has accounts with the roles "admin" and "member"
                 let how = "Write it like: the app has accounts, or: the app has accounts with the roles \"admin\" and \"member\".";
@@ -6147,6 +6194,13 @@ impl<'a> Parser<'a> {
                 if email_links {
                     linked_rest = [&rest[..1], &rest[4..]].concat();
                     rest = &linked_rest;
+                }
+                // with two-step sign-in, or: with email links and two-step sign-in
+                let two_steps = rest.len() >= 4 && (if email_links { rest[1].kind == "AND" } else { rest[1].is_word(&["with"]) })
+                    && rest[2].is_word(&["two-step"]) && rest[3].is_word(&["sign-in"]);
+                if two_steps {
+                    stepped_rest = [&rest[..1], &rest[4..]].concat();
+                    rest = &stepped_rest;
                 }
                 let mut roles: Vec<String> = Vec::new();
                 if rest.len() > 1 {
@@ -6171,6 +6225,7 @@ impl<'a> Parser<'a> {
                 }
                 self.app.as_mut().unwrap().accounts = Some(roles);
                 self.app.as_mut().unwrap().email_links = email_links;
+                self.app.as_mut().unwrap().two_steps = two_steps;
                 if email_links && only {
                     return self.err("Email links are for people with a password: leave them out, or let people sign in with a password too.");
                 }
@@ -6462,6 +6517,17 @@ impl<'a> Parser<'a> {
         }
         if k[0] == "PRINT" && n >= 2 && toks[0].value == "show" && toks[1].kind == "WORD" && PIECES.contains(&toks[1].value.as_str()) {
             return Ok(Some(Node::Stmt(self.app_piece(&toks[1..])?)));
+        }
+        // two words when the program has a name "code"
+        if k[0] == "PRINT" && n >= 4 && toks[0].value == "show" && w(1, &["qr"]) && (k[2] == "CODE_OF" || w(2, &["code"]) && w(3, &["of"])) {
+            // show a QR code of the address of ticket described as "Your ticket"
+            let from = if k[2] == "CODE_OF" { 3 } else { 4 };
+            let Some(cut) = (from + 1..n.saturating_sub(2)).find(|&i| w(i, &["described"]) && w(i + 1, &["as"])) else {
+                return self.err("Write it like: show a QR code of \"https://example.com\" described as \"The address of the shop\".");
+            };
+            let what = self.text_of(&toks[from..cut], "what the QR code holds")?;
+            let about = self.text_of(&toks[cut + 2..], "what the QR code is for")?;
+            return Ok(Some(Node::Stmt(self.at(St::Eval(builtin("app_show", vec![text("qr"), what, about]))))));
         }
         if k[0] == "PRINT" && toks[0].value == "show" && as_badge(toks).1 {
             // show the state of shard as a badge
@@ -7213,6 +7279,20 @@ impl<'a> Parser<'a> {
                 }
                 if taken {
                     return Err(fail("Who is signed in is set by signing in only: with email links their email, their role and the names their authversion, their stagedconfirmation and their stagedreset can't be changed here.".into(), &s));
+                }
+            }
+        }
+        if self.app.as_ref().unwrap().two_steps {
+            for s in walk(&root) {
+                if &*s.file == "accounts.eng" { continue; }
+                let mut taken = matches!(&s.k, St::Assign { target, .. } if target.var().is_some_and(|v| matches!(v.name.strip_prefix(USER), Some("email" | "role"))));
+                for e in stmt_exprs(&s) {
+                    let mut all = Vec::new();
+                    walk_expr(&e, &mut all);
+                    taken |= all.iter().any(|e| e.var().is_some_and(|v| STEP_STATE.contains(&v.name.strip_prefix(USER).unwrap_or(""))));
+                }
+                if taken {
+                    return Err(fail("Who is signed in is set by signing in only: with two-step sign-in their email, their role and names like their stepemail can't be changed here.".into(), &s));
                 }
             }
         }
@@ -8928,11 +9008,27 @@ impl<'a> Parser<'a> {
             if label == "Sign in" && s.file == "accounts.eng" {
                 let login = self.app_var("login", "their login");
                 let email = self.app_var("email", "their email");
-                b.push(at(St::Eval(builtin("signin_result", vec![login.clone(), cmp("!=", email, text(""))])), s));
+                let mut right = cmp("!=", email, text(""));
+                if self.app.as_ref().unwrap().two_steps {
+                    // the password was right, though the code comes next
+                    right = logic("or", vec![right, cmp("!=", self.app_var("stepemail", "their stepemail"), text(""))]);
+                }
+                b.push(at(St::Eval(builtin("signin_result", vec![login.clone(), right])), s));
                 let popup = self.app_var("__popup", "their popup");
                 let denied = at(St::Assign { target: popup, expr: text("The email or the password is wrong.") }, s);
                 b = vec![at(St::If { cond: builtin("signin_allowed", vec![login]),
                     then: body(b), else_: RefCell::new(Some(vec![denied])) }, s)];
+            }
+            if matches!(label.as_str(), "Check the code" | "Turn off two-step sign-in") && s.file == "accounts.eng" {
+                // five codes in five minutes, like passwords, and counted apart from them
+                let who = self.app_var("stepwho", "their stepwho");
+                let whose = if label == "Check the code" { self.app_var("stepemail", "their stepemail") } else { self.app_var("email", "their email") };
+                let found = self.app_var("found", "their found");
+                b.push(at(St::Eval(builtin("signin_result", vec![who.clone(), cmp("==", found, num(1))])), s));
+                let popup = self.app_var("__popup", "their popup");
+                let denied = at(St::Assign { target: popup, expr: text("Too many codes were tried. Wait five minutes and try again.") }, s);
+                b = vec![at(St::Assign { target: who.clone(), expr: ex(Ex::Concat(vec![text("code for"), whose])) }, s),
+                         at(St::If { cond: builtin("signin_allowed", vec![who]), then: body(b), else_: RefCell::new(Some(vec![denied])) }, s)];
             }
             if checks {
                 // the tap does its work only when every box it uses is right
@@ -9331,9 +9427,6 @@ impl<'a> Parser<'a> {
                 else_: RefCell::new(None),
             }),
         ];
-        if std::env::var("PLAIN_PRIVATE_MFA_REFRESH").as_deref() == Ok("1") {
-            return vec![at(St::Eval(builtin("mfa_refresh", vec![])))];
-        }
         refresh
     }
 

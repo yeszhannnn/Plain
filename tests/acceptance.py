@@ -41,8 +41,6 @@ CHECKS = {
     "editor_tree_sitter.py": "{tree-sitter} --plain {rust}",
     "field_quickfix_neovim.py": "{nvim} {rust} lsp",
     "live_fragments_browser.py": "CHROMIUM={chromium} {playwright} {rs:examples/apps/live-fragments.eng}",
-    "mfa_browser.py": "PLAIN_PRIVATE_MFA_REFRESH=1 PLAIN_TEST_CHROMIUM={chromium} {playwright} {mfa} {chromium} "
-                      "{py:examples/web/account-mfa.eng} {rs:examples/web/account-mfa.eng}",
     "mixed_preview_cache_smoke.py": "{!clang-19} PLAIN_PREVIEW_RUST={rust}",
     "mixed_preview_cli_matrix.py": "{!clang-19} PLAIN_PREVIEW_RUST={rust}",
     "mixed_preview_startup_cleanup.py": "{!clang-19} PLAIN_PREVIEW_RUST={rust}",
@@ -95,17 +93,10 @@ def fill(word, rust, folder, env):
         return []
     if what == "rust":
         return [before + str(rust)]
-    if what in ("playwright", "pyotp", "fido2", "openpyxl"):
+    if what in ("playwright", "openpyxl"):
         if importlib.util.find_spec(what) is None:
             raise Missing(f"the Python package {what}")
         return []
-    if what == "mfa":
-        for package in ("pyotp", "fido2"):
-            fill("{%s}" % package, rust, folder, env)
-        (folder / "state").mkdir(mode=0o700)
-        done = subprocess.run([sys.executable, str(ROOT / "tools/install-account-provider.py"), str(folder / "state/provider")],
-                              check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        return [line for line in done.stdout.split() if line.startswith("PLAIN_MFA_")]
     if what == "offline":
         subprocess.run([sys.executable, str(ROOT / "tools/build_offline_playground.py"), str(folder / "offline")], check=True,
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

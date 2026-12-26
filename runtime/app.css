@@ -109,6 +109,8 @@ a.link[href^="/sign-in/"] + a.link:not([href^="/sign-in/"]) { display: inline-bl
 button.danger { color: var(--danger); background: transparent; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 55%, transparent) }
 button.danger:hover { filter: none; background: color-mix(in srgb, var(--danger) 10%, transparent) }
 :focus-visible { outline: 2px solid var(--accent-text, var(--accent)); outline-offset: 2px }
+.qr { max-width: 260px; margin: 0 0 var(--space-3); overflow-wrap: anywhere; font-size: var(--text-s); color: var(--muted) }
+.qr svg { display: block; width: 100%; height: auto; border-radius: var(--radius-m) }
 img { max-width: 100%; border-radius: var(--radius-l); display: block; margin: 0 0 var(--space-3) }
 a.link { display: inline-block; color: var(--accent-text, var(--accent)); margin: 0 0 var(--space-3) }
 

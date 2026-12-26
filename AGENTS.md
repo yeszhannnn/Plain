@@ -543,6 +543,9 @@ that's all.
   only with "Google"`: no passwords). Another OpenID Connect service is named with its address: `with "Acme" at
   "https://login.acme.com"`. Roles go before it, `in the database "app.db"` after it. The person sets `GOOGLE_CLIENT_ID` and
   `GOOGLE_CLIENT_SECRET` in the environment and registers `/sign-in/google/back`: see `docs/sign-in.md`.
+- `the app has accounts with two-step sign-in.` lets each person turn on a code from their phone after the password (a QR
+  code to scan, recovery codes, a limit on tries). Roles, providers and the database go after it.
+- `show a QR code of the address of ticket described as "Your ticket"` draws a QR code of any text.
 - Layout: a phone gets one column and a bar at the bottom; a computer gets a sidebar (with the app's name) and a wider
   page (`the app uses the full width.` to fill it). Arrange parts with `side by side … that's all.` (a row of tiles)
   and `in two columns … that's all.` (`three`, `four`); a group on one line takes a comma.

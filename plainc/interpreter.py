@@ -946,6 +946,9 @@ class Interpreter:
             if origin and not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", origin):
                 self.fail_as("https", "PLAIN_PUBLIC_ORIGIN must be an HTTPS origin.")
             return origin or self.site_origin
+        if n in ("step_secret", "step_time", "step_digest", "step_link"):
+            from . import two_step
+            return two_step.run(n, a, getattr(self, "app_name", "") or "App")
         if n == "link_nonce":
             return secrets.token_hex(32)
         if n in ("link_digest", "link_stage"):

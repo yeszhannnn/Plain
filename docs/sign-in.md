@@ -60,4 +60,10 @@ be in date. The token comes straight from the service over HTTPS, which is how t
 (OpenID Connect Core 3.1.3.7), so its signature is not checked again. Addresses other than HTTPS are accepted only on this
 computer. Signing in starts a new visit, so a cookie someone saw before is worth nothing.
 
+## A code from the phone too
+
+`the app has accounts with two-step sign-in, signing in with "Google".` adds a "Two-step sign-in" screen where each person can
+turn on a code from an app on their phone. It is then asked after the service signs them in as well as after a password.
+The [specification](../SPEC.md) says what is kept and how many tries there are.
+
 An app with [email links](../SPEC.md) can have them too: an address the service confirmed counts as confirmed, so its owner needs no link.

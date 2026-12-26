@@ -771,9 +771,10 @@ class Gen:
             return self.call("i64", "pl_db_keep_all", f"ptr {lists}")
         vs = [self.expr(a, n != "length") for a in e.args]
         a, at = (vs[0], ts[0]) if vs else (None, None)
-        if n in ("link_nonce", "link_digest", "link_stage", "site_origin", "signin_address", "signin_person"):
+        if n in ("link_nonce", "link_digest", "link_stage", "site_origin", "signin_address", "signin_person", "step_secret",
+                 "step_time", "step_digest", "step_link"):
             name = "pl_" + n
-            arg = "ptr" if n in ("link_digest", "link_stage", "signin_address", "signin_person") else ""
+            arg = "" if n in ("link_nonce", "site_origin", "step_secret") else "ptr"
             self.cdecls[name] = f"declare ptr @{name}({arg})"
             return self.call("ptr", name, f"ptr {a}" if arg else "")
         if n in ("buffer_read_int", "buffer_read_float", "buffer_write_int", "buffer_write_float"):
@@ -966,10 +967,6 @@ class Gen:
             return "0"
         if n == "error_kind":
             return self.call("ptr", "pl_error_kind")
-        if n == "mfa_refresh":
-            self.cdecls["pl_mfa_refresh"] = "declare i64 @pl_mfa_refresh(i32, i32)"
-            slots = f"i32 {self.users['their.email']}, i32 {self.users['their.role']}"
-            return self.call("i64", "pl_mfa_refresh", slots)
         if n == "web_is":
             return self.truthy("pl_web_is", f"ptr {vs[0]}, ptr {vs[1]}")
         if n in ("body_form_valid", "body_form_has", "body_form_value"):
@@ -1836,9 +1833,6 @@ class Gen:
         for k, job in enumerate(s for s in self.prog if is_job(s)):
             every, at, weekday = job_timing(job.cond)
             self.f.emit(f"call void @pl_schedule(i64 {every}, i32 {at}, i32 {weekday}, ptr @pl.every.{k})")
-        if os.environ.get("PLAIN_PRIVATE_MFA_REFRESH") == "1":
-            self.cdecls["pl_mfa_enable"] = "declare void @pl_mfa_enable()"
-            self.call("void", "pl_mfa_enable", "")
         self.f.emit("call void @pl_web_serve(ptr @pl.rules)")
 
     def every_function(self, k, job):
@@ -2104,11 +2098,6 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None,
     sources = CORE_SOURCES + (NET_SOURCES if net or bot or web else []) + (WEB_SOURCES if web else
                                                                          BOT_SOURCES if bot else []) + \
         (DB_SOURCES if db else []) + (["python.c"] if py else []) + (["redis.c"] if redis else [])
-    mfa = web and os.environ.get("PLAIN_PRIVATE_MFA_REFRESH") == "1"
-    if mfa:
-        if not sys.platform.startswith("linux"):
-            raise EngError("The private account authority requires native Linux.", 0, "")
-        sources += ["account_app.c", "account_transport.c"]
     if profile == "cpu":
         sources.append("cpu_profile.c")
     if profile == "cpu-physical":
@@ -2135,8 +2124,6 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None,
     _, runtime_flags, _ = native_flags(profile)
     if redis:
         h.update(b"workspace-redis-runtime-v1\0")
-    if mfa:
-        runtime_flags.append("-DPL_ACCOUNT_RUNTIME")
     if web and not bot:
         runtime_flags.append("-DPLAIN_WEB_MEMORY_ONLY")
     h.update((profile or "default").encode() + b"\0" + " ".join(runtime_flags).encode())

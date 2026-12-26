@@ -1,0 +1,24 @@
+Note: tickets with a QR code. People sign in with a password and, if they turn it on, a code from their phone.
+the app is called "Tickets".
+the app uses a dark theme with the accent color violet.
+the app has accounts with two-step sign-in with the roles "host" and "guest".
+the app keeps tickets.
+the navigation bar has "My tickets" with the icon "tag" and "Two-step sign-in" with the icon "shield".
+
+a ticket has a code, an event and an owner.
+only someone signed in can open the "My tickets" screen.
+
+on the "My tickets" screen
+  show a heading "My tickets".
+  show a text box "Event" as their event, required.
+  show a button "Get a ticket".
+  for every ticket in the tickets where the owner of ticket is their email
+    show a title the event of ticket.
+    show a QR code of the code of ticket described as ("The ticket for" and then the event of ticket).
+  that's all.
+that's all.
+
+when someone taps "Get a ticket"
+  add a new ticket with code (a new id like "T-"), event their event, owner their email to the tickets.
+  set their event to "".
+that's all.

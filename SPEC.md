@@ -1173,9 +1173,8 @@ if the form field "password" matches the password hash stored hash, set their us
 - Visitor ids in the `plain_id` cookie come from the system's secure random source (62 bits), and the cookie is `HttpOnly` and `SameSite=Lax`. A signed-in visitor is simply `their user` (any name of your own) set after the password matched; `examples/web/accounts.eng` shows sign up, sign in and sign out.
 - `start a new visit.` in a rule moves the visitor's values (`their …`) to a new id and gives them the new cookie: do it after signing in or out, so a cookie someone saw or planted before is worth nothing. An app with accounts does it by itself.
 
-The separately enabled [native account factors preview](docs/account-mfa.md) uses a dedicated
-account database and checks the second factor before granting access to protected routes. It does
-not change these default password rules or the language vocabulary.
+An app with accounts can ask for a code from the phone after the password: `the app has accounts with two-step sign-in.`
+(section 9.7.3).
 
 ### 9.7.2 Pages built from sentences
 
@@ -1370,6 +1369,18 @@ Screens and taps:
   An app that had accounts before keeps them with their roles; each owner confirms their email once (signing in with the
   right password leads there). A provider that confirmed an address confirms it here too, and a password someone chose for it
   before is dropped; an address that is confirmed already is never opened by a provider, only connected (above).
+- `the app has accounts with two-step sign-in.` (also `with email links and two-step sign-in`; roles, providers and the
+  database go after it) adds the screen "Two-step sign-in", linked from "Sign in" while signed in. There a person scans a
+  QR code with an app for codes (TOTP, RFC 6238: SHA-1, 6 digits, 30 seconds), types the code it shows, and gets eight
+  recovery codes, shown until they tap "I kept the codes". From then on signing in, with a password or a provider, leads to
+  the screen "Enter code", and `their email` stays `""` until the code is right. It is each person's choice; accounts from
+  before keep working without it.
+  - A code counts for its half minute and the ones next to it, and each code works once. A recovery code works once too. Five
+    wrong codes for one account in five minutes and further ones are refused until the window ends, counted apart from
+    passwords. The code has to come within five minutes of the password. Turning it off needs a code.
+  - The key is kept with the account in the app's data, because the program has to work out the same codes; recovery codes are
+    kept only as digests. Protect the database file and its copies as you would the passwords.
+  - What the app does itself can't change `their email` or `their role` then.
   `their email`, `their role` and `the accounts` can be read as usual, and an account's role changed; who is signed in is
   set by signing in only. Email links can't be combined with owned or workspace records or with WebSocket rooms.
   - **Send confirmation** issues a confirmation link for an unconfirmed address (valid 24 hours).
@@ -1406,6 +1417,7 @@ Parts of a screen (`show a …`); each text may be joined with `and then` from a
 | `show T as a badge` | T in a small colored pill with a dot, colored as the app says (above); also a line of a card (`show a card with the name of s, the state of s as a badge`) and a column of a table (`state as a badge`) |
 | `show a stat T with V` | a name on the left and its value on the right |
 | `show a bar chart "IOPS by zone" of the iops of s by the zone of s for every s in their shards` | a chart (below); the title in quotes is optional |
+| `show a QR code of "https://example.com/join" described as "The address to join"` | a QR code of any text up to 2331 bytes, drawn in the browser; `described as` is what a screen reader says. Where scripts are off, the text itself is shown |
 | `show a picture "logo.png" described as "The Shop logo"` | a picture; a name without `/` or `http` is a file in the served folder. The words after `described as` are what a screen reader says; a picture that only decorates is `show a picture "wave.png" as decoration` |
 | `show a link T to U` | a link |
 | `show a text box "Label" as their name` | a box to type in; what is in `their name` is shown in it, and a tap puts what was typed there |

@@ -1,0 +1,119 @@
+Note: what "the app has accounts with two-step sign-in" adds to accounts.eng: a code from an app on the phone after the password
+Note: (or after Google and others). The words stepsecret, steptime, stepdigest and steplink are read only here.
+Note: a line that starts with {links} is only for accounts with email links.
+
+on the "Enter code" screen
+  show a heading "Enter your code".
+  say "Type the code your app for codes shows now. One of your recovery codes works too.".
+  show a text box "Code" as their stepcode, required.
+  show a button "Check the code".
+  show a link "Back to sign in" to the "Sign in" screen.
+that's all.
+
+when someone taps "Check the code"
+  set their found to 0.
+  if their stepemail is not "" and their stepuntil is more than the current time in milliseconds
+    for every account in the accounts where the email of account is their stepemail and the step secret of account is not ""
+      set their steptimes to steptime (the step secret of account, their stepcode and the step used of account).
+      if their steptimes is not ""
+        set the step used of account to their steptimes.
+        set their found to 1.
+      otherwise
+        set their steptimes to stepdigest their stepcode.
+        if their steptimes is not "" and the recovery digests of account contains their steptimes
+          set the recovery digests of account to the recovery digests of account with their steptimes replaced by "".
+          set their found to 1.
+        that's all.
+      that's all.
+      if their found is 1
+        set their email to the email of account.
+        set their role to the role of account.
+{links}        set their authversion to the login revision of account.
+      that's all.
+    that's all.
+  that's all.
+  set their stepcode to "".
+  if their found is 0
+    show a popup "The code is wrong or was used already. Try the next one.".
+  otherwise
+    set their stepemail to "".
+    start a new visit.
+    if their destination is "", set their destination to "/".
+    go to their destination.
+    set their destination to "".
+  that's all.
+that's all.
+
+only someone signed in can open the "Two-step sign-in" screen.
+only someone signed in can tap "Turn on two-step sign-in".
+only someone signed in can tap "Turn off two-step sign-in".
+only someone signed in can tap "I kept the codes".
+
+on the "Two-step sign-in" screen
+  show a heading "Two-step sign-in".
+  set their found to 0.
+  for every account in the accounts where the email of account is their email and the step secret of account is not "", set their found to 1.
+  if their stepcodes is not ""
+    say "Two-step sign-in is on. Keep these recovery codes somewhere safe: each one signs you in once if you lose your phone. They are not shown again.".
+    for every code in (their stepcodes split by " "), show a card with code.
+    show a button "I kept the codes".
+  otherwise, if their found is 1
+    say "It is on: signing in asks for a code from your app for codes. Type a code to turn it off.".
+    show a text box "Code" as their stepcode, required.
+    show a button "Turn off two-step sign-in".
+  otherwise
+    if their stepkey is "", set their stepkey to stepsecret.
+    say "Scan this with an app for codes, like Google Authenticator, Aegis or 1Password, and type the code it shows.".
+    show a QR code of steplink (their email and their stepkey) described as "The key for your app for codes".
+    say "Or type this key into the app:" and then their stepkey.
+    show a text box "Code" as their stepcode, required.
+    show a button "Turn on two-step sign-in".
+  that's all.
+  show a link "Back to your account" to the "Sign in" screen.
+that's all.
+
+when someone taps "Turn on two-step sign-in"
+  set their found to 0.
+  set their steptimes to steptime (their stepkey, their stepcode and "").
+  set their stepcode to "".
+  if their steptimes is ""
+    show a popup "The code doesn't match this key. Check the time on your phone and try the next code.".
+  otherwise
+    for every account in the accounts where the email of account is their email and the step secret of account is ""
+      set the step secret of account to their stepkey.
+      set the step used of account to their steptimes.
+      set the recovery digests of account to "".
+      set their stepcodes to "".
+      for every n from 1 to 8
+        set their stepcode to letters 1 to 10 of linknonce.
+        set the recovery digests of account to (the recovery digests of account and (stepdigest their stepcode)) joined with " ".
+        if their stepcodes is "", set their stepcodes to their stepcode.
+        otherwise set their stepcodes to (their stepcodes and their stepcode) joined with " ".
+      that's all.
+    that's all.
+    set their stepcode to "".
+    set their stepkey to "".
+  that's all.
+that's all.
+
+when someone taps "I kept the codes"
+  set their stepcodes to "".
+that's all.
+
+when someone taps "Turn off two-step sign-in"
+  set their found to 0.
+  for every account in the accounts where the email of account is their email and the step secret of account is not ""
+    set their steptimes to steptime (the step secret of account, their stepcode and the step used of account).
+    if their steptimes is "" and (stepdigest their stepcode) is not "" and the recovery digests of account contains (stepdigest their stepcode),
+      set their steptimes to "0".
+    if their steptimes is not ""
+      set the step secret of account to "".
+      set the step used of account to "".
+      set the recovery digests of account to "".
+      set their found to 1.
+    that's all.
+  that's all.
+  set their stepcode to "".
+  if their found is 1, show a popup "Two-step sign-in is off.".
+  otherwise show a popup "The code is wrong or was used already. Try the next one.".
+that's all.

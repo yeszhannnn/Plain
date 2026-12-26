@@ -345,6 +345,145 @@
   }
   document.addEventListener("pointercancel", reorderPointerCanceled);
   document.addEventListener("lostpointercapture", reorderPointerCanceled);
+  // A QR code of a text: byte mode, error correction M, the smallest version that holds it; rows of 0 and 1, or null.
+  var qrRows = function (text) {
+    var perBlock = [10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28];
+    var blockCount = [1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16, 17, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47, 49];
+    var bytes = new TextEncoder().encode(text), version = 0, total, room, align;
+    do {
+      if (++version > 40) return null;
+      align = version > 1 ? (version / 7 | 0) + 2 : 0;
+      total = (16 * version + 128) * version + 64 - (align ? (25 * align - 10) * align - 55 : 0) - (version > 6 ? 36 : 0) >> 3;
+      room = 8 * (total - perBlock[version - 1] * blockCount[version - 1]);
+    } while (room < (version < 10 ? 12 : 20) + 8 * bytes.length);
+    var bits = [], put = function (value, n) { while (n--) bits.push(value >> n & 1); };
+    put(4, 4);
+    put(bytes.length, version < 10 ? 8 : 16);
+    bytes.forEach(function (b) { put(b, 8); });
+    put(0, Math.min(4, room - bits.length));
+    put(0, -bits.length & 7);
+    for (var pad = 236; bits.length < room; pad ^= 253) put(pad, 8);
+    // the error correction words of each block, in the field of 256 numbers
+    var times = function (a, b) {
+      for (var z = 0, i = 7; i >= 0; i--) z = z << 1 ^ (z >> 7) * 285 ^ (b >> i & 1) * a;
+      return z;
+    };
+    var degree = perBlock[version - 1], count = blockCount[version - 1], divisor = Array(degree).fill(0), root = 1, i, j, k;
+    divisor[degree - 1] = 1;
+    for (i = 0; i < degree; i++) {
+      for (j = 0; j < degree; j++) divisor[j] = times(divisor[j], root) ^ (j + 1 < degree ? divisor[j + 1] : 0);
+      root = times(root, 2);
+    }
+    var short = (total / count | 0) - degree, long = total % count, blocks = [], at = 0, words = [];
+    for (i = 0; i < count; i++) {
+      var data = [], rest = Array(degree).fill(0);
+      for (j = short + (i >= count - long ? 1 : 0); j > 0; j--, at += 8) data.push(parseInt(bits.slice(at, at + 8).join(""), 2));
+      data.forEach(function (word) {
+        var factor = word ^ rest.shift();
+        rest.push(0);
+        divisor.forEach(function (d, n) { rest[n] ^= times(d, factor); });
+      });
+      blocks.push({data: data, rest: rest});
+    }
+    for (i = 0; i <= short; i++) blocks.forEach(function (b) { if (i < b.data.length) words.push(b.data[i]); });
+    for (i = 0; i < degree; i++) blocks.forEach(function (b) { words.push(b.rest[i]); });
+    // the marks every code has; null is a place for data
+    var size = 4 * version + 17, grid = Array.from({length: size}, function () { return Array(size).fill(null); });
+    var set = function (x, y, dark) { if (x >= 0 && y >= 0 && x < size && y < size) grid[y][x] = dark ? 1 : 0; };
+    for (i = 0; i < size; i++) {
+      set(6, i, i % 2 == 0);
+      set(i, 6, i % 2 == 0);
+    }
+    [[3, 3], [size - 4, 3], [3, size - 4]].forEach(function (c) {
+      for (var dy = -4; dy < 5; dy++) for (var dx = -4; dx < 5; dx++) {
+        var far = Math.max(Math.abs(dx), Math.abs(dy));
+        set(c[0] + dx, c[1] + dy, far != 2 && far != 4);
+      }
+    });
+    var places = align ? [6] : [], step = version == 32 ? 26 : align ? Math.ceil((4 * version + 4) / (2 * align - 2)) * 2 : 0;
+    for (i = size - 7; places.length < align; i -= step) places.splice(1, 0, i);
+    places.forEach(function (x, a) {
+      places.forEach(function (y, b) {
+        if (a == 0 && (b == 0 || b == align - 1) || a == align - 1 && b == 0) return;
+        for (var dy = -2; dy < 3; dy++) for (var dx = -2; dx < 3; dx++) set(x + dx, y + dy, Math.max(Math.abs(dx), Math.abs(dy)) != 1);
+      });
+    });
+    var remainder = function (value, divide, n) {
+      for (var rest = value, i = 0; i < n; i++) rest = rest << 1 ^ (rest >> n - 1) * divide;
+      return value << n | rest;
+    };
+    var format = function (mask) {
+      var code = remainder(mask, 1335, 10) ^ 21522;
+      for (var i = 0; i < 15; i++) {
+        var on = code >> i & 1;
+        if (i < 6) set(8, i, on);
+        else if (i < 8) set(8, i + 1, on);
+        else set(i == 8 ? 7 : 14 - i, 8, on);
+        if (i < 8) set(size - 1 - i, 8, on);
+        else set(8, size - 15 + i, on);
+      }
+      set(8, size - 8, 1);
+    };
+    format(0);
+    if (version > 6) {
+      var number = remainder(version, 7973, 12);
+      for (i = 0; i < 18; i++) {
+        set(size - 11 + i % 3, i / 3 | 0, number >> i & 1);
+        set(i / 3 | 0, size - 11 + i % 3, number >> i & 1);
+      }
+    }
+    var free = grid.map(function (row) { return row.map(function (v) { return v === null; }); });
+    for (i = 0, k = size - 1; k > 0; k -= 2) {
+      if (k == 6) k = 5;
+      for (j = 0; j < size; j++) for (var side = 0; side < 2; side++) {
+        var row = (k + 1 & 2) == 0 ? size - 1 - j : j;
+        if (free[row][k - side]) grid[row][k - side] = i < 8 * total ? words[i >> 3] >> 7 - (i++ & 7) & 1 : 0;
+      }
+    }
+    var masks = [
+      function (x, y) { return (x + y) % 2; }, function (x, y) { return y % 2; }, function (x) { return x % 3; },
+      function (x, y) { return (x + y) % 3; }, function (x, y) { return ((x / 3 | 0) + (y / 2 | 0)) % 2; },
+      function (x, y) { return x * y % 2 + x * y % 3; }, function (x, y) { return (x * y % 2 + x * y % 3) % 2; },
+      function (x, y) { return ((x + y) % 2 + x * y % 3) % 2; }
+    ];
+    // the mask that is easiest to read: no long runs, no blocks of one color, nothing like a corner mark, half of it dark
+    var best = null, least = Infinity, unmasked = grid;
+    masks.forEach(function (flip, mask) {
+      grid = unmasked.map(function (row, y) { return row.map(function (v, x) { return free[y][x] && !flip(x, y) ? 1 - v : v; }); });
+      format(mask);
+      var rows = grid.map(function (row) { return row.join(""); }), cost = 0, dark = 0;
+      var columns = grid.map(function (_, x) { return grid.map(function (row) { return row[x]; }).join(""); });
+      rows.concat(columns).forEach(function (line) {
+        (line.match(/0{5,}|1{5,}/g) || []).forEach(function (run) { cost += run.length - 2; });
+        cost += 40 * (line.match(/(?=10111010000|00001011101)/g) || []).length;
+      });
+      grid.forEach(function (row, y) {
+        row.forEach(function (v, x) {
+          dark += v;
+          if (y && x && v == row[x - 1] && v == grid[y - 1][x] && v == grid[y - 1][x - 1]) cost += 3;
+        });
+      });
+      cost += 10 * Math.floor(Math.abs(dark * 20 / (size * size) - 10));
+      if (cost < least) {
+        least = cost;
+        best = rows;
+      }
+    });
+    return best;
+  };
+  var drawQr = function () {
+    document.querySelectorAll("main .qr[data-qr]").forEach(function (box) {
+      if (box.querySelector("svg")) return;
+      var rows = qrRows(box.dataset.qr);
+      if (!rows) return;
+      var path = "";
+      rows.forEach(function (row, y) {
+        for (var run, find = /1+/g; run = find.exec(row);) path += "M" + (run.index + 4) + " " + (y + 4) + "h" + run[0].length + "v1h-" + run[0].length + "z";
+      });
+      var side = rows.length + 8;
+      box.innerHTML = '<svg viewBox="0 0 ' + side + " " + side + '" shape-rendering="crispEdges" aria-hidden="true"><path fill="#fff" d="M0 0h' + side + "v" + side + 'H0z"/><path d="' + path + '"/></svg>';
+    });
+  };
   var repeatVisibility = function () {
     document.querySelectorAll('fieldset[data-repeat-controller]').forEach(function (group) {
       var picker = group.form.elements.namedItem(group.dataset.repeatController);
@@ -410,6 +549,7 @@
   };
   var start = function () {
   routeMaps();
+  drawQr();
     repeatVisibility();
     document.querySelectorAll('[data-repeat-refresh]').forEach(function (button) { button.hidden = true; });
   // Tables: a click on a column's title sorts by it (again: the other way); a search box when there are more than 5 rows.

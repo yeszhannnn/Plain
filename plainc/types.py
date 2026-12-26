@@ -1034,9 +1034,12 @@ class Checker:
         if n in ("signin_address", "signin_person"):
             self.eq(a0, ListT(TEXT), "The steps of signing in take texts.")
             return TEXT
-        if n in ("link_nonce", "site_origin"):
+        if n in ("step_time", "step_link"):
+            self.eq(a0, ListT(TEXT), "The steps of signing in take texts.")
             return TEXT
-        if n in ("link_digest", "link_stage"):
+        if n in ("link_nonce", "site_origin", "step_secret"):
+            return TEXT
+        if n in ("link_digest", "link_stage", "step_digest"):
             self.eq(a0, TEXT, "An account link token is text.")
             return TEXT
         if n in ("buffer_read_int", "buffer_read_float", "buffer_write_int", "buffer_write_float"):
@@ -1299,8 +1302,6 @@ class Checker:
             return kind_con(self.kinds.by_name[args[0].value])
         if n in ("kind_name", "error_kind"):
             return TEXT
-        if n == "mfa_refresh":
-            return INT
         if n in ("web_is", "every", "web_csrf"):
             return BOOL
         if n == "enable_uploads":
