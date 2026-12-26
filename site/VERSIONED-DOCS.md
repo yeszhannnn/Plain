@@ -6,6 +6,10 @@ selected, complete examples, and the headings/excerpts from the Guide and
 Reference. Unavailable examples are searchable by title/topic but never borrow
 another version's source terms. An example's version switch keeps its topic; an
 older snapshot without a verifiable source displays an unavailable page.
+Each Reference/Guide section also offers a version link to its exact unique
+matching heading. If that heading is missing, renamed or ambiguous, the
+link explicitly opens the other version's Reference/Guide top rather than
+guessing which changed section describes the same feature.
 The Reference excerpts are navigation aids, not promises that isolated
 sentences are standalone programs. Known runtime limitations can be recorded per topic
 and version in the manifest. A compiler check does not establish runtime reliability.

@@ -88,3 +88,32 @@ class VersionDocsSearch(unittest.TestCase):
             self.assertNotIn("feature-v2-only", archive["new.html"])
             self.assertNotIn("examples/new.eng", archive["new.html"])
             self.assertIn("new feature", archive["new.html"])
+
+    def test_heading_version_navigation_uses_unique_titles_not_position(self):
+        versions = [dict(id=v, label=v, revision=v) for v in ("development", "v0.5")]
+        dev = "# New before\n# Tables\n# Only new\n# Duplicate\n# Duplicate\n"
+        old = "# Tables\n# Duplicate\n"
+        guide = "# Guide\n"
+        maps = {"reference": {"development": version_docs.reference_locations(dev),
+                              "v0.5": version_docs.reference_locations(old)},
+                "guide": {v["id"]: version_docs.reference_locations(guide) for v in versions}}
+        # A heading shifted from 2 to 1 in the older revision.
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            docs = root / "docs"
+            for v, spec in zip(versions, (dev, old)):
+                source = root / v["id"]
+                version_docs.put(source / "SPEC.md", spec.replace("\n", "\r\n").encode())
+                version_docs.put(source / "AGENTS.md", guide)
+                version_docs.render_version(docs, v, versions, [], source, [], {}, [], maps)
+            current = (docs / "development/reference.html").read_text()
+            archive = (docs / "v0.5/reference.html").read_text()
+            self.assertEqual((docs / "development/source/SPEC.md").read_bytes(), dev.replace("\n", "\r\n").encode())
+            self.assertIn('id="section-2"><h2>Tables</h2><nav class="section-versions"', current)
+            self.assertIn('data-heading-match="true" href="../v0.5/reference.html#section-1"', current)
+            self.assertIn('data-heading-match="true" href="../development/reference.html#section-2"', archive)
+            self.assertIn('data-heading-match="false" href="../v0.5/reference.html"', current)
+            self.assertIn('No unique matching heading in this version; check its full text.', current)
+            self.assertNotIn('../v0.5/reference.html#section-4', current)
+            self.assertNotIn('../development/reference.html#section-4', archive)
+            self.assertIn('href="reference.html#section-2"', (docs / "development/index.html").read_text())

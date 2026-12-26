@@ -19,14 +19,22 @@ class Document(HTMLParser):
         self.search_terms = []
         self.search_entries = []
         self._search_term = None
+        self._section = None
+        self.heading_links = []
         self.feed(path.read_text(encoding="utf-8"))
 
     def handle_endtag(self, tag):
         if tag == "li":
             self._search_term = None
+        if tag == "section":
+            self._section = None
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+        if tag == "section":
+            self._section = attrs.get("id")
+        if tag == "a" and "data-heading-version" in attrs:
+            self.heading_links.append((self._section, attrs["data-heading-version"], attrs.get("href"), attrs.get("data-heading-match")))
         if tag == "li" and "data-doc-search" in attrs:
             self._search_term = attrs["data-doc-search"]
             self.search_terms.append(self._search_term)
@@ -47,6 +55,18 @@ def require(condition, message):
 
 def verify(docs, repository, snapshots):
     versions, topics = version_docs.selected_versions(repository, snapshots)
+    reference_texts = {}
+    for filename, identity in version_docs.REFERENCE_FILES:
+        reference_texts[identity] = {}
+        for version in versions:
+            ident = version["id"]
+            raw = version_docs.git(repository, "show", version["revision"] + ":" + filename)
+            require(raw.returncode == 0, f"{ident}: missing {filename} in pinned revision")
+            require((docs / ident / "source" / filename).read_bytes() == raw.stdout,
+                    f"{ident}: {filename} differs from Git")
+            reference_texts[identity][ident] = raw.stdout.decode("utf-8")
+    locations = {identity: {ident: version_docs.reference_locations(text) for ident, text in rows.items()}
+                 for identity, rows in reference_texts.items()}
     for version in versions:
         ident = version["id"]
         folder = docs / ident
@@ -59,6 +79,18 @@ def verify(docs, repository, snapshots):
         require([e["topic"] for e in report["examples"]] == [t["id"] for t in topics],
                 f"{ident}: wrong example matrix")
         index = Document(folder / "index.html")
+        for _, identity in version_docs.REFERENCE_FILES:
+            expected_links = []
+            for i, (title, _) in enumerate(version_docs.reference_entries(reference_texts[identity][ident]), 1):
+                for target in versions:
+                    target_id = target["id"]
+                    if target_id == ident:
+                        continue
+                    href, same = version_docs.section_target(locations, identity, ident, target_id, title)
+                    expected_links.append((f"section-{i}", target_id, href, str(same).lower()))
+            doc = Document(folder / (identity + ".html"))
+            require(doc.heading_links == expected_links,
+                    f"{ident}/{identity}: wrong version heading navigation")
         for topic, record in zip(topics, report["examples"]):
             key, rel = topic["id"], topic["source"]
             require((key + ".html", None, None) in index.links,
@@ -97,9 +129,14 @@ def verify(docs, repository, snapshots):
     # Resolve every generated local HTML link at a nested deployment prefix.
     # Skip the one link back to the existing site, outside the generated docs tree.
     prefix = "/project/site/docs/"
+    documents = {}
+    def parsed(path):
+        if path not in documents:
+            documents[path] = Document(path)
+        return documents[path]
     for file in docs.rglob("*.html"):
         relative = file.relative_to(docs).as_posix()
-        page = Document(file)
+        page = parsed(file)
         for href, _, _ in page.links:
             if href == "../../index.html":
                 continue
@@ -109,7 +146,7 @@ def verify(docs, repository, snapshots):
             target = docs / path.path[len(prefix):]
             require(target.is_file(), f"{relative}: broken link: {href}")
             if path.fragment:
-                require(path.fragment in Document(target).ids, f"{relative}: broken fragment: {href}")
+                require(path.fragment in parsed(target).ids, f"{relative}: broken fragment: {href}")
     print("Static version/source/report/link matrix passed (no browser or runtime acceptance).")
 
 

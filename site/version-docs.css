@@ -11,3 +11,5 @@ pre { overflow: auto; padding: .8rem; border: 1px solid GrayText; }
 input { box-sizing: border-box; font: inherit; width: min(24rem, 100%); }
 :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
 [hidden] { display: none !important; }
+
+.section-versions { font-size: .85em; flex-wrap: wrap; margin-block: .4rem 1rem; }

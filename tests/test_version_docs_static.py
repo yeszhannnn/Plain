@@ -24,6 +24,8 @@ class StaticVersionDocs(unittest.TestCase):
             root = Path(temp)
             docs = root / "docs"
             expected = {}
+            locations = {identity: {v["id"]: {identity.title(): ["section-1"]} for v in versions}
+                         for filename, identity in static.version_docs.REFERENCE_FILES}
             for version in versions:
                 source = root / version["id"]
                 data = ("say " + version["id"] + "\n").encode()
@@ -31,11 +33,13 @@ class StaticVersionDocs(unittest.TestCase):
                 static.version_docs.put(source / "SPEC.md", "# Reference\nSome prose.\n")
                 static.version_docs.put(source / "AGENTS.md", "# Guide\nSome prose.\n")
                 expected[version["revision"] + ":example.eng"] = data
+                expected[version["revision"] + ":SPEC.md"] = (source / "SPEC.md").read_bytes()
+                expected[version["revision"] + ":AGENTS.md"] = (source / "AGENTS.md").read_bytes()
                 with patch.object(static.version_docs.subprocess, "run",
                                   return_value=SimpleNamespace(stdout="ok", stderr="")):
                     with redirect_stdout(StringIO()):
                         static.version_docs.render_version(docs, version, versions, [topic], source,
-                                                           [["python"], ["rust"]], {}, ["Python reference from the pinned source", "plain 0.5.0 (edition 2026)"])
+                                                           [["python"], ["rust"]], {}, ["Python reference from the pinned source", "plain 0.5.0 (edition 2026)"], locations)
             for name in ("version-docs.css", "version-docs.js"):
                 static.version_docs.put(docs / name, "")
             def git(_repo, *_args):
@@ -51,6 +55,9 @@ class StaticVersionDocs(unittest.TestCase):
                     ("development/assign-courier.html", "../v0.5/assign-courier.html",
                      "../v0.5/index.html", "version selector"),
                     ("development/index.html", "reference.html#section-1", "reference.html#missing", "broken fragment"),
+                    ("development/reference.html", "../v0.5/reference.html#section-1", "../v0.5/reference.html",
+                     "wrong version heading navigation"),
+                    ("v0.5/source/SPEC.md", "Some prose.", "Wrong source.", "SPEC.md differs"),
                     ("development/verification.json", '"revision": "development"', '"revision": "other"', "wrong report"),
                     ("v0.5/verification.json", "plain 0.5.0", "fake 0.5.0", "missing compiler evidence"),
                 ]:

@@ -155,6 +155,43 @@ def reference_entries(text):
     return headings
 
 
+REFERENCE_FILES = (("SPEC.md", "reference"), ("AGENTS.md", "guide"))
+
+
+def reference_locations(text):
+    """Exact authored heading -> all positions. Duplicates are ambiguous."""
+    locations = {}
+    for i, (title, _) in enumerate(reference_entries(text), 1):
+        locations.setdefault(title, []).append(f"section-{i}")
+    return locations
+
+
+def section_target(section_maps, identity, current, target, title):
+    """Never carry positional IDs between revisions, or guess renamed topics."""
+    current_ids = section_maps[identity][current].get(title, [])
+    target_ids = section_maps[identity][target].get(title, [])
+    same = len(current_ids) == len(target_ids) == 1
+    href = f"../{target}/{identity}.html"
+    if same:
+        href += "#" + target_ids[0]
+    return href, same
+
+
+def section_versions(versions, current, identity, title, section_maps):
+    links = []
+    for version in versions:
+        target = version["id"]
+        if target == current:
+            continue
+        href, same = section_target(section_maps, identity, current, target, title)
+        label = escape(version["label"])
+        if not same:
+            label += f" (open {identity} top)"
+        links.append(f'<a data-heading-version="{target}" data-heading-match="{str(same).lower()}" href="{href}">{label}</a>'
+                     + ('' if same else '<span>No unique matching heading in this version; check its full text.</span>'))
+    return '<nav class="section-versions" aria-label="Versions of this heading">' + " ".join(links) + '</nav>'
+
+
 def topic_search_text(topic, source_text=None):
     """Index checked source, not only manually assigned tags. An absent
     source must never borrow another version's contents or source path."""
@@ -164,7 +201,7 @@ def topic_search_text(topic, source_text=None):
     return " ".join(" ".join(terms).split()).lower()
 
 
-def render_version(destination, version, versions, topics, source, tools, env, names):
+def render_version(destination, version, versions, topics, source, tools, env, names, section_maps=None):
     output = destination / version["id"]
     index, evidence = [], []
     for topic in topics:
@@ -217,15 +254,17 @@ def render_version(destination, version, versions, topics, source, tools, env, n
         index.append(f'<li data-doc-search="{terms}"><a href="{ident}.html">{title}</a> '
                      f'<span class="badge">{escape(topic["category"])}</span></li>')
         put(output / f"{ident}.html", page(topic["title"], version, ident, versions, body))
-    for filename, identity in (("SPEC.md", "reference"), ("AGENTS.md", "guide")):
-        text = (source / filename).read_text(encoding="utf-8")
-        put(output / "source" / filename, text)
+    for filename, identity in REFERENCE_FILES:
+        data = (source / filename).read_bytes()
+        text = data.decode("utf-8")
+        put(output / "source" / filename, data)
         body = [f'<h1>{identity.title()}</h1><p><a href="source/{filename}">Original source at this revision</a></p>']
         for i, (title, prose) in enumerate(reference_entries(text), 1):
             tag = f"section-{i}"
             paragraphs = [" ".join(lines.splitlines()) for lines in "\n".join(prose).split("\n\n") if lines.strip()]
             rendered = "".join(f"<p>{escape(paragraph.strip())}</p>" for paragraph in paragraphs)
-            body.append(f'<section id="{tag}"><h2>{escape(title)}</h2>{rendered}</section>')
+            nav = section_versions(versions, version["id"], identity, title, section_maps) if section_maps is not None else ""
+            body.append(f'<section id="{tag}"><h2>{escape(title)}</h2>{nav}{rendered}</section>')
             keywords = escape(" ".join([title, *paragraphs, "syntax API"]).lower(), quote=True)
             index.append(f'<li data-doc-search="{keywords}"><a href="{identity}.html#{tag}">'
                          f'{escape(title)}</a> <span class="badge">{identity}</span></li>')
@@ -255,10 +294,14 @@ def build(destination, cache, repository, overrides):
         output = Path(temp) / "docs"
         for filename in ("version-docs.css", "version-docs.js"):
             put(output / filename, (SITE / filename).read_bytes())
+        trees = {version["id"]: checkout(repository, version, cache) for version in versions}
+        section_maps = {identity: {ident: reference_locations((tree / filename).read_bytes().decode("utf-8"))
+                                   for ident, tree in trees.items()}
+                        for filename, identity in REFERENCE_FILES}
         for version in versions:
-            snapshot = checkout(repository, version, cache)
+            snapshot = trees[version["id"]]
             tools, env, names = compile_tools(version, snapshot, cache)
-            render_version(output, version, versions, topics, snapshot, tools, env, names)
+            render_version(output, version, versions, topics, snapshot, tools, env, names, section_maps)
         put(output / "index.html", '<!doctype html><meta charset="utf-8"><title>Plain documentation</title>'
             '<h1>Choose a documented version</h1><ul>' + "".join(
                 f'<li><a href="{v["id"]}/index.html">{escape(v["label"])}</a></li>' for v in versions) + '</ul>')
