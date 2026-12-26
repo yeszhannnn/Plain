@@ -45,7 +45,35 @@ the column's declared precision, which Connector/Python's decoded value
 does not expose in its column description. This is a representation-only
 normalization of valid values, not full temporal acceptance. TIME (including
 negative values), zero/invalid dates and other types are not covered by
-acceptance. Queries are not pooled; a failed conversion
+acceptance.
+
+Signed TIME results have a specific unresolved reference-driver limitation.
+The pinned Connector/Python 9.5 pure prepared-result decoder applies the
+negative flag to the day count but not to the hours, minutes, seconds and
+microseconds. Raw binary decoder controls show a negative subday value
+becoming positive and a negative 25-hour value becoming negative 23 hours.
+After conversion to a Python timedelta the original sign is no longer
+recoverable in the general case. The public prepared cursor does not offer a
+raw-prepared mode and the binary decoder does not use the custom text
+converter for TIME. Do not depend on the reference preview for signed TIME
+when correctness matters. An application requiring it should stop until the
+driver is validated; selecting an explicit textual representation in the
+authored SQL is a separate, server-verified workaround, not an automatic
+driver rewrite.
+
+Read-only inspection of the official 9.5 C-extension source and local
+conversion controls on its verified wheel show correct negation for both
+examples, with positive and zero controls unchanged. That C helper is not
+a public Python decoding API. It does not justify switching the reference
+backend globally: connected prepared-query, error, TLS, binding and row
+conversion parity must be established before such a change. The existing
+pure backend and positive TIME behavior have not been changed. No TIME
+query or server-result acceptance has been performed. These observations
+are from Connector/Python 9.5.0 (
+https://github.com/mysql/mysql-connector-python/tree/9.5.0/mysql-connector-python
+) and isolated local conversion controls, not a live MySQL result.
+
+Queries are not pooled; a failed conversion
 does not roll back a statement that already executed under autocommit.
 
 No database SQL has been run in the development environment. Acceptance
