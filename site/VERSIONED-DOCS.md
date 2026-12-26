@@ -41,7 +41,15 @@ not commit identifiers. Missing examples do not borrow another version's copy.
 1. Confirm the local release tag and its commit against the intended
    release. Update the manifest with that release tag and add or
    update the example paths or search topics.
-2. Build into a new local staging directory and run:
+2. Build into a new local staging directory. Verify every staged example, source digest,
+   version selector and local documentation link against the pinned revisions:
+
+   ```sh
+   python3 tools/check_version_docs_static.py /path/to/staged/docs
+   ```
+
+   Supply the same `--repository` and `--snapshot` overrides used for the build.
+   This static check does not replace the browser or compiler checks. Then run:
 
    ```sh
    python3 tools/check_version_docs.py /path/to/staged/docs --chromium /path/to/chromium

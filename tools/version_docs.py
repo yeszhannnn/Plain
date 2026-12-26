@@ -226,7 +226,7 @@ def render_version(destination, version, versions, topics, source, tools, env, n
 <noscript><p>All entries are listed below. JavaScript filters this list.</p></noscript>
 <ul>{''.join(index)}</ul>"""
     put(output / "index.html", page("Search", version, "index", versions, body, True))
-    put(output / "verification.json", json.dumps(dict(id=version["id"], label=version["label"], edition="2026", compilers=names,
+    put(output / "verification.json", json.dumps(dict(id=version["id"], label=version["label"], revision=version["revision"], edition="2026", compilers=names,
                                                        examples=evidence), indent=2) + "\n")
 
 

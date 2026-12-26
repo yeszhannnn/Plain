@@ -11,7 +11,7 @@ SPEC.loader.exec_module(version_docs)
 
 class VersionDocsSearch(unittest.TestCase):
     def test_late_prose_is_indexed_for_own_version_and_visible_in_linked_section(self):
-        versions = [dict(id=v, label=v) for v in ("development", "v0.5")]
+        versions = [dict(id=v, label=v, revision=v) for v in ("development", "v0.5")]
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             output = root / "docs"
