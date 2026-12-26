@@ -7,6 +7,7 @@ use std::process::Command;
 
 use indexmap::IndexMap;
 
+use crate::coverage::{Arm, Point};
 use crate::core::*;
 use crate::pyfmt::basename;
 use crate::syntax::{EngError, Res};
@@ -99,6 +100,18 @@ fn fconst(x: f64) -> String {
     format!("0x{:016X}", x.to_bits())
 }
 
+// plain profile: a function's frame, for the time it runs (runtime/profile.c)
+const FRAME_BEGIN: [&str; 6] = [
+    "  %frame = alloca {ptr, ptr}",
+    "  %frame.at = getelementptr {ptr, ptr}, ptr %frame, i64 0, i32 1",
+    "  %frame.caller = load volatile ptr, ptr @pl_frame",
+    "  store volatile ptr %frame.caller, ptr %frame",
+    "  store volatile ptr null, ptr %frame.at",
+    "  store volatile ptr %frame, ptr @pl_frame",
+];
+const FRAME_END: &str = "  store volatile ptr %frame.caller, ptr @pl_frame";
+const SENTENCE: &str = "{ptr, i32, i32, i64, i64, i64}";
+
 struct Fn {
     header: String,
     lines: Vec<String>,
@@ -108,40 +121,31 @@ struct Fn {
     loops: Vec<(String, String, usize)>, // (continue label, break label, "try" depth at the loop)
     tries: usize,                        // how many "try" blocks the code being emitted is inside
     volatile: bool,                      // the function has "try": keep variables in memory across longjmp
+    framed: bool,                        // plain profile: it says which sentence it is doing
 }
 
 impl Fn {
     fn new(header: String) -> Fn {
-        Fn { header, lines: vec![], allocas: vec![], tmp: 0, terminated: false, loops: vec![], tries: 0, volatile: false }
+        Fn { header, lines: vec![], allocas: vec![], tmp: 0, terminated: false, loops: vec![], tries: 0, volatile: false, framed: false }
     }
     fn text(&self) -> String {
         let mut v = vec![format!("{} {{", self.header), "entry:".to_string()];
         v.extend(self.allocas.iter().cloned());
-        v.extend(self.lines.iter().cloned());
+        if self.framed {
+            v.extend(FRAME_BEGIN.map(String::from));
+        }
+        for line in &self.lines {
+            if self.framed && line.starts_with("  ret ") {
+                v.push(FRAME_END.into());
+            }
+            v.push(line.clone());
+        }
         v.push("}".into());
         v.join("\n")
     }
 }
 
-#[derive(Debug, Eq, PartialEq, Clone)]
-struct UnitAbi(&'static str, Vec<&'static str>);
-
-#[derive(Debug, Eq, PartialEq, Clone)]
-enum RuntimeOwner {
-    Tls(&'static str),
-    Function(UnitAbi),
-}
-
-#[derive(Default, Debug, Eq, PartialEq)]
-struct Ownership {
-    imports: IndexMap<String, UnitAbi>,
-    strings: IndexMap<String, String>,
-    runtime: IndexMap<&'static str, RuntimeOwner>,
-}
-
 struct Gen<'a> {
-    ownership: Option<Ownership>,
-    partition_names: Option<HashMap<String, String>>,
     prog: Vec<S>,
     types: &'a Types,
     file: String,
@@ -164,15 +168,12 @@ struct Gen<'a> {
     kinds: Vec<i32>,                  // what each rule of a site may change (core::rule_kinds)
     temps: Vec<(String, String, Ty)>, // each request's own names: locals of the rules
     temp_names: HashSet<String>,
-    profile_line: Option<u32>,
     debug: Option<Vec<(String, String)>>,
     parallel_debug: bool,
     imported_readings: HashMap<(String, u32), String>,
-    cpu: bool,
-    cpu_physical_probe: bool,
-    coverage: Option<(String, Vec<TracePoint>)>,
-    coverage_preview: Option<CoveragePreview>,
-    private_fixture: bool,
+    sentences: Option<IndexMap<(String, u32, usize), usize>>, // plain profile: (file, line, function) -> its place in the table
+    profiled: IndexMap<String, usize>,
+    coverage: Option<Vec<Point>>,
     wasi_regions: bool,
 }
 
@@ -205,8 +206,6 @@ impl<'a> Gen<'a> {
         }
         let files: HashSet<String> = all.iter().map(|s| basename(if s.file.is_empty() { file } else { &s.file })).collect();
         let mut g = Gen {
-            ownership: None,
-            partition_names: None,
             prog: prog.to_vec(),
             types,
             file: file.to_string(),
@@ -229,15 +228,12 @@ impl<'a> Gen<'a> {
             ready: HashMap::new(),
             temps,
             temp_names,
-            profile_line: None,
             debug: None,
             parallel_debug: false,
             imported_readings: HashMap::new(),
-            cpu: false,
-            cpu_physical_probe: false,
+            sentences: None,
+            profiled: IndexMap::from([("the program itself".to_string(), 0)]),
             coverage: None,
-            coverage_preview: None,
-            private_fixture: false,
             wasi_regions: false,
         };
         g.main_locals = g.private_globals();
@@ -359,31 +355,15 @@ impl<'a> Gen<'a> {
     }
 
     fn string(&mut self, s: &str) -> String {
-        let symbol = if let Some(g) = self.strings.get(s) {
-            g.clone()
-        } else {
-            let g = format!("@.s{}", self.strings.len());
-            self.strings.insert(s.to_string(), g.clone());
-            g
-        };
-        if let Some(record) = self.ownership.as_mut() {
-            record.strings.insert(symbol.clone(), s.to_string());
+        if let Some(g) = self.strings.get(s) {
+            return g.clone();
         }
-        symbol
+        let g = format!("@.s{}", self.strings.len());
+        self.strings.insert(s.to_string(), g.clone());
+        g
     }
 
     fn call(&mut self, ret: &str, func: &str, args: &str) -> String {
-        if let Some(record) = self.ownership.as_mut() {
-            let declared = match func {
-                "pl_out_int" => Some(("pl_out_int", vec!["i64"])),
-                "pl_out_text" => Some(("pl_out_text", vec!["ptr"])),
-                "pl_out_print" => Some(("pl_out_print", vec![])),
-                _ => None,
-            };
-            if let Some((sym, args)) = declared {
-                record.runtime.insert(sym, RuntimeOwner::Function(UnitAbi("void", args)));
-            }
-        }
         if ret == "{i64, i64}" {
             // a pair comes back through memory the function is given (as on every platform)
             let slot = self.t();
@@ -980,11 +960,6 @@ impl<'a> Gen<'a> {
             "%" => "pl_rem",
             _ => "pl_ipow",
         };
-        if func == "pl_div" {
-            if let Some(record) = self.ownership.as_mut() {
-                record.runtime.insert("pl_div", RuntimeOwner::Function(UnitAbi("i64", vec!["i64", "i64"])));
-            }
-        }
         Ok(self.call("i64", func, &format!("i64 {}, i64 {}", a, b)))
     }
 
@@ -1152,11 +1127,6 @@ impl<'a> Gen<'a> {
         Ok(r)
     }
 
-    fn function_symbol(&self, sig: &Sig) -> String {
-        self.partition_names.as_ref().and_then(|names| names.get(&sig.name)).cloned()
-            .unwrap_or_else(|| format!("plain.{}", sig.name))
-    }
-
     fn call_fn(&mut self, e: &E) -> Res<String> {
         let (func, args) = match &e.k {
             Ex::Call { func, args } => (func.borrow().clone(), args),
@@ -1171,11 +1141,7 @@ impl<'a> Gen<'a> {
             out.push(format!("{} {}", llt(pt), v));
         }
         let ret = if func.returns { llt(&self.types.ret_type(&func)) } else { "void" };
-        let symbol = self.function_symbol(&func);
-        if let Some(record) = self.ownership.as_mut() {
-            record.imports.insert(symbol.clone(), UnitAbi(ret, pts.iter().map(llt).collect()));
-        }
-        Ok(self.call(ret, &symbol, &out.join(", ")))
+        Ok(self.call(ret, &format!("plain.{}", func.name), &out.join(", ")))
     }
 
     fn builtin(&mut self, e: &E, t: &Ty) -> Res<String> {
@@ -1184,7 +1150,7 @@ impl<'a> Gen<'a> {
             _ => unreachable!(),
         };
         let ts: Vec<Ty> = args.iter().map(|a| self.ty(a)).collect();
-        if n == "db_keep" && !self.private_fixture {
+        if n == "db_keep" {
             let place = format!("ptr {}, ptr {}", self.expr_s(&args[0], true)?, self.expr_s(&args[1], true)?);
             let due = self.truthy("pl_db_due", &place);
             let (changed, same) = (self.label("keep"), self.label("kept"));
@@ -1448,10 +1414,6 @@ impl<'a> Gen<'a> {
                 self.call("ptr", "pl_to_text", &format!("i64 {}, ptr {}", s, d))
             }
             "is_number" => self.truthy("pl_text_is_number", &format!("ptr {}", a)),
-            "file_text" if self.private_fixture => {
-                assert!(matches!(&args[0].k, Ex::Text(name) if name=="state.txt"));
-                self.call("ptr","pl_test_state_read","")
-            }
             "file_text" => self.call("ptr", "pl_file_read", &format!("ptr {}", a)),
             "file_exists" => self.truthy("pl_file_exists", &format!("ptr {}", a)),
             "arguments" => self.call("ptr", "pl_arguments", ""),
@@ -1543,12 +1505,6 @@ impl<'a> Gen<'a> {
             "db_indexes" => {
                 self.cdecls.insert("pl_db_indexes".into(), "declare i64 @pl_db_indexes(ptr, ptr, ptr)".into());
                 self.call("i64", "pl_db_indexes", &format!("ptr {}, ptr {}, ptr {}", vs[0], vs[1], vs[2]))
-            }
-            "db_rows" | "db_keep" if self.private_fixture => {
-                assert!(matches!(&args[0].k, Ex::Text(name) if name=="notes.db"));
-                assert!(matches!(&args[1].k, Ex::Text(name) if name=="notes"));
-                if n == "db_rows" { self.call("ptr","pl_test_notes_rows","") }
-                else { self.call("i64","pl_test_notes_keep",&format!("ptr {}",vs[2])) }
             }
             "db_rows" => self.call("ptr", "pl_db_rows", &format!("ptr {}, ptr {}", vs[0], vs[1])),
             "redis_get" | "redis_set" | "redis_delete" => {
@@ -1715,8 +1671,7 @@ impl<'a> Gen<'a> {
                     _ => 1.0,
                 };
                 self.emit(format!("{} = fmul double {}, {}", ms, amount, fconst(scale)));
-                let wait_fn = if self.cpu_physical_probe { "pl_probe_wait" } else { "pl_wait" };
-                self.call("void", wait_fn, &format!("double {}", ms));
+                self.call("void", "pl_wait", &format!("double {}", ms));
                 "0".into()
             }
             _ => return Err(EngError::new(format!("internal: no code for {}", n), 0, "")),
@@ -1845,6 +1800,18 @@ impl<'a> Gen<'a> {
         self.expr(target)
     }
 
+    fn at_sentence(&mut self, file: String, line: u32) {
+        let name = self.sig.as_ref().map_or_else(|| "the program itself".to_owned(), |s| s.display.clone());
+        let next = self.profiled.len();
+        let function = *self.profiled.entry(name).or_insert(next);
+        let table = self.sentences.as_mut().unwrap();
+        let next = table.len();
+        let k = *table.entry((file, line, function)).or_insert(next);
+        self.f.framed = true;
+        let volatile = if self.f.volatile { "" } else { "volatile " };
+        self.emit(format!("store {volatile}ptr getelementptr ({SENTENCE}, ptr @pl_sentences, i64 {k}), ptr %frame.at"));
+    }
+
     fn block(&mut self, body: &[S]) -> Res<()> {
         for s in body {
             if matches!(s.k, St::FuncDef(_) | St::Handler { .. })
@@ -1853,20 +1820,10 @@ impl<'a> Gen<'a> {
                 continue;
             }
             if s.line > 0 {
-                if self.cpu {
-                    let path = if s.file.is_empty() { self.file.clone() } else { s.file.clone() };
-                    let file = self.string(&path);
-                    let display = self.sig.as_ref().map(|s| s.display.clone()).unwrap_or_else(|| "<main>".into());
-                    let function = self.string(&display);
-                    let wait = matches!(&s.k, St::Eval(e) if matches!(&e.k, Ex::Builtin(n, _) if n == "wait"));
-                    self.call("void", "pl_cpu_at", &format!("ptr {file}, i32 {}, ptr {function}, i32 {}", s.line, i32::from(wait)));
+                if self.sentences.is_some() {
+                    self.at_sentence(if s.file.is_empty() { self.file.clone() } else { s.file.clone() }, s.line);
                 }
-                if let Some(record) = self.ownership.as_mut() {
-                    record.runtime.insert("pl_line", RuntimeOwner::Tls("i32"));
-                    if !self.one_file {
-                        record.runtime.insert("pl_file", RuntimeOwner::Tls("ptr"));
-                    }
-                }
+                self.cover(s, Arm::Sentence);
                 self.emit(format!("store i32 {}, ptr @pl_line", s.line));
                 if !self.one_file {
                     let f = basename(if s.file.is_empty() { &self.file } else { &s.file });
@@ -1889,9 +1846,6 @@ impl<'a> Gen<'a> {
                     };
                     self.call("void", "pl_debug_at", &format!("i32 {}, ptr {file}, i32 {}, ptr {reading}", s.line, i32::from(ours)));
                 }
-            }
-            if self.profile_line == Some(s.line) && (s.file.is_empty() || s.file == self.file) {
-                self.call("void", "pl_profile_snapshot", &format!("i32 {}", s.line));
             }
             self.stmt(s)?;
         }
@@ -1975,39 +1929,12 @@ impl<'a> Gen<'a> {
         self.term(format!("br label %{}", cond));
     }
 
-    fn cover_branch(&mut self, s: &S, taken: bool) {
-        if matches!(self.coverage_preview, Some(CoveragePreview::Return | CoveragePreview::Statement)) { return; }
-        if let Some(span) = s.authored_if.as_deref() {
-            self.cover_point(s, span, if taken { TraceArm::Then } else { TraceArm::Else });
-        }
-    }
-
-    fn cover_full_statement(&mut self, s: &S, arm: TraceArm) {
-        if matches!(self.coverage_preview, Some(CoveragePreview::Statement | CoveragePreview::Source)) {
-            if let Some(span) = crate::core::return_sites::lookup(s) {
-                self.cover_point(s, &span, arm);
-            }
-        }
-    }
-
-    fn cover_point(&mut self, s: &S, span: &AuthoredSpan, arm: TraceArm) {
-        let Some((prefix, points)) = &mut self.coverage else { return };
+    /// plain test --coverage: this sentence, or this side of an "if", was reached
+    fn cover(&mut self, s: &S, arm: Arm) {
+        let Some(points) = &mut self.coverage else { return };
         let id = points.len();
-        points.push((s.file.clone(), span.start, span.end, arm));
-        let marker = format!("{prefix}coverage{id}");
-        let format = self.string("%s\n");
-        let marker = self.string(&marker);
-        let old = self.t();
-        let first = self.t();
-        let log = self.label("coverage.log");
-        let next = self.label("coverage.next");
-        self.emit(format!("{old} = atomicrmw xchg ptr @pl.coverage.{id}, i8 1 monotonic"));
-        self.emit(format!("{first} = icmp eq i8 {old}, 0"));
-        self.term(format!("br i1 {first}, label %{log}, label %{next}"));
-        self.start(&log);
-        self.emit(format!("call i32 (i32, ptr, ...) @dprintf(i32 2, ptr {format}, ptr {marker})"));
-        self.term(format!("br label %{next}"));
-        self.start(&next);
+        points.push((if s.file.is_empty() { self.file.clone() } else { s.file.clone() }, s.line, arm));
+        self.call("void", "pl_cover", &format!("ptr @pl.covered, i32 {id}"));
     }
 
     fn stmt(&mut self, s: &S) -> Res<()> {
@@ -2017,22 +1944,6 @@ impl<'a> Gen<'a> {
         }
         match &s.k {
             St::Assign { target, expr } => {
-                if matches!(self.coverage_preview, Some(CoveragePreview::Statement | CoveragePreview::Source)) {
-                    use crate::core::return_sites::{is_double, is_field_set, is_halve, is_read_file};
-                    let arm = if is_read_file(s) { Some(TraceArm::ReadFile) }
-                        else if is_double(s) { Some(TraceArm::Double) }
-                        else if is_halve(s) {
-                            let ty = self.ty(target);
-                            let name = ty.name();
-                            (matches!(&target.k, Ex::Var(_))
-                                && (matches!(name, "Int" | "Float" | "Ratio")
-                                    || name.starts_with("Money:") || name.starts_with("Exact:")))
-                                .then_some(TraceArm::Halve)
-                        }
-                        else if matches!(&target.k, Ex::Field { .. }) && is_field_set(s) { Some(TraceArm::FieldSet) }
-                        else { Some(TraceArm::Assign) };
-                    if let Some(arm) = arm { self.cover_full_statement(s, arm); }
-                }
                 let v = self.expr(expr)?;
                 let et = self.ty(expr);
                 self.write_target(target, v, &et)?;
@@ -2041,22 +1952,12 @@ impl<'a> Gen<'a> {
                 let (t, vt) = (self.ty(target), self.ty(expr));
                 let kind = kind.borrow().clone();
                 if kind == "list" {
-                    if matches!(self.coverage_preview, Some(CoveragePreview::Statement | CoveragePreview::Source))
-                        && crate::core::return_sites::is_authored_list_add(s) {
-                        self.cover_full_statement(s, TraceArm::Add);
-                    }
                     let lst = self.read_target(target)?;
                     let v = self.expr(expr)?;
                     let el = t.arg(0).clone();
                     let v = self.conv(v, &vt, &el);
                     let v = self.to_slot(v, &el);
-                    if self.profile_line.is_some() {
-                        let file = basename(if s.file.is_empty() { &self.file } else { &s.file });
-                        let source = self.string(&file);
-                        self.call("void", "pl_profile_add", &format!("ptr {lst}, i64 {v}, ptr {source}, i32 {}", s.line));
-                    } else {
-                        self.call("void", "pl_list_add", &format!("ptr {}, i64 {}", lst, v));
-                    }
+                    self.call("void", "pl_list_add", &format!("ptr {}, i64 {}", lst, v));
                     return Ok(());
                 }
                 if kind == "text" && target.var().is_some() {
@@ -2066,10 +1967,6 @@ impl<'a> Gen<'a> {
                     let r = self.call("ptr", "pl_text_append", &format!("ptr {}, ptr {}", cur, v));
                     self.write_target(target, r, &text_t())?;
                     return Ok(());
-                }
-                if matches!(self.coverage_preview, Some(CoveragePreview::Statement | CoveragePreview::Source))
-                    && crate::core::return_sites::is_authored_numeric_add(s) {
-                    self.cover_full_statement(s, TraceArm::AddNumber);
                 }
                 let cur = self.read_target(target)?;
                 let v = self.expr(expr)?;
@@ -2097,7 +1994,6 @@ impl<'a> Gen<'a> {
                 if self.wasi_regions {
                     self.call("void", "pl_wasi_region_begin", "");
                 }
-                self.cover_full_statement(s, TraceArm::Print);
                 let mut vals = Vec::new();
                 for p in parts {
                     let pt = self.ty(p);
@@ -2112,19 +2008,11 @@ impl<'a> Gen<'a> {
                 self.call("void", "pl_out_print", "");
             }
             St::WriteFile { path, parts, append } => {
-                let arm = if *append { TraceArm::AppendFile } else { TraceArm::WriteFile };
-                self.cover_full_statement(s, arm);
                 let p = self.expr(path)?;
                 let text = self.glued(parts)?;
-                if self.private_fixture {
-                    assert!(!*append && matches!(&path.k,Ex::Text(name) if name=="state.txt"));
-                    self.call("void","pl_test_state_write",&format!("ptr {}",text));
-                } else {
-                    self.call("void", "pl_file_write", &format!("ptr {}, ptr {}, i32 {}", p, text, *append as i32));
-                }
+                self.call("void", "pl_file_write", &format!("ptr {}, ptr {}, i32 {}", p, text, *append as i32));
             }
             St::CopyFile(xs) => {
-                self.cover_full_statement(s, TraceArm::CopyFile);
                 let a = self.expr(&xs[0])?;
                 let b = self.expr(&xs[1])?;
                 let size = self.expr(&xs[2])?;
@@ -2132,7 +2020,6 @@ impl<'a> Gen<'a> {
                 self.call("void", "pl_file_copy", &format!("ptr {}, ptr {}, i64 {}, i64 {}", a, b, size, limit));
             }
             St::DeleteFile(p) => {
-                self.cover_full_statement(s, TraceArm::DeleteFile);
                 let v = self.expr(p)?;
                 self.call("void", "pl_file_delete", &format!("ptr {}", v));
             }
@@ -2155,7 +2042,6 @@ impl<'a> Gen<'a> {
                 self.call("void", "pl_out_reply", "");
             }
             St::Repeat { count, body } => {
-                self.cover_full_statement(s, TraceArm::Repeat);
                 let n = self.expr(count)?;
                 let ctr = self.counter_loop("%rep", "0");
                 let (cond, b, step, done) = (self.label("repeat.cond"), self.label("repeat.body"), self.label("repeat.next"), self.label("repeat.end"));
@@ -2171,15 +2057,6 @@ impl<'a> Gen<'a> {
                 self.start(&done);
             }
             St::While { cond, body } => {
-                use crate::core::return_sites::{loop_role, LoopRole};
-                if matches!(self.coverage_preview, Some(CoveragePreview::Statement | CoveragePreview::Source)) {
-                    if let Some(role) = loop_role(s) {
-                        self.cover_full_statement(s, match role {
-                            LoopRole::Until => TraceArm::Until,
-                            LoopRole::While => TraceArm::While,
-                        });
-                    }
-                }
                 let (c_l, b, done) = (self.label("while.cond"), self.label("while.body"), self.label("while.end"));
                 self.start(&c_l);
                 let c = self.expr(cond)?;
@@ -2190,7 +2067,6 @@ impl<'a> Gen<'a> {
                 self.start(&done);
             }
             St::ForEach { var, items, body, kind } => {
-                self.cover_full_statement(s, TraceArm::ForEach);
                 let mut it = self.expr(items)?;
                 let kind = kind.borrow().clone();
                 if kind == "text" {
@@ -2219,7 +2095,6 @@ impl<'a> Gen<'a> {
                 self.start(&done);
             }
             St::ForRange { var, start, end, body, down } => {
-                self.cover_full_statement(s, TraceArm::ForRange);
                 let a = self.expr(start)?;
                 let b = self.expr(end)?;
                 let ctr = self.counter_loop("%count", &a);
@@ -2242,12 +2117,12 @@ impl<'a> Gen<'a> {
                 let (yes, no, done) = (self.label("if.then"), self.label("if.else"), self.label("if.end"));
                 self.term(format!("br i1 {}, label %{}, label %{}", c, yes, no));
                 self.start(&yes);
-                self.cover_branch(s, true);
+                if s.written { self.cover(s, Arm::If); }
                 let t = then.borrow().clone();
                 self.block(&t)?;
                 self.term(format!("br label %{}", done));
                 self.start(&no);
-                self.cover_branch(s, false);
+                if s.written { self.cover(s, Arm::Otherwise); }
                 let e = else_.borrow().clone().unwrap_or_default();
                 self.block(&e)?;
                 self.term(format!("br label %{}", done));
@@ -2255,7 +2130,6 @@ impl<'a> Gen<'a> {
             }
             St::Break | St::Continue => {
                 let is_break = matches!(s.k, St::Break);
-                self.cover_full_statement(s, if is_break { TraceArm::Break } else { TraceArm::Continue });
                 let (cont, brk, depth) = self.f.loops.last().cloned().unwrap();
                 self.leave_tries(depth);
                 let target = if is_break { brk } else { cont };
@@ -2312,7 +2186,6 @@ impl<'a> Gen<'a> {
                 self.start(&done);
             }
             St::Try { body, handler } => {
-                self.cover_full_statement(s, TraceArm::Try);
                 let jb = self.call("ptr", "pl_try_push", "");
                 let (r, c) = (self.t(), self.t());
                 self.emit(format!("{} = call i32 @_setjmp(ptr {}) returns_twice", r, jb));
@@ -2333,17 +2206,9 @@ impl<'a> Gen<'a> {
                 self.start(&done);
             }
             St::Eval(e) => {
-                if let Ex::Builtin(name, _) = &e.k {
-                    match name.as_str() {
-                        "wait" => self.cover_full_statement(s, TraceArm::Wait),
-                        "cancel_pending" => self.cover_full_statement(s, TraceArm::CancelPending),
-                        _ => {}
-                    }
-                }
                 self.expr(e)?;
             }
             St::Fail(parts, kind) => {
-                self.cover_full_statement(s, TraceArm::Fail);
                 let g = self.glued(parts)?;
                 if kind.is_empty() {
                     self.call("void", "pl_raise", &format!("ptr {}", g));
@@ -2358,11 +2223,6 @@ impl<'a> Gen<'a> {
                 self.term("unreachable");
             }
             St::Return(e) => {
-                if self.coverage_preview.is_some() {
-                    if let Some(span) = crate::core::return_sites::lookup(s) {
-                        self.cover_point(s, &span, TraceArm::Return);
-                    }
-                }
                 let mut value = None;
                 let mut rt = None;
                 if let Some(e) = e {
@@ -2381,7 +2241,6 @@ impl<'a> Gen<'a> {
                 }
             }
             St::RemoveValue { items, value } => {
-                self.cover_full_statement(s, TraceArm::Remove);
                 let lst = self.expr(items)?;
                 let el = self.ty(items).arg(0).clone();
                 let v = self.expr(value)?;
@@ -2392,13 +2251,11 @@ impl<'a> Gen<'a> {
                 self.call("void", "pl_list_remove_value", &format!("ptr {}, i64 {}, ptr {}", lst, v, d));
             }
             St::RemoveAt { items, index } => {
-                self.cover_full_statement(s, TraceArm::Remove);
                 let l = self.expr(items)?;
                 let i = self.expr(index)?;
                 self.call("void", "pl_list_remove_at", &format!("ptr {}, i64 {}", l, i));
             }
             St::RemoveKey { table, key } => {
-                self.cover_full_statement(s, TraceArm::Remove);
                 let m = self.expr(table)?;
                 let k = self.expr(key)?;
                 let kt = self.ty(key);
@@ -2406,7 +2263,6 @@ impl<'a> Gen<'a> {
                 self.call("void", "pl_map_remove", &format!("ptr {}, i64 {}", m, k));
             }
             St::Sort { items, var, key, descending } => {
-                self.cover_full_statement(s, TraceArm::Sort);
                 let lst = self.expr(items)?;
                 let el = self.ty(items).arg(0).clone();
                 match key {
@@ -2422,7 +2278,6 @@ impl<'a> Gen<'a> {
                 }
             }
             St::Reverse(items) => {
-                self.cover_full_statement(s, TraceArm::Reverse);
                 let l = self.expr(items)?;
                 self.call("void", "pl_list_reverse", &format!("ptr {}", l));
             }
@@ -2444,7 +2299,6 @@ impl<'a> Gen<'a> {
                 self.write_target(target, r, &t)?;
             }
             St::CallStmt(c) => {
-                self.cover_full_statement(s, TraceArm::Call);
                 self.call_fn(c)?;
             }
             St::FuncDef(_) | St::Handler { .. } | St::Persist(_) => {}
@@ -2454,64 +2308,14 @@ impl<'a> Gen<'a> {
 
     // ── functions and the module ──
 
-    fn owns_expr(&self, e: &E, owner: Option<&Sig>, targets: &HashMap<String, Sig>) -> bool {
-        let t = self.ty(e);
-        match &e.k {
-            Ex::Num(_) => t.name() == "Int",
-            Ex::Text(_) => t.name() == "Text",
-            Ex::Var(v) => owner.is_some_and(|owner| t.name() == "Int" && v.scope == "local"
-                && v.func == owner.name && owner.params.contains(&v.name)),
-            Ex::Bin(op, a, b) => op == "/" && t.name() == "Int"
-                && [a, b].iter().all(|e| self.ty(e).name() == "Int" && self.owns_expr(e, owner, targets)),
-            Ex::Call { func, args } => {
-                let f = func.borrow();
-                targets.get(&f.name).is_some_and(|s| std::rc::Rc::ptr_eq(s, &f))
-                    && f.returns && matches!(t.name(), "Int" | "Text")
-                    && args.len() == f.params.len()
-                    && args.iter().zip(self.types.param_types(&f)).all(|(arg, pt)| {
-                        pt.name() == "Int" && self.ty(arg).name() == "Int" && self.owns_expr(arg, owner, targets)
-                    })
-            }
-            _ => false,
-        }
-    }
-
-    fn owned_function(&mut self, sig: &Sig, targets: &HashMap<String, Sig>, linkage: &str) -> Res<Option<(String, UnitAbi, Ownership)>> {
-        if self.cpu || self.debug.is_some() || self.profile_line.is_some() || self.coverage.is_some()
-            || self.coverage_preview.is_some() || !sig.returns || sig.dispatch.is_some() {
-            return Ok(None);
-        }
-        {
-            let body = sig.body.borrow();
-            let [s] = body.as_slice() else { return Ok(None) };
-            let St::Return(Some(e)) = &s.k else { return Ok(None) };
-            let ret = self.types.ret_type(sig);
-            if !matches!(ret.name(), "Int" | "Text") || ret.name() != self.ty(e).name()
-                || !self.types.param_types(sig).iter().all(|p| p.name() == "Int")
-                || !self.owns_expr(e, Some(sig), targets) {
-                return Ok(None);
-            }
-        }
-        self.ownership = Some(Ownership::default());
-        let code = self.function_with_linkage(sig, linkage);
-        let ownership = self.ownership.take().unwrap();
-        let abi = UnitAbi(llt(&self.types.ret_type(sig)), self.types.param_types(sig).iter().map(llt).collect());
-        Ok(Some((code?, abi, ownership)))
-    }
-
     fn function(&mut self, sig: &Sig) -> Res<String> {
-        self.function_with_linkage(sig, "internal")
-    }
-
-    fn function_with_linkage(&mut self, sig: &Sig, linkage: &str) -> Res<String> {
         let params = self.types.param_types(sig);
         let ret = if sig.returns { Some(self.types.ret_type(sig)) } else { None };
         let ps: Vec<String> = sig.params.iter().zip(params.iter()).map(|(n, t)| format!("{} %p.{}", llt(t), san(n))).collect();
         let header = format!(
-            "define {} {} @{}({})",
-            linkage,
+            "define internal {} @plain.{}({})",
             ret.as_ref().map(llt).unwrap_or("void"),
-            self.function_symbol(sig),
+            sig.name,
             ps.join(", ")
         );
         self.f = Fn::new(header);
@@ -2698,39 +2502,14 @@ impl<'a> Gen<'a> {
         self.f.text()
     }
 
-    fn owned_entry(&mut self, targets: &HashMap<String, Sig>) -> Res<Option<(String, UnitAbi, Ownership)>> {
-        if !self.globals.is_empty() || !self.users.is_empty() || !self.types.settings.is_empty()
-            || self.types.kinds().values().any(|k| k.name != "moment" || k.line != 0 || !k.file.is_empty())
-            || self.cpu || self.profile_line.is_some() || self.debug.is_some()
-            || self.coverage.is_some() || self.coverage_preview.is_some() {
-            return Ok(None);
-        }
-        for s in &self.prog {
-            match &s.k {
-                St::FuncDef(_) => (),
-                St::Print(parts) if parts.iter().all(|e| self.owns_expr(e, None, targets)) => (),
-                _ => return Ok(None),
-            }
-        }
-        self.ownership = Some(Ownership::default());
-        let code = self.main();
-        let ownership = self.ownership.take().unwrap();
-        if !self.cdecls.is_empty() || !self.links.is_empty() { return Ok(None); }
-        Ok(Some((code?, UnitAbi("i32", vec!["i32", "ptr"]), ownership)))
-    }
-
     fn main(&mut self) -> Res<String> {
         self.f = Fn::new("define i32 @main(i32 %argc, ptr %argv)".into());
         let top: Vec<S> = self.prog.iter().filter(|s| !matches!(s.k, St::FuncDef(_))).cloned().collect();
         self.f.volatile = walk(&top).iter().any(|s| matches!(s.k, St::Try { .. })) || is_web(&self.prog);
         self.sig = None;
-        if let Some(record) = self.ownership.as_mut() {
-            record.runtime.insert("pl_init", RuntimeOwner::Function(UnitAbi("void", vec!["i32", "ptr"])));
-            record.runtime.insert("pl_file", RuntimeOwner::Tls("ptr"));
-        }
         self.emit("call void @pl_init(i32 %argc, ptr %argv)");
-        if self.cpu {
-            self.emit("call void @pl_cpu_start()");
+        if self.sentences.is_some() {
+            self.emit("call void @pl_profile_start()");
         }
         let kinds: Vec<Kind> = self.types.kinds().values().cloned().collect();
         if !kinds.is_empty() {
@@ -2760,9 +2539,6 @@ impl<'a> Gen<'a> {
                 ));
             }
             self.extra.push(format!("@pl.kinds = private constant [{} x {{ptr, i32, ptr, ptr, i32}}] [{}]", rows.len(), rows.join(", ")));
-            if let Some(record) = self.ownership.as_mut() {
-                record.runtime.insert("pl_register_kinds", RuntimeOwner::Function(UnitAbi("void", vec!["ptr", "i32"])));
-            }
             self.emit(format!("call void @pl_register_kinds(ptr @pl.kinds, i32 {})", rows.len()));
         }
         let fname = self.string(&basename(&self.file));
@@ -2962,10 +2738,6 @@ impl<'a> Gen<'a> {
     }
 
     fn module(&mut self) -> Res<String> {
-        if self.cpu_physical_probe {
-            assert!(self.cpu, "physical probe requires CPU hooks");
-            self.cdecls.insert("pl_probe_wait".into(), "declare void @pl_probe_wait(double)".into());
-        }
         let mut fns = Vec::new();
         for s in self.prog.clone() {
             if let St::FuncDef(sig) = &s.k {
@@ -3012,8 +2784,22 @@ impl<'a> Gen<'a> {
             };
             out.push(format!("@g.{} = internal global {} {}", san(name), llt(t), init));
         }
-        if let Some((_, points)) = &self.coverage {
-            out.extend((0..points.len()).map(|id| format!("@pl.coverage.{id} = internal global i8 0")));
+        if let Some(points) = &self.coverage {
+            out.push(format!("@pl.covered = internal global [{} x i8] zeroinitializer", points.len()));
+            out.push("declare void @pl_cover(ptr, i32)".into());
+        }
+        if let Some(table) = self.sentences.take() {
+            let rows: Vec<_> = table.keys().map(|(file, line, function)| {
+                format!("{SENTENCE} {{ptr {}, i32 {line}, i32 {function}, i64 0, i64 0, i64 0}}", self.string(file))
+            }).collect();
+            let names: Vec<_> = self.profiled.clone().keys()
+                .map(|name| format!("{{ptr, i64, i64, i64}} {{ptr {}, i64 0, i64 0, i64 0}}", self.string(name))).collect();
+            out.push(format!("@pl_sentences = global [{} x {SENTENCE}] [{}]", rows.len(), rows.join(", ")));
+            out.push(format!("@pl_sentence_count = constant i32 {}", rows.len()));
+            out.push(format!("@pl_functions = global [{} x {{ptr, i64, i64, i64}}] [{}]", names.len(), names.join(", ")));
+            out.push(format!("@pl_function_count = constant i32 {}", names.len()));
+            out.push("@pl_frame = external thread_local global ptr".into());
+            out.push("declare void @pl_profile_start()".into());
         }
         for (s, g) in &self.strings {
             let mut data = s.as_bytes().to_vec();
@@ -3025,29 +2811,6 @@ impl<'a> Gen<'a> {
             out.push(format!("{} = private unnamed_addr constant [{} x i8] c\"{}\"", g, data.len(), enc));
         }
         out.extend(self.extra.iter().cloned());
-        if self.cpu {
-            out.push("declare void @pl_cpu_start()".into());
-            out.push("declare void @pl_cpu_at(ptr, i32, ptr, i32)".into());
-        }
-        let main = if self.cpu_physical_probe {
-            let mut main = main;
-            let mut addrs = Vec::new();
-            let mut labels = Vec::new();
-            for (i, body) in fns.iter_mut().chain(std::iter::once(&mut main)).enumerate() {
-                let (header, rest) = body.split_once(" {").expect("generated function header");
-                let name = header.split_once('@').unwrap().1.split_once('(').unwrap().0;
-                let label = format!("@pl.probe.name.{i}");
-                out.push(format!("{label} = private constant [{} x i8] c\"{name}\\00\"", name.len()+1));
-                addrs.push(format!("ptr @{name}"));
-                labels.push(format!("ptr {label}"));
-                *body = format!(r#"{header} noinline optnone uwtable "disable-tail-calls"="true" {{{rest}"#);
-            }
-            let n = addrs.len();
-            out.push(format!("@pl_probe_count = constant i64 {n}"));
-            out.push(format!("@pl_probe_addrs = constant [{n} x ptr] [{}]", addrs.join(", ")));
-            out.push(format!("@pl_probe_names = constant [{n} x ptr] [{}]", labels.join(", ")));
-            main
-        } else { main };
         out.push(String::new());
         out.push(DECLS.trim_end_matches('\n').to_string());
         if self.debug.is_some() {
@@ -3155,32 +2918,6 @@ pub fn emit(prog: &[S], types: &Types, file: &str) -> Res<String> {
     Gen::new(prog, types, file).module()
 }
 
-#[cfg(test)]
-pub(crate) fn verify_owned_fixture(prog: &[S], types: &Types, file: &str, expected_leaf: &str) -> Res<()> {
-    let targets: HashMap<String, Sig> = prog.iter().filter_map(|s| match &s.k {
-        St::FuncDef(sig) => Some((sig.name.clone(), sig.clone())), _ => None,
-    }).collect();
-    let leaf = targets.values().find(|s| s.name.starts_with("score_")).unwrap();
-    let caller = targets.values().find(|s| s.name.starts_with("total_")).unwrap();
-    let whole = emit(prog, types, file)?;
-    let mut g = Gen::new(prog, types, file);
-    let (body, abi, owner) = g.owned_function(leaf, &targets, "internal")?.unwrap();
-    assert_eq!(body, Gen::new(prog, types, file).function(leaf)?);
-    assert_eq!(owner.runtime["pl_div"], RuntimeOwner::Function(UnitAbi("i64", vec!["i64", "i64"])));
-    assert_eq!(owner.runtime["pl_file"], RuntimeOwner::Tls("ptr"));
-    assert!(owner.strings.values().any(|s| s == expected_leaf));
-    let (_, _, caller_owner) = g.owned_function(caller, &targets, "internal")?.unwrap();
-    assert_eq!(caller_owner.imports[&format!("plain.{}", leaf.name)], abi);
-    assert_eq!(whole, emit(prog, types, file)?);
-    Ok(())
-}
-
-
-pub(crate) fn emit_private_fixture(prog: &[S], types: &Types, file: &str) -> Res<String> {
-    let mut g=Gen::new(prog,types,file);
-    g.private_fixture=true;
-    Ok(g.module()? + "\ndeclare ptr @pl_test_notes_rows()\ndeclare i64 @pl_test_notes_keep(ptr)\ndeclare ptr @pl_test_state_read()\ndeclare void @pl_test_state_write(ptr)\n")
-}
 
 // ───────────── building ─────────────
 
@@ -3333,9 +3070,6 @@ fn native_flags(tc: &Toolchain, profile: Option<&str>) -> NativeFlags {
     if profile == Some("debug") {
         return NativeFlags { app: vec!["-O0", "-g"], runtime: vec!["-O0", "-g"], link: vec![] };
     }
-    if profile == Some("cpu-physical") {
-        return NativeFlags { app: vec!["-O2"], runtime: vec!["-O2"], link: vec![] };
-    }
     let mut flags = NativeFlags { app: vec!["-O3"], runtime: vec!["-O2"], link: vec![] };
     if tc.gc.is_none() && which("ld.lld") {
         flags.app.push("-flto");
@@ -3379,9 +3113,7 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
     let mut runtime = runtime_mode_sources(mode);
     if redis { runtime.push(("redis.c", include_str!("../../runtime/redis.c"))); }
     if profile == Some("cpu") {
-        runtime.push(("cpu_profile.c", include_str!("../../runtime/cpu_profile.c")));
-    } else if profile == Some("cpu-physical") {
-        runtime.push(("cpu_physical.c", include_str!("../../runtime/cpu_physical.c")));
+        runtime.push(("profile.c", include_str!("../../runtime/profile.c")));
     }
     let mut parts: Vec<&str> = runtime.iter().flat_map(|(n, s)| [*n, *s]).collect();
     parts.push(profile.unwrap_or("default"));
@@ -3404,9 +3136,7 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
     }
     let mut sources: Vec<&str> = CORE_SOURCES.to_vec();
     if profile == Some("cpu") {
-        sources.push("cpu_profile.c");
-    } else if profile == Some("cpu-physical") {
-        sources.push("cpu_physical.c");
+        sources.push("profile.c");
     }
     if net || bot || web {
         sources.push("net.c");
@@ -3716,140 +3446,29 @@ pub fn build_target(prog: &[S], types: &Types, file: &str, output: &Path, target
 }
 
 pub fn build(prog: &[S], types: &Types, file: &str, output: &Path) -> Res<()> {
-    build_profile(prog, types, file, output, None, None)
+    build_profile(prog, types, file, output, None)
 }
 
-pub fn build_profile(prog: &[S], types: &Types, file: &str, output: &Path, profile: Option<&str>, cache: Option<&str>) -> Res<()> {
+pub fn build_profile(prog: &[S], types: &Types, file: &str, output: &Path, profile: Option<&str>) -> Res<()> {
     let mut gen = Gen::new(prog, types, file);
-    let list_profile = std::env::var_os("PLAIN_LIST_PROFILE_LINE").filter(|point| !point.is_empty());
-    if matches!(profile, Some("cpu" | "cpu-physical")) {
-        if !cfg!(target_os = "linux") || is_web(prog) || is_bot(prog) {
-            return Err(EngError::new("CPU profiling requires a native Linux console program.", 0, file));
+    if profile == Some("cpu") {
+        if !cfg!(unix) {
+            return Err(EngError::new("A profile needs Linux or macOS.", 0, file));
         }
-        if list_profile.is_some() {
-            return Err(EngError::new("Use only one profiler at a time.", 0, file));
-        }
-        gen.cpu = true;
-        gen.cpu_physical_probe = profile == Some("cpu-physical");
-    }
-    if let Some(point) = list_profile {
-        let point = point.to_str().unwrap_or("");
-        let line = point.parse::<u32>().unwrap_or(0);
-        if !cfg!(target_os = "linux") || !point.bytes().all(|b| b.is_ascii_digit()) || point.len() > 9 || line == 0 {
-            return Err(EngError::new("List profiling needs a positive Linux source line (1 to 999999999).", 0, ""));
-        }
-        gen.profile_line = Some(line);
-        gen.cdecls.insert("pl_profile_snapshot".into(), "declare void @pl_profile_snapshot(i32)".into());
-        gen.cdecls.insert("pl_profile_add".into(), "declare void @pl_profile_add(ptr, i64, ptr, i32)".into());
+        gen.sentences = Some(IndexMap::new());
     }
     let ir = gen.module()?;
-    build_native(prog, &ir, output, false, profile, cache)
+    build_native(prog, &ir, output, false, profile)
 }
 
-// Declaration order preserves v1's else-before-then sorting.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(crate) enum TraceArm {
-    Else,
-    Then,
-    Return,
-    Print,
-    Assign,
-    Remove,
-    Fail,
-    Repeat,
-    ForEach,
-    Until,
-    While,
-    WriteFile,
-    ReadFile,
-    Add,
-    Double,
-    Break,
-    Continue,
-    ForRange,
-    Sort,
-    Reverse,
-    Try,
-    FieldSet,
-    AppendFile,
-    CopyFile,
-    DeleteFile,
-    AddNumber,
-    Call,
-    Wait,
-    Halve,
-    CancelPending,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum CoveragePreview {
-    Return,
-    Statement,
-    Source,
-}
-
-impl TraceArm {
-    pub(crate) fn is_branch(self) -> bool {
-        matches!(self, Self::Else | Self::Then)
-    }
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Else => "else",
-            Self::Then => "then",
-            Self::Return => "return",
-            Self::Print => "print",
-            Self::Assign => "assign",
-            Self::Remove => "remove",
-            Self::Fail => "fail",
-            Self::Repeat => "repeat",
-            Self::ForEach => "for_each",
-            Self::Until => "until",
-            Self::While => "while",
-            Self::WriteFile => "write_file",
-            Self::ReadFile => "read_file",
-            Self::Add => "add",
-            Self::Double => "double",
-            Self::Break => "break",
-            Self::Continue => "continue",
-            Self::ForRange => "for_range",
-            Self::Sort => "sort",
-            Self::Reverse => "reverse",
-            Self::Try => "try",
-            Self::FieldSet => "set_field",
-            Self::AppendFile => "append_file",
-            Self::CopyFile => "copy_file",
-            Self::DeleteFile => "delete_file",
-            Self::AddNumber => "add_number",
-            Self::Call => "call",
-            Self::Wait => "wait",
-            Self::Halve => "halve",
-            Self::CancelPending => "cancel_pending",
-        }
-    }
-}
-
-pub(crate) type TracePoint = (String, (u32, u32), (u32, u32), TraceArm);
-
-pub(crate) fn build_coverage(prog: &[S], types: &Types, file: &str, output: &Path,
-                             marker: &str) -> Res<Vec<TracePoint>> {
+/// A program that notes which of its sentences and branches it reached in the file PLAIN_COVERAGE_FILE names,
+/// as numbers of these points.
+pub(crate) fn build_covered(prog: &[S], types: &Types, file: &str, output: &Path) -> Res<Vec<Point>> {
     let mut gen = Gen::new(prog, types, file);
-    gen.coverage = Some((marker.to_string(), Vec::new()));
-    gen.cdecls.insert("dprintf".into(), "declare i32 @dprintf(i32, ptr, ...)".into());
+    gen.coverage = Some(Vec::new());
     let ir = gen.module()?;
-    build_native(prog, &ir, output, false, None, None)?;
-    Ok(gen.coverage.take().unwrap().1)
-}
-
-pub(crate) fn build_statement_coverage(prog: &[S], types: &Types, file: &str, output: &Path,
-                             marker: &str, preview: CoveragePreview) -> Res<Vec<TracePoint>> {
-    let mut gen = Gen::new(prog, types, file);
-    gen.coverage_preview = Some(preview);
-    gen.coverage = Some((marker.to_string(), Vec::new()));
-    gen.cdecls.insert("dprintf".into(), "declare i32 @dprintf(i32, ptr, ...)".into());
-    let ir = gen.module()?;
-    build_native(prog, &ir, output, false, None, None)?;
-    Ok(gen.coverage.take().unwrap().1)
+    build_native(prog, &ir, output, false, None)?;
+    Ok(gen.coverage.take().unwrap())
 }
 
 pub fn build_debug(prog: &[S], types: &Types, file: &str, source: &str, output: &Path, parallel_debug: bool) -> Res<()> {
@@ -3880,26 +3499,17 @@ pub fn build_debug(prog: &[S], types: &Types, file: &str, source: &str, output: 
     gen.temps.clear();
     let ir = gen.module()?;
     if parallel_debug {
-        build_native_mode(prog, &ir, output, true, Some("debug"), None, NativeRuntime::ParallelDebug)
+        build_native_mode(prog, &ir, output, true, Some("debug"), NativeRuntime::ParallelDebug)
     } else {
-        build_native(prog, &ir, output, true, Some("debug"), None)
+        build_native(prog, &ir, output, true, Some("debug"))
     }
 }
 
-fn build_native(prog: &[S], ir: &str, output: &Path, debug: bool, profile: Option<&str>, _cache: Option<&str>) -> Res<()> {
-    build_native_mode(prog, ir, output, debug, profile, _cache, NativeRuntime::Stock)
+fn build_native(prog: &[S], ir: &str, output: &Path, debug: bool, profile: Option<&str>) -> Res<()> {
+    build_native_mode(prog, ir, output, debug, profile, NativeRuntime::Stock)
 }
 
-fn build_native_mode(prog: &[S], ir: &str, output: &Path, debug: bool, profile: Option<&str>,
-                     _cache: Option<&str>, mode: NativeRuntime) -> Res<()> {
-    build_native_units(prog, ir, output, debug, profile, _cache, mode, None)
-}
-
-type PartitionRequest<'a> = (&'a Path, &'a [(String, String)], &'a mut Vec<bool>);
-
-fn build_native_units(prog: &[S], ir: &str, output: &Path, debug: bool, profile: Option<&str>,
-                      _cache: Option<&str>, mode: NativeRuntime,
-                      _partitions: Option<PartitionRequest<'_>>) -> Res<()> {
+fn build_native_mode(prog: &[S], ir: &str, output: &Path, debug: bool, profile: Option<&str>, mode: NativeRuntime) -> Res<()> {
     if cfg!(windows) {
         return build_windows(&platform_ir(ir, "windows")?, output, debug);
     }
@@ -3919,35 +3529,8 @@ fn build_native_units(prog: &[S], ir: &str, output: &Path, debug: bool, profile:
         && !crate::parser::is_web_rule(s));
     let objs = runtime_objects(&tc, bot_transport, net, web, db, py, debug, profile, &flags, mode, redis)?;
     let mut cmd = tc.command();
-    let mut inputs = Vec::new();
-    #[cfg(target_os = "linux")]
-    if let Some((root, units, trace)) = _partitions.filter(|_| {
-        mode == NativeRuntime::Stock && tc.gc.is_none() && !debug && profile.is_none() && !bot && !net && !web && !db && !py && !redis
-            && !ir.contains("; plain-link: ")
-    }) {
-        let prepared: Option<Vec<(PathBuf, bool)>> = units.iter().enumerate().map(|(i, (text, abi))| {
-            let ll = dir.join(format!("partition-{i}.ll"));
-            std::fs::write(&ll, text).ok()?;
-            let salt = format!("{:?}", ("typed-partition-v1", abi, &flags.app, &flags.runtime, &flags.link));
-            crate::object_cache::partition_input(&ll, &salt, &flags.app, &objs, root, i)
-        }).collect();
-        if let Some(prepared) = prepared {
-            for (obj, hit) in prepared {
-                inputs.push(obj);
-                trace.push(hit);
-            }
-        }
-    }
-    if inputs.is_empty() {
-        #[cfg(target_os = "linux")]
-        let ll = _cache.filter(|_| tc.gc.is_none() && !debug).and_then(|inputs| {
-            let salt = format!("{:?}", (inputs, profile, &flags.app, &flags.runtime, &flags.link));
-            crate::object_cache::application_input(&ll, &salt, &flags.app, &objs)
-        }).unwrap_or(ll);
-        inputs.push(ll);
-    }
     cmd.args(&flags.app).args(&flags.link);
-    cmd.arg("-Wno-override-module").args(&inputs).args(&objs).arg("-o").arg(output);
+    cmd.arg("-Wno-override-module").arg(&ll).args(&objs).arg("-o").arg(output);
     match &tc.gc {
         Some(gc) => {
             cmd.arg(gc.join("lib").join("libgc.a")).arg("-lpthread");
@@ -3970,105 +3553,13 @@ fn build_native_units(prog: &[S], ir: &str, output: &Path, debug: bool, profile:
         }
     }
     let r = run(&mut cmd);
-    if let Some(name) = profile.filter(|name| !matches!(*name, "cpu" | "cpu-physical") && !debug && r.is_ok()) {
+    if let Some(name) = profile.filter(|name| *name != "cpu" && !debug && r.is_ok()) {
         let link = if flags.link.is_empty() { "default".to_owned() } else { flags.link.join(" ") };
         eprintln!("profile {name}: app {}; runtime {}; link {link}", flags.app.join(" "), flags.runtime.join(" "));
     }
     let _ = std::fs::remove_dir_all(&dir);
     r
 }
-
-fn render_owned(code: &str, extra: &[String], owner: &Ownership) -> String {
-    let mut lines = vec!["source_filename = \"plain-rust-owned-unit\"".to_owned()];
-    for (sym, UnitAbi(ret, args)) in &owner.imports {
-        lines.push(format!("declare hidden {ret} @{sym}({})", args.join(", ")));
-    }
-    for (sym, kind) in &owner.runtime {
-        lines.push(match kind {
-            RuntimeOwner::Tls(ty) => format!("@{sym} = external thread_local global {ty}"),
-            RuntimeOwner::Function(UnitAbi(ret, args)) => format!("declare {ret} @{sym}({})", args.join(", ")),
-        });
-    }
-    for (sym, value) in &owner.strings {
-        let mut bytes = value.as_bytes().to_vec();
-        bytes.push(0);
-        let enc = bytes.iter().map(|b| format!("\\{b:02X}")).collect::<String>();
-        lines.push(format!("{sym} = private constant [{} x i8] c\"{enc}\"", bytes.len()));
-    }
-    lines.extend(extra.iter().cloned());
-    lines.push(code.to_owned());
-    lines.push(String::new());
-    lines.join("\n")
-}
-
-fn private_units(prog: &[S], types: &Types, file: &str) -> Res<Option<Vec<(String, String)>>> {
-    let sigs: Vec<_> = prog.iter().filter_map(|s| match &s.k {
-        St::FuncDef(sig) => Some(sig.clone()), _ => None,
-    }).collect();
-    let targets: HashMap<_, _> = sigs.iter().map(|s| (s.name.clone(), s.clone())).collect();
-    if targets.len() != sigs.len() || sigs.len() > 15 { return Ok(None); }
-    let mut owned_slots = Vec::new();
-    let mut names = HashMap::new();
-    let mut counts = HashMap::new();
-    for sig in &sigs {
-        let origin = sig.origin.as_ref().unwrap_or(sig);
-        let identity = (origin.file.clone(), origin.line, format!("{:?}", origin.pattern));
-        let index = counts.entry(identity.clone()).or_insert(0usize);
-        let slot = (identity, *index);
-        *index += 1;
-        let abi = UnitAbi(llt(&types.ret_type(sig)), types.param_types(sig).iter().map(llt).collect());
-        let id = crate::packages::sha256(format!("{:?}", (&slot, abi)).as_bytes());
-        names.insert(sig.name.clone(), format!("plain.part.{id}"));
-        owned_slots.push((slot, sig.clone()));
-    }
-    owned_slots.sort_by(|(a, _), (b, _)| a.cmp(b));
-    let mut g = Gen::new(prog, types, file);
-    g.partition_names = Some(names.clone());
-    let Some((code, abi, owner)) = g.owned_entry(&targets)? else { return Ok(None) };
-    let mut units = vec![("main".to_owned(), render_owned(&code, &g.extra, &owner), abi, owner)];
-    for (_, s) in &owned_slots {
-        let mut g = Gen::new(prog, types, file);
-        g.partition_names = Some(names.clone());
-        let Some((code, abi, owner)) = g.owned_function(s, &targets, "hidden")? else { return Ok(None) };
-        if !g.extra.is_empty() || !g.cdecls.is_empty() || !g.links.is_empty() { return Ok(None); }
-        units.push((g.function_symbol(s), render_owned(&code, &[], &owner), abi, owner));
-    }
-    let exports: HashMap<_, _> = units.iter().map(|(s, _, abi, _)| (s.clone(), abi.clone())).collect();
-    if units.iter().any(|(_, _, _, own)| own.imports.iter().any(|(s, a)| exports.get(s) != Some(a))) {
-        return Ok(None);
-    }
-    Ok(Some(units.into_iter().map(|(s, ir, abi, own)| {
-        (ir, format!("{:?}", (s, abi, own.imports, own.runtime)))
-    }).collect()))
-}
-
-pub(crate) fn build_incremental(prog: &[S], types: &Types, file: &str, output: &Path, root: &Path)
-    -> Res<Vec<bool>> {
-    let ir = emit(prog, types, file)?;
-    let mut hits = Vec::new();
-    let units = if cfg!(target_os = "linux") && std::env::var_os("PLAIN_LIST_PROFILE_LINE").is_none() {
-        private_units(prog, types, file)?
-    } else { None };
-    let request = units.as_deref().map(|units| (root, units, &mut hits));
-    build_native_units(prog, &ir, output, false, None, None, NativeRuntime::Stock, request)?;
-    Ok(hits)
-}
-
-#[cfg(test)]
-#[test]
-fn private_physical_cpu_emit() {
-    let Some(dir) = std::env::var_os("PLAIN_PRIVATE_PROBE_TEST_DIR") else { return; };
-    let dir = std::path::PathBuf::from(dir);
-    let src = std::fs::read_to_string(dir.join("case.eng")).unwrap();
-    let p = crate::compile_source(&src, "case.eng").unwrap();
-    for (name, cpu, physical) in [("ordinary", false, false), ("profile", true, false), ("physical", true, true)] {
-        let mut gen = Gen::new(&p.prog, &p.types, "case.eng");
-        gen.cpu = cpu;
-        gen.cpu_physical_probe = physical;
-        std::fs::write(dir.join(format!("{name}-rust.ll")), gen.module().unwrap()).unwrap();
-    }
-}
-
 
 #[cfg(test)]
 #[test]

@@ -2426,7 +2426,10 @@ class Interpreter:
 
 
 def run(prog, types, argv=(), out=sys.stdout, inp=sys.stdin):
-    vm = Interpreter(prog, types, argv, out, inp)
+    run_in(Interpreter(prog, types, argv, out, inp))
+
+
+def run_in(vm):
     try:
         vm.run()
     finally:

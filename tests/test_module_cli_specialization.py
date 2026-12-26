@@ -16,7 +16,6 @@ LIBRARY = 'use export score.\nto find score of a value, give back the value.\n'
 class ModuleCliSpecialization(unittest.TestCase):
     def exercise(self, tool):
         env = dict(os.environ, PLAIN_NO_UPDATE_CHECK="1")
-        env.pop("PLAIN_OBJECT_CACHE", None)
 
         def observe(root):
             def cli(command):

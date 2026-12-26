@@ -363,7 +363,7 @@ pub struct AuthoredSpan {
 pub struct Stmt {
     pub line: u32, // 0: none (a function definition)
     pub file: String,
-    pub authored_if: Option<Box<AuthoredSpan>>,
+    pub written: bool, // an "if" of the program itself, not one the compiler added
     pub k: St,
 }
 
@@ -1089,9 +1089,7 @@ fn clone_stmt(s: &S, old: &str, new: &str) -> S {
         St::Handler { cond, body } => St::Handler { cond: c(cond), body: cb(body) },
         St::FuncDef(sig) => St::FuncDef(sig.clone()),
     };
-    let cloned = Rc::new(Stmt { line: s.line, file: s.file.clone(), authored_if: s.authored_if.clone(), k });
-    return_sites::propagate(s, &cloned);
-    cloned
+    Rc::new(Stmt { line: s.line, file: s.file.clone(), written: s.written, k })
 }
 
 /// Names of the variables used anywhere inside some statements (function bodies included).
@@ -1661,7 +1659,7 @@ pub fn rule_kinds(prog: &[S], temps: &[String]) -> Vec<i32> {
                 None => {
                     for lam in lambdas_in(self.prog) {
                         if let Ex::Lambda { name, body, .. } = &lam.k {
-                            let st = Rc::new(Stmt { line: 0, file: String::new(), authored_if: None, k: St::Eval(body.clone()) });
+                            let st = Rc::new(Stmt { line: 0, file: String::new(), written: false, k: St::Eval(body.clone()) });
                             let r = self.body_kind(&[st], &Own::Lam(name.clone()), &std::collections::HashSet::new());
                             k = k.max(r);
                         }
@@ -1713,128 +1711,4 @@ pub fn rule_kinds(prog: &[S], temps: &[String]) -> Vec<i32> {
         }
     }
     out
-}
-
-/// Scoped to statement coverage previews. Weak handles reserve addresses without retaining discarded ASTs.
-pub(crate) mod return_sites {
-    use super::*;
-    use std::{collections::HashMap, rc::Weak};
-    #[derive(Clone, Copy)]
-    pub(crate) enum LoopRole {
-        Until,
-        While,
-    }
-
-    #[derive(Clone, Copy)]
-    enum SiteRole {
-        Ordinary,
-        Double,
-        AddCandidate,
-        Loop(LoopRole),
-        ReadFile,
-        FieldSet,
-        Halve,
-    }
-
-    #[derive(Clone, Copy)]
-    struct Site {
-        span: AuthoredSpan,
-        role: SiteRole,
-    }
-
-    type Sites = HashMap<*const Stmt, (Weak<Stmt>, Site)>;
-    thread_local! { static ACTIVE: RefCell<Option<Sites>> = const { RefCell::new(None) }; }
-
-    pub fn scoped<T>(f: impl FnOnce() -> T) -> T {
-        struct Restore(Option<Sites>);
-        impl Drop for Restore {
-            fn drop(&mut self) { ACTIVE.set(self.0.take()); }
-        }
-        let _guard = Restore(ACTIVE.replace(Some(HashMap::new())));
-        f()
-    }
-
-    fn bind(s: &S, site: Site) {
-        ACTIVE.with_borrow_mut(|active| {
-            if let Some(table) = active {
-                table.insert(Rc::as_ptr(s), (Rc::downgrade(s), site));
-            }
-        });
-    }
-
-    pub fn record(s: &S, span: AuthoredSpan) {
-        bind(s, Site { span, role: SiteRole::Ordinary });
-    }
-
-    pub fn record_loop(s: &S, span: AuthoredSpan, role: LoopRole) {
-        bind(s, Site { span, role: SiteRole::Loop(role) });
-    }
-
-    pub fn record_add_candidate(s: &S, span: AuthoredSpan) {
-        bind(s, Site { span, role: SiteRole::AddCandidate });
-    }
-
-    pub fn is_authored_list_add(s: &S) -> bool {
-        matches!(&s.k, St::AddTo { kind, .. } if kind.borrow().as_str() == "list")
-            && matches!(site(s).map(|site| site.role), Some(SiteRole::AddCandidate))
-    }
-
-    pub fn is_authored_numeric_add(s: &S) -> bool {
-        matches!(&s.k, St::AddTo { target, kind, .. }
-            if kind.borrow().as_str() == "num" && matches!(&target.k, Ex::Var(_)))
-            && matches!(site(s).map(|site| site.role), Some(SiteRole::AddCandidate))
-    }
-
-    pub fn record_double(s: &S, span: AuthoredSpan) {
-        bind(s, Site { span, role: SiteRole::Double });
-    }
-
-    pub fn is_double(s: &S) -> bool {
-        matches!(site(s).map(|site| site.role), Some(SiteRole::Double))
-    }
-
-    pub fn record_halve(s: &S, span: AuthoredSpan) {
-        bind(s, Site { span, role: SiteRole::Halve });
-    }
-
-    pub fn is_halve(s: &S) -> bool {
-        matches!(site(s).map(|site| site.role), Some(SiteRole::Halve))
-    }
-
-    pub fn record_read_file(s: &S, span: AuthoredSpan) {
-        bind(s, Site { span, role: SiteRole::ReadFile });
-    }
-
-    pub fn record_field_set(s: &S, span: AuthoredSpan) {
-        bind(s, Site { span, role: SiteRole::FieldSet });
-    }
-
-    pub fn is_field_set(s: &S) -> bool {
-        matches!(site(s).map(|site| site.role), Some(SiteRole::FieldSet))
-    }
-
-    fn site(s: &S) -> Option<Site> {
-        ACTIVE.with_borrow(|active| Some(active.as_ref()?.get(&Rc::as_ptr(s))?.1))
-    }
-
-    pub fn propagate(original: &S, cloned: &S) {
-        if let Some(site) = site(original) {
-            bind(cloned, site);
-        }
-    }
-
-    pub fn lookup(s: &S) -> Option<AuthoredSpan> {
-        Some(site(s)?.span)
-    }
-
-    pub fn loop_role(s: &S) -> Option<LoopRole> {
-        match site(s)?.role {
-            SiteRole::Loop(role) => Some(role),
-            _ => None,
-        }
-    }
-
-    pub fn is_read_file(s: &S) -> bool {
-        matches!(site(s).map(|site| site.role), Some(SiteRole::ReadFile))
-    }
 }

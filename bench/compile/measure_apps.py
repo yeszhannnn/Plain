@@ -113,7 +113,7 @@ def benchmark(plain, apps, parts, seed, invocation_limit, overall_limit, profile
         "machine": machine(),
         "memory": "Linux wait4 largest single-process peak RSS per invocation; aggregate takes max, not sum",
         "runtime_objects": "one fresh cache for the build set; retained for one edited build",
-        "application_cache": False, "scenarios": [], "complete": False,
+        "scenarios": [], "complete": False,
     }
 
     def checkpoint():

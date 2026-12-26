@@ -127,12 +127,7 @@ def stock_controls(compiler,root):
     path.write_text('run the query "SELECT 1" on "postgresql://localhost/synthetic" and remember the rows as rows.\nsay rows.\n')
     ir=cmd(compiler,"ir",str(path),cwd=root)
     assert "call ptr @pl_db_query_at(" in ir and "call ptr @pl_db_page(" not in ir
-    cache=root/"closed-cache"
-    cache.mkdir(mode=0o700,exist_ok=True)
-    fallback=subprocess.run([*compiler,"check",str(APP),"--incremental"],cwd=root,
-                            env=dict(env,PLAIN_OBJECT_CACHE=str(cache)),capture_output=True,text=True,timeout=30)
-    assert fallback.returncode==0 and "incremental check: stock fallback" in fallback.stderr,fallback
-    print("PASS scope/atomic rejection, stock PostgreSQL lowering and cache fallback",flush=True)
+    print("PASS scope/atomic rejection, stock PostgreSQL lowering",flush=True)
 
 with tempfile.TemporaryDirectory() as d:
     root=Path(d); db=root/"orders.db"; seed(db)

@@ -107,13 +107,9 @@ def version(command, pattern, env):
 
 
 def benchmark_env():
-    """Keep ambient instrumentation and experimental build settings out of all probes and runs.
-
-    The incremental preview additionally requires an explicit command option;
-    benchmark command lines deliberately do not request it.
-    """
+    """Keep ambient instrumentation out of all probes and runs."""
     env = dict(os.environ, PLAIN_NO_UPDATE_CHECK="1")
-    for name in ("PLAIN_HOME", "PLAIN_LIST_PROFILE_LINE", "PLAIN_OBJECT_CACHE", "PLAIN_SLOW_QUERY_MS",
+    for name in ("PLAIN_HOME", "PLAIN_LIST_PROFILE_LINE", "PLAIN_SLOW_QUERY_MS",
                  "PLAIN_BENCH_MAIN_LTO_LINES"):
         env.pop(name, None)
     return env
@@ -137,12 +133,12 @@ def publish_report(report, output, first):
             staged.unlink(missing_ok=True)
 
 
-def benchmark(plain, parts, seed, timeout, output, profile=None, application_cache=False):
+def benchmark(plain, parts, seed, timeout, output, profile=None):
     plain = plain.resolve(strict=True)
     env = benchmark_env()
     original, edited, line = inputs(parts, seed)
     report = {
-        "schema": 1, "profile": profile or "default", "application_cache": application_cache, "parts": parts, "seed": seed, "edit_line": line, "timeout_seconds": timeout,
+        "schema": 1, "profile": profile or "default", "parts": parts, "seed": seed, "edit_line": line, "timeout_seconds": timeout,
         "generator_sha256": digest((HERE / "make_big.py").read_bytes()),
         "measurement_sha256": measurement_sha256(),
         "machine": {"os": "Linux", "arch": platform.machine(), "cpu_count": len(os.sched_getaffinity(0)),
@@ -157,10 +153,6 @@ def benchmark(plain, parts, seed, timeout, output, profile=None, application_cac
         work = Path(temp).resolve()
         source = work / "big.eng"
         source.write_bytes(original)
-        if application_cache:
-            objects = work / "application-objects"
-            objects.mkdir(mode=0o700)
-            env["PLAIN_OBJECT_CACHE"] = str(objects)
         for name in SCENARIOS:
             cache = work / ("checking" if name == "check" else "building")
             cache.mkdir(exist_ok=True)
@@ -186,7 +178,6 @@ def main():
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--timeout", type=int, default=300, help="seconds per invocation")
     parser.add_argument("--profile", choices=("debug", "release"), help="native build profile")
-    parser.add_argument("--application-cache", action="store_true", help="enable a fresh private application object cache")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if not sys.platform.startswith("linux"):
@@ -196,8 +187,7 @@ def main():
     if args.output.exists() or args.output.is_symlink():
         parser.error("choose a new report file")
     try:
-        return benchmark(args.plain, args.parts, args.seed, args.timeout, args.output,
-                         args.profile, args.application_cache)
+        return benchmark(args.plain, args.parts, args.seed, args.timeout, args.output, args.profile)
     except FileExistsError as exc:
         if exc.filename2 != str(args.output):
             raise

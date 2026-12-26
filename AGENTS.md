@@ -605,8 +605,9 @@ or `test "Zero": expect 1 divided by 0 to raise "Division by zero.".` Run `plain
 Each case starts in a fresh process and directory. Use test data, not real services.
 From the project root, run `plain test` to find tests in its nested directories.
 
-Set `PLAIN_TEST_WORKERS` to 1–64 to run independent screenless cases concurrently.
-Reports stay in source order; app tests stay serial.
+Set `PLAIN_TEST_WORKERS` to 1–64 to run that many cases at the same time; results stay in source order.
+`plain test --coverage` also shows the lines and the sides of every `if` that no test reached
+(`--coverage coverage.info` writes them as LCOV too).
 
 To seed every case before setup, use `plain test suite.eng --fixtures '[["state.txt","fresh"]]'`.
 Each case gets new copies in its temporary directory, even after a failed assertion.
@@ -687,7 +688,7 @@ before using them.
 | call a C library that takes a struct or bytes; keep a Python worker running | [C packets](examples/c_packet/README.md), [Python worker](docs/python-worker.md) |
 | find slow queries, trace requests, see where the time goes | SPEC, `PLAIN_SLOW_QUERY_MS`, [tracing](docs/local-tracing.md), `plain profile FILE` |
 | build for WebAssembly | [WASI](docs/wasi-memory.md) |
-| test with files prepared for each case, or see which branches the tests reach | SPEC, `--fixtures`, [coverage](docs/test-coverage.md) |
+| test with files prepared for each case, or see what the tests reach | SPEC, `--fixtures`, [coverage](docs/test-coverage.md) |
 | publish, find and check packages | [registry](registry/README.md) |
 | know what stays the same between versions, or move to another edition | [compatibility](COMPATIBILITY.md), [editions](docs/edition-migration.md) |
 

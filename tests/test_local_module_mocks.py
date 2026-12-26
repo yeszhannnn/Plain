@@ -32,11 +32,8 @@ class LocalModuleMocks(unittest.TestCase):
                 path = folder / "main.eng"
                 path.write_text(consumer + checks[0] + plain + checks[1], encoding="utf-8")
 
-                def run(*args, workers="1", coverage=None):
+                def run(*args, workers="1"):
                     env = dict(os.environ, PLAIN_NO_UPDATE_CHECK="1", PLAIN_TEST_WORKERS=workers)
-                    env.pop("PLAIN_UNIT_COVERAGE", None)
-                    if coverage is not None:
-                        env["PLAIN_UNIT_COVERAGE"] = str(coverage)
                     return subprocess.run([*compiler, *args], cwd=folder, capture_output=True, text=True, timeout=45,
                                           env=env)
 
@@ -46,20 +43,9 @@ class LocalModuleMocks(unittest.TestCase):
                     self.assertEqual((r.returncode, r.stdout, r.stderr), (0, expected, ""))
                     self.assertFalse((folder / "calls.txt").exists())
                     self.assertEqual((folder / "rates.eng").read_bytes(), original)
-                report = folder / "coverage.json"
-                report.write_bytes(b"do not replace\n")
-                r = run("test", path.name, "--mock", MOCKS, coverage=report)
-                self.assertNotEqual(r.returncode, 0)
-                self.assertIn("Unset PLAIN_UNIT_COVERAGE before using --mock.", r.stderr)
-                self.assertEqual(r.stdout, "")
-                self.assertEqual(report.read_bytes(), b"do not replace\n")
-                control = folder / "control.eng"
-                control.write_text('test "Real": expect 1 to be 1.\n', encoding="utf-8")
-                if sys.platform.startswith("linux"):
-                    r = run("test", control.name, coverage=report)
-                    self.assertEqual(r.returncode, 0, r.stderr)
-                    self.assertIn("Coverage:", r.stdout)
-                    self.assertEqual(json.loads(report.read_bytes())["version"], 1)
+                r = run("test", path.name, "--mock", MOCKS, "--coverage")
+                self.assertEqual((r.returncode, r.stdout[:len(expected)]), (0, expected), r.stderr)
+                self.assertIn("Coverage", r.stdout)
                 normal = run("test", path.name)
                 self.assertEqual(normal.returncode, 1)
                 self.assertIn("PASS Real", normal.stdout)
@@ -134,7 +120,6 @@ class LocalModuleMocks(unittest.TestCase):
             expected = "PASS Mocked\nPASS Original\n2 tests, 2 passed, 0 failed.\n"
             flags = ["--mock", json.dumps([["Mocked", "rates.eng", "stub.eng"]])]
             env = dict(os.environ, PLAIN_NO_UPDATE_CHECK="1")
-            env.pop("PLAIN_UNIT_COVERAGE", None)
             before = {p: p.read_bytes() for p in base.rglob("*.eng")}
             for compiler in compilers:
                 with self.subTest(compiler=compiler):

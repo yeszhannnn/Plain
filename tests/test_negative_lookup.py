@@ -17,7 +17,6 @@ MAIN = 'use "bridge.eng" only relay as sendit.\nsay sendit of 41.\n'
 class NegativeLookup(unittest.TestCase):
     def exercise(self, cli):
         env = dict(os.environ, PLAIN_NO_UPDATE_CHECK="1")
-        env.pop("PLAIN_OBJECT_CACHE", None)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / "bridge.eng").write_text(BRIDGE)

@@ -4370,8 +4370,7 @@ class WebAssembly(unittest.TestCase):
                     with open(os.path.join(EX, f"{name}.expected")) as f:
                         self.assertEqual(run.stdout, f.read())
 
-    @unittest.skipUnless(sys.platform == "linux", "native application cache is Linux-only")
-    def test_cross_target_keeps_native_cache_and_block_copy_is_unsupported(self):
+    def test_block_copy_is_unsupported(self):
         from pathlib import Path
 
         binary = os.environ.get("PLAIN_TEST_BINARY", PLAIN_RS)
@@ -4381,53 +4380,18 @@ class WebAssembly(unittest.TestCase):
         for tool in tools:
             with self.subTest(tool=tool), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                cache = root / "cache"
-                cache.mkdir(mode=0o700)
-                path = root / "demo.eng"
-                path.write_text("say 42.\n", encoding="utf-8")
-                env = dict(os.environ, PLAIN_OBJECT_CACHE=str(cache), PLAIN_NO_UPDATE_CHECK="1")
-                env.pop("PLAIN_HOME", None)
-                env.pop("PLAIN_LIST_PROFILE_LINE", None)
-
-                def run(args, code=0):
-                    process = subprocess.run(args, cwd=tmp, env=env, capture_output=True,
-                                             text=True, timeout=90)
-                    self.assertEqual(process.returncode, code, process.stderr)
-                    return process
-
-                native = root / "native"
-                wasm = root / "cross.wasm"
-                for outcome in ("miss", "hit"):
-                    result = run([*tool, "build", path, "--profile", "debug", "-o", native])
-                    self.assertIn(f"application object cache: {outcome}", result.stderr)
-                    self.assertEqual(run([native]).stdout, "42\n")
-
-                def records():
-                    return {file.name: (file.stat().st_mtime_ns, file.read_bytes())
-                            for file in cache.glob("*.objcache")}
-
-                before = records()
-                self.assertEqual(len(before), 1)
-                # Exercise actual cross links and target output, not a compiler double.
-                def build_wasm(code=0):
-                    wasm.unlink(missing_ok=True)
-                    result = run([*tool, "build", path, "--target", "wasm", "-o", wasm])
-                    self.assertNotIn("application object cache:", result.stderr)
-                    self.assertEqual(wasm.read_bytes()[:4], b"\x00asm")
-                    return run(["node", "--no-warnings", os.path.join(ROOT, "tools/run-wasm.mjs"), wasm], code)
-
-                self.assertEqual(build_wasm().stdout, "42\n")
                 (root / "input.bin").write_bytes(b"original")
-                path.write_text('copy file "input.bin" to new file "out.bin" in blocks of 4 bytes.\n',
-                                encoding="utf-8")
-                self.assertIn("I can't copy the file.", build_wasm(code=1).stderr)
+                path = root / "demo.eng"
+                path.write_text('copy file "input.bin" to new file "out.bin" in blocks of 4 bytes.\n', encoding="utf-8")
+                build = subprocess.run([*tool, "build", path, "--target", "wasm", "-o", root / "demo.wasm"], cwd=tmp,
+                                       env=dict(os.environ, PLAIN_NO_UPDATE_CHECK="1"), capture_output=True, text=True, timeout=90)
+                self.assertEqual(build.returncode, 0, build.stderr)
+                ran = subprocess.run(["node", "--no-warnings", os.path.join(ROOT, "tools/run-wasm.mjs"), root / "demo.wasm"],
+                                     cwd=tmp, capture_output=True, text=True, timeout=90)
+                self.assertEqual(ran.returncode, 1, ran.stderr)
+                self.assertIn("I can't copy the file.", ran.stderr)
                 self.assertFalse((root / "out.bin").exists())
                 self.assertEqual(list(root.glob(".plain-copy-*")), [])
-                self.assertEqual(records(), before)
-
-                path.write_text("say 42.\n", encoding="utf-8")
-                self.assertIn("application object cache: hit",
-                              run([*tool, "build", path, "--profile", "debug", "-o", native]).stderr)
 
     def test_what_webassembly_cannot_do_is_refused(self):
         p = subprocess.run([sys.executable, os.path.join(ROOT, "engc.py"), "build", "bridge.eng", "--target", "wasm"],

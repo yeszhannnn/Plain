@@ -4,11 +4,13 @@ use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use serde_json::Value;
 
 use crate::core::{Ex, St};
+use crate::coverage::Coverage;
 use crate::parser::{app_slug, is_screen_header};
 use crate::pyfmt::json_str;
 use crate::syntax::{split_sentences, tokenize, EngError, Sentence, Tok};
@@ -326,7 +328,7 @@ fn equal_values(a: &Value, b: &Value) -> bool {
     }
 }
 
-fn perform(visitor: &mut Visitor, case: &Case, index: usize, snapshots: &mut snapshots::Snapshots<'_>) -> Result<(), String> {
+fn perform(visitor: &mut Visitor, case: &Case, index: usize, snapshots: &Mutex<snapshots::Snapshots<'_>>) -> Result<(), String> {
     let mut pending = BTreeMap::new();
     for (j, step) in case.steps.iter().enumerate() {
         let result = (|| {
@@ -367,7 +369,7 @@ fn perform(visitor: &mut Visitor, case: &Case, index: usize, snapshots: &mut sna
                 }
                 Action::JsonSnapshot(name, path) => {
                     let (_, body) = visitor.request(path, None)?;
-                    snapshots.check(name, body, "json")?;
+                    snapshots.lock().unwrap().check(name, body, "json")?;
                 }
                 Action::Snapshot(name, html) => {
                     if *html {
@@ -380,9 +382,9 @@ fn perform(visitor: &mut Visitor, case: &Case, index: usize, snapshots: &mut sna
                             main.replacen(&format!(r#"name="_csrf" value="{}""#, visitor.token),
                                           r#"name="_csrf" value="[csrf]""#, 1)
                         };
-                        snapshots.check(name, format!("<main>{content}</main>\n"), "html")?;
+                        snapshots.lock().unwrap().check(name, format!("<main>{content}</main>\n"), "html")?;
                     } else {
-                        snapshots.check(name, format!("{}\n", visible(&visitor.page)), "txt")?;
+                        snapshots.lock().unwrap().check(name, format!("{}\n", visible(&visitor.page)), "txt")?;
                     }
                 }
                 Action::Raise(_, _) => return Err("Expected errors require a test without screens.".into()),
@@ -403,165 +405,34 @@ fn perform(visitor: &mut Visitor, case: &Case, index: usize, snapshots: &mut sna
     Ok(())
 }
 
-type AppTracePoints = BTreeMap<llvm::TracePoint, bool>;
-type AppTrace = Vec<(String, Option<AppTracePoints>)>;
+/// PLAIN_TEST_WORKERS: how many cases run at the same time.
+fn test_workers() -> usize {
+    std::env::var("PLAIN_TEST_WORKERS").ok()
+        .filter(|s| s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse().ok()).filter(|n| (1..=64).contains(n)).unwrap_or(1)
+}
 
-// Preserve the readiness protocol. In opt-in mode the pipe is also a
-// process-independent transport: after stopping the child, drain it through EOF.
-fn read_app_stderr(
-    stderr: impl Read,
-    ready: std::sync::mpsc::Sender<String>,
-    marker: Option<String>,
-) -> Option<std::collections::BTreeSet<usize>> {
+/// Say where the site runs once it does, then read the rest so the app never waits for us.
+fn read_app_stderr(stderr: impl Read, ready: std::sync::mpsc::Sender<String>) {
     let mut stderr = BufReader::new(stderr);
     let mut line = String::new();
-    if marker.is_none() {
-        loop {
-            line.clear();
-            let Ok(n) = stderr.read_line(&mut line) else { break };
-            if n == 0 || line.starts_with("The site is running at ") { break; }
-        }
-        let _ = ready.send(line);
-        let _ = std::io::copy(&mut stderr, &mut std::io::sink());
-        return None;
-    }
-
-    let prefix = format!("{}coverage", marker.unwrap());
-    let mut ready = Some(ready);
-    let mut hits = std::collections::BTreeSet::new();
     loop {
         line.clear();
-        let n = stderr.read_line(&mut line).ok()?;
-        if n == 0 { break }
-        if line.starts_with("The site is running at ") {
-            if let Some(send) = ready.take() { let _ = send.send(line.clone()); }
-        } else if let Some(id) = line.strip_prefix(&prefix) {
-            let id = id.strip_suffix('\n')?.parse().ok()?;
-            if !hits.insert(id) { return None }
-        }
+        let Ok(n) = stderr.read_line(&mut line) else { break };
+        if n == 0 || line.starts_with("The site is running at ") { break; }
     }
-    if let Some(send) = ready.take() { let _ = send.send(String::new()); }
-    Some(hits)
+    let _ = ready.send(line);
+    let _ = std::io::copy(&mut stderr, &mut std::io::sink());
 }
 
-fn controlled_app_stop(status: &std::io::Result<std::process::ExitStatus>) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        status.as_ref().is_ok_and(|status| status.signal() == Some(9))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = status;
-        false
-    }
-}
-
-pub fn run_tests(source: &str, file: &str, args: &[String]) -> Result<bool, EngError> {
-    let preview = match args {
-        [flag] if flag == "--source-coverage-preview" =>
-            Some((llvm::CoveragePreview::Source, "Source", "points", "plain-source-coverage-preview")),
-        [flag] if flag == "--statement-coverage-preview" =>
-            Some((llvm::CoveragePreview::Statement, "Statement", "statements", "plain-statement-coverage-preview")),
-        [flag] if flag == "--return-coverage-preview" =>
-            Some((llvm::CoveragePreview::Return, "Return", "returns", "plain-return-coverage-preview")),
-        _ => None,
-    };
-    if let Some((preview, title, label, format)) = preview {
-        let (code, cases) = split_tests(split_sentences(source, file)?)?;
-        if cases.is_empty() || code.iter().any(|s| is_screen_header(&s.text)) {
-            return Err(EngError::new(format!("{title} coverage requires screenless tests."), 0, file));
-        }
-        let mut capture = None;
-        let passed = crate::core::return_sites::scoped(|| {
-            unit::run_statement_preview(source, file, &cases, &vec![], None, None, Some(&mut capture), preview)
-        })?;
-        let complete = capture.is_some();
-        let mut points = Vec::new();
-        if let Some(rows) = capture {
-            println!("{title} coverage preview: {}/{} authored {label}.", rows.values().filter(|&&hit| hit).count(), rows.len());
-            for ((file, (l1,c1), (l2,c2), arm), hit) in rows {
-                if !hit { println!("  not covered: {file}:{l1}:{c1} ({})", arm.label()); }
-                let point = if arm.is_branch() {
-                    serde_json::json!({"file": file, "span": [l1,c1,l2,c2],
-                        "kind": "branch", "arm": arm.label(), "hit": hit})
-                } else {
-                    serde_json::json!({"file": file, "span": [l1,c1,l2,c2],
-                        "kind": "statement", "statement": arm.label(), "hit": hit})
-                };
-                points.push(point);
-            }
-        } else {
-            println!("{title} coverage preview incomplete: a test worker did not finish.");
-        }
-        eprintln!("{}", serde_json::json!({"version":2,"format":format,"complete":complete,"points":points}));
-        return Ok(passed && complete);
-    }
-    if args == ["--app-coverage"] {
-        if !cfg!(target_os = "linux") || std::env::var_os("PLAIN_UNIT_COVERAGE").is_some_and(|p| !p.is_empty()) {
-            return Err(EngError::new("App coverage requires Linux with PLAIN_UNIT_COVERAGE unset.", 0, file));
-        }
-        let mut trace = Vec::new();
-        let passed = run_tests_with_trace(source, file, &[], Some(&mut trace))?;
-        let complete = trace.iter().all(|(_, rows)| rows.is_some());
-        let cases: Vec<_> = trace.into_iter().map(|(name, points)| {
-            let points = points.map(|rows| rows.into_iter().map(|((file, (l1, c1), (l2, c2), arm), hit)| {
-                serde_json::json!({"file": file, "span": [l1, c1, l2, c2],
-                                  "arm": arm.label(), "hit": hit})
-            }).collect::<Vec<_>>());
-            serde_json::json!({"name": name, "points": points})
-        }).collect();
-        eprintln!("{}", serde_json::json!({"format":"plain-app-branches-preview","complete":complete,"cases":cases}));
-        return Ok(passed && complete);
-    }
-    run_tests_with_trace(source, file, args, None)
-}
-
-// Keep the whole-source allowlist in lockstep with plainc.app_tests.literal_pair.
-fn literal_source(source: &str) -> bool {
-    source.replace("\r\n", "\n").replace('\r', "\n").split('\n').all(|line| {
-        let line = line.trim_matches([' ', '\t']);
-        if line.is_empty() || line == "that's all." { return true; }
-        let Some((prefix, rest)) = line.split_once('"') else { return false };
-        let Some((value, suffix)) = rest.split_once('"') else { return false };
-        !value.is_empty()
-            && value.bytes().all(|b| b.is_ascii_alphanumeric() || b" _-".contains(&b))
-            && matches!((prefix, suffix),
-                ("on the ", " screen") | ("show a heading ", ".") | ("test ", "")
-                | ("open the ", " screen.") | ("expect the screen to show ", ".")
-                | ("show a button ", ".") | ("when someone taps ", "")
-                | ("go to the ", " screen.") | ("tap ", ".")
-                | ("show a popup ", ".") | ("expect the popup ", "."))
-    })
-}
-
-fn requested_literal_workers(value: &str) -> usize {
-    match value {
-        "2" => 2,
-        "4" => 4,
-        _ => 1,
-    }
-}
-
-#[cfg(test)]
-type LiteralObserver = std::sync::Arc<dyn Fn(usize, u16, &std::path::Path) -> Result<(), String> + Send + Sync>;
-
-#[cfg(test)]
-thread_local! {
-    static LITERAL_TEST: std::cell::RefCell<Option<(usize, LiteralObserver)>> = const { std::cell::RefCell::new(None) };
-}
-
-fn run_tests_with_trace(source: &str, file: &str, args: &[String], mut trace: Option<&mut AppTrace>) -> Result<bool, EngError> {
-    if trace.is_some() && (!cfg!(target_os = "linux") || args.iter().any(|arg| matches!(arg.as_str(), "--property" | "--update-snapshot" | "--mock"))) {
-        return Err(EngError::new("Internal app tracing needs Linux and does not support property runs, snapshot updates, or mocks.", 0, file));
-    }
+pub fn run_tests(source: &str, file: &str, args: &[String], coverage: Option<&Coverage>) -> Result<bool, EngError> {
     if args.first().map(String::as_str) == Some("--property") {
+        if coverage.is_some() {
+            return Err(EngError::new("Use --coverage without --property.", 0, file));
+        }
         return properties::run(source, file, &args[1..]);
     }
     let (flags, mock_cases) = if args.first().map(String::as_str) == Some("--mock") {
-        if std::env::var_os("PLAIN_UNIT_COVERAGE").is_some_and(|path| !path.is_empty()) {
-            return Err(EngError::new("Unset PLAIN_UNIT_COVERAGE before using --mock.", 0, file));
-        }
         (&[][..], mocks::parse(&args[1..], file)?)
     } else {
         (args, mocks::Mocks::new())
@@ -584,11 +455,8 @@ fn run_tests_with_trace(source: &str, file: &str, args: &[String], mut trace: Op
         Action::Snapshot(name, _) | Action::JsonSnapshot(name, _) => Some(name.as_str()),
         _ => None,
     }).collect();
-    let mut snapshots = snapshots::Snapshots::new(file, update, &names)
+    let snapshots = snapshots::Snapshots::new(file, update, &names)
         .map_err(|e| EngError::new(e, 0, file))?;
-    if trace.is_some() && (cases.is_empty() || !code.iter().any(|s| is_screen_header(&s.text))) {
-        return Err(EngError::new("App coverage requires screens and tests.", 0, file));
-    }
     if cases.is_empty() {
         println!("No tests found.");
         return Ok(true);
@@ -597,385 +465,106 @@ fn run_tests_with_trace(source: &str, file: &str, args: &[String], mut trace: Op
         if !names.is_empty() {
             return Err(EngError::new("Screen snapshots require an app with screens.", 0, file));
         }
-        return unit::run(source, file, &cases, &files, None, Some(&mock_cases));
+        return unit::run(source, file, &cases, &files, None, Some(&mock_cases), coverage);
     }
     for step in cases.iter().flat_map(|case| &case.steps) {
         if matches!(step.action, Action::Raise(_, _)) {
             return Err(EngError::new("Expected errors require a test without screens.", step.line, file));
         }
     }
-    let requested = requested_literal_workers(&std::env::var("PLAIN_LITERAL_SCREEN_WORKERS").unwrap_or_default());
-    #[cfg(test)]
-    let (requested, observer) = LITERAL_TEST.with_borrow(|test| {
-        test.as_ref().map_or((requested, None), |(width, observer)| (*width, Some(observer.clone())))
-    });
-    let parallel = trace.is_none() && requested > 1 && cases.len() >= 2
-            && files.is_empty() && update.is_none()
-            && cases.iter().flat_map(|c| &c.steps).all(|s| matches!(s.action, Action::Open(_) | Action::Screen(_) | Action::Tap(_, None) | Action::Popup(_)))
-            && literal_source(source);
-    let width = if parallel { requested } else { 1 };
-    let authored_through = trace.as_ref().map(|_| source.lines().count() as u32);
-    let (source, locations) = executable_source(source, &cases);
-    let mut program = if let Some(last_line) = authored_through {
-        crate::compile_with_authored_ifs(&source, file, crate::syntax::LEXICON_JSON, false, Some(last_line))
-    } else {
-        compile_source(&source, file)
-    }.map_err(|mut e| {
+    let (executable, locations) = executable_source(source, &cases);
+    let mut program = compile_source(&executable, file).map_err(|mut e| {
         if e.file == file { e.line = *locations.get(&e.line).unwrap_or(&e.line); }
         for issue in &mut e.more {
             if issue.file == file { issue.line = *locations.get(&issue.line).unwrap_or(&issue.line); }
         }
         e
     })?;
+    if let Some(coverage) = coverage {
+        coverage.expect(&program, source, None);
+    }
     program.prog.retain(|s| !matches!(&s.k, St::Eval(e) if matches!(&e.k, Ex::Builtin(n, _) if n == "https")));
     let dir = llvm::temp_dir("tests");
     let binary = dir.join("test-app");
     let result = (|| {
-        let marker = trace.as_ref().map(|_| {
-            let mut name = String::from("plainapptrace");
-            let lower = source.to_lowercase();
-            while lower.contains(&name) { name.push('z'); }
-            name
-        });
-        let points = if let Some(marker) = &marker {
-            llvm::build_coverage(&program.prog, &program.types, &program.file, &binary, marker)?
+        let points = if coverage.is_some() {
+            llvm::build_covered(&program.prog, &program.types, &program.file, &binary)?
         } else {
             llvm::build(&program.prog, &program.types, &program.file, &binary)?;
             Vec::new()
         };
-        let root = marker.as_ref().and_then(|_| std::fs::canonicalize(file).ok())
-            .and_then(|file| file.parent().map(std::path::Path::to_path_buf));
-        let mut failed = 0;
-        let execute = |i: usize, case: &Case, state: &mut snapshots::Snapshots<'_>, trace: Option<&mut AppTrace>| -> Result<_, EngError> {
-            let working = dir.join(i.to_string());
+        let snapshots = Mutex::new(snapshots);
+        let execute = |i: usize| -> Result<Result<(), String>, EngError> {
+            let case = &cases[i];
+            let (working, log) = (dir.join(i.to_string()), dir.join(format!("coverage-{i}")));
             let io_error = |e: std::io::Error| EngError::new(e.to_string(), case.line, file);
             std::fs::create_dir(&working).map_err(io_error)?;
             fixtures::seed(&working, &files, case.line, file)?;
-            let mut child = match Command::new(&binary).current_dir(&working).stdout(Stdio::null()).stderr(Stdio::piped())
-                .env("PORT", "0").env("PLAIN_WEB_EXIT_AFTER", "1000000").env("PLAIN_LOG_LEVEL", "off").spawn() {
-                    Ok(child) => child,
-                    Err(err) if parallel => return Ok(Err(format!("line {}: {err}", case.line))),
-                    Err(err) => return Err(io_error(err)),
-                };
+            let mut command = Command::new(&binary);
+            command.current_dir(&working).stdout(Stdio::null()).stderr(Stdio::piped())
+                .env("PORT", "0").env("PLAIN_WEB_EXIT_AFTER", "1000000").env("PLAIN_LOG_LEVEL", "off");
+            if coverage.is_some() {
+                command.env("PLAIN_COVERAGE_FILE", &log);
+            }
+            let mut child = match command.spawn() {
+                Ok(child) => child,
+                Err(err) => return Ok(Err(format!("line {}: {err}", case.line))),
+            };
             let stderr = child.stderr.take().unwrap();
             let (send, ready) = std::sync::mpsc::channel();
-            let trace_marker = marker.clone();
-            let reader = std::thread::Builder::new()
-                .spawn(move || read_app_stderr(stderr, send, trace_marker))
-                .map_err(|err| {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    io_error(err)
-                })?;
+            let reader = std::thread::spawn(move || read_app_stderr(stderr, send));
             let startup = ready.recv_timeout(Duration::from_secs(15)).unwrap_or_default();
             let outcome = if let Some(port) = startup.trim().strip_prefix("The site is running at http://localhost:")
                 .and_then(|s| s.parse().ok())
             {
                 let mut visitor = Visitor { port, cookie: String::new(), token: String::new(), path: String::new(), page: String::new() };
                 visitor.open("/", None).map_err(|e| format!("line {}: {e}", case.line))
-                    .and_then(|_| {
-                        #[cfg(test)]
-                        if let Some(observe) = &observer { observe(i, port, &working)?; }
-                        perform(&mut visitor, case, i, state)
-                    })
+                    .and_then(|_| perform(&mut visitor, case, i, &snapshots))
             } else {
                 Err(format!("line {}: I couldn't start the test app over HTTP.", case.line))
             };
-            let stopped_live = trace.is_some() && matches!(child.try_wait(), Ok(None));
-            let stopped = child.kill().is_ok();
-            let status = child.wait();
-            let hits = reader.join().ok().flatten();
-            if let Some(cases) = trace {
-                let recorded = hits.filter(|hits| outcome.is_ok() && stopped_live && stopped
-                    && controlled_app_stop(&status) && hits.iter().all(|&id| id < points.len()));
-                let covered = recorded.map(|hits| {
-                    let mut rows = AppTracePoints::new();
-                    for (i, (path, start, end, arm)) in points.iter().enumerate() {
-                        let Ok(physical) = std::fs::canonicalize(path) else { continue };
-                        let Some(relative) = root.as_ref().and_then(|root| physical.strip_prefix(root).ok()) else { continue };
-                        *rows.entry((relative.to_string_lossy().into_owned(), *start, *end, *arm)).or_default() |= hits.contains(&i);
-                    }
-                    rows
-                });
-                cases.push((case.name.clone(), covered));
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = reader.join();
+            if let Some(coverage) = coverage {
+                coverage.read(&points, &log, None);
             }
             Ok(outcome)
         };
-        let mut report = |case: &Case, outcome: Result<(), String>| {
-            if let Err(problem) = outcome {
-                failed += 1;
-                println!("FAIL {}\n  {problem}", case.name);
-            } else {
-                println!("PASS {}", case.name);
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let failed = std::thread::scope(|scope| -> Result<usize, EngError> {
+            let (send, done) = std::sync::mpsc::channel();
+            for _ in 0..test_workers().min(cases.len()) {
+                let (send, next, execute, count) = (send.clone(), &next, &execute, cases.len());
+                scope.spawn(move || loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if i >= count || send.send((i, execute(i))).is_err() { break; }
+                });
             }
-        };
-        for (batch, chunk) in cases.chunks(width).enumerate() {
-            let i = batch * width;
-            if chunk.len() == 1 {
-                report(&chunk[0], execute(i, &chunk[0], &mut snapshots, trace.as_deref_mut())?);
-                continue;
-            }
-            let group = if width == 2 { "paired" } else { "parallel literal-screen" };
-            let outcomes = std::thread::scope(|scope| -> Result<Vec<_>, EngError> {
-                let mut workers = Vec::with_capacity(chunk.len());
-                let mut submit_failure = None;
-                for (offset, case) in chunk.iter().enumerate() {
-                    let run = &execute;
-                    match std::thread::Builder::new().spawn_scoped(scope, move || {
-                        let mut empty = snapshots::Snapshots::new(file, None, &[])
-                            .map_err(|e| EngError::new(e, case.line, file))?;
-                        run(i + offset, case, &mut empty, None)
-                    }) {
-                        Ok(worker) => workers.push((case, worker)),
-                        Err(err) => {
-                            submit_failure = Some(EngError::new(
-                                format!("Could not submit a {group} app test: {err}"), case.line, file));
-                            break;
-                        }
-                    }
+            drop(send);
+            // The report keeps the order of the source.
+            let (mut early, mut failed) = (BTreeMap::new(), 0);
+            for (i, case) in cases.iter().enumerate() {
+                let outcome = loop {
+                    if let Some(outcome) = early.remove(&i) { break outcome; }
+                    let (k, outcome) = done.recv().map_err(|_| EngError::new("The test worker failed.", case.line, file))?;
+                    early.insert(k, outcome);
+                };
+                if let Err(problem) = outcome? {
+                    failed += 1;
+                    println!("FAIL {}\n  {problem}", case.name);
+                } else {
+                    println!("PASS {}", case.name);
                 }
-                // Always join already-started children; never replay an attempted batch.
-                let outcomes: Vec<_> = workers.into_iter().map(|(case, worker)| {
-                    worker.join().map_err(|_| EngError::new(
-                        format!("The {group} app test worker panicked."), case.line, file))
-                }).collect();
-                if let Some(error) = submit_failure { return Err(error); }
-                outcomes.into_iter().map(|outcome| outcome?).collect()
-            })?;
-            for (case, outcome) in chunk.iter().zip(outcomes) {
-                report(case, outcome);
             }
-        }
+            Ok(failed)
+        })?;
         if failed == 0 {
-            snapshots.save().map_err(|e| EngError::new(e, 0, file))?;
+            snapshots.into_inner().unwrap().save().map_err(|e| EngError::new(e, 0, file))?;
         }
         println!("{} tests, {} passed, {failed} failed.", cases.len(), cases.len() - failed);
         Ok(failed == 0)
     })();
     let _ = std::fs::remove_dir_all(dir);
     result
-}
-
-#[cfg(all(test, target_os = "linux"))]
-mod durable_app_trace_tests {
-    use super::*;
-
-    // Same scenario and source coordinates as the Python durable-trace seam.
-    const APP: &str = "to find score of a number\n  if the number is greater than 0, give back \"marked\".\n  give back \"not marked\".\nthat's all.\non the \"Home\" screen\n  say \"Home\".\n  show a button \"Mark\".\nthat's all.\nwhen someone taps \"Mark\", show a popup (score of 1).\ntest \"Never tapped\": expect the screen to show \"Home\".\ntest \"Tapped\":\n  tap \"Mark\" and expect the popup \"marked\".\n  tap \"Mark\" and expect the popup \"marked\".\nthat's all.\n";
-
-    fn scenario(source: &str) -> (bool, AppTrace) {
-        let dir = llvm::temp_dir("durable-app-trace");
-        let file = dir.join("app.eng");
-        std::fs::write(&file, source).unwrap();
-        let mut trace = Vec::new();
-        let result = run_tests_with_trace(source, file.to_str().unwrap(), &[], Some(&mut trace));
-        std::fs::remove_dir_all(dir).unwrap();
-        (result.unwrap(), trace)
-    }
-
-    fn has_clang() -> bool {
-        Command::new("clang").arg("--version").output().is_ok_and(|process| process.status.success())
-    }
-
-    #[test]
-    fn native_first_hit_survives_controlled_teardown() {
-        if !has_clang() { return }
-        let point = |arm| ("app.eng".to_string(), (2, 3), (2, 34), arm);
-        let (passed, trace) = scenario(APP);
-        assert!(passed);
-        assert_eq!(trace, [
-            ("Never tapped".to_string(), Some(BTreeMap::from([(point(llvm::TraceArm::Else), false), (point(llvm::TraceArm::Then), false)]))),
-            ("Tapped".to_string(), Some(BTreeMap::from([(point(llvm::TraceArm::Else), false), (point(llvm::TraceArm::Then), true)]))),
-        ]);
-    }
-
-    #[test]
-    fn native_early_exit_does_not_publish_complete_points() {
-        if !has_clang() { return }
-        let (passed, trace) = scenario(&format!("fail with \"early\".\n{APP}"));
-        assert!(!passed);
-        assert_eq!(trace, [("Never tapped".to_string(), None), ("Tapped".to_string(), None)]);
-    }
-
-    /// Cross-backend harness bridge, deliberately absent from the public CLI.
-    #[test]
-    #[ignore = "driven by the Python parity harness with a local fixture path"]
-    fn write_fixture_trace() {
-        let source_file = std::env::var("PLAIN_APP_TRACE_FIXTURE").unwrap();
-        let output = std::env::var_os("PLAIN_APP_TRACE_OUTPUT").unwrap();
-        let source = std::fs::read_to_string(&source_file).unwrap();
-        let mut trace = Vec::new();
-        let passed = run_tests_with_trace(&source, &source_file, &[], Some(&mut trace)).unwrap();
-        let cases: Vec<_> = trace.into_iter().map(|(name, points)| {
-            let points = points.map(|rows| rows.into_iter().map(|((file, (l1, c1), (l2, c2), arm), hit)| {
-                serde_json::json!({"file": file, "span": [l1, c1, l2, c2],
-                                  "arm": arm.label(), "hit": hit})
-            }).collect::<Vec<_>>());
-            serde_json::json!({"name": name, "points": points})
-        }).collect();
-        std::fs::write(output, serde_json::to_vec(&serde_json::json!({"passed": passed, "cases": cases})).unwrap())
-            .unwrap();
-    }
-
-}
-
-#[cfg(test)]
-mod literal_worker_tests {
-    use super::literal_source;
-
-    #[test]
-    fn literal_gate_checks_authored_tail() {
-        let source = "on the \"Home\" screen\n  show a heading \"Fresh\".\nthat's all.\n";
-        assert!(literal_source(source));
-        assert!(literal_source(&source.replace('\n', "\r\n")));
-        for tail in [
-            "# an ignored comment",
-            "use \"other.eng\".",
-            "  show a heading \"{secret}\".",
-            "  show a heading \"Fresh\". say \"side effect\".",
-            "when someone opens \"/api\"",
-            "set db to \"/tmp/shared.db\".",
-            "expect the screen to match snapshot \"fresh\".",
-        ] {
-            assert!(!literal_source(&format!("{source}{tail}\n")), "{tail}");
-        }
-    }
-
-    #[test]
-    fn literal_worker_setting_only_accepts_exact_two_and_four() {
-        use super::requested_literal_workers;
-        for (setting, width) in [("", 1), ("1", 1), ("2", 2), ("3", 1), ("4", 4),
-                                  ("04", 1), ("4 ", 1), (" 4", 1), ("8", 1)] {
-            assert_eq!(requested_literal_workers(setting), width, "{setting:?}");
-        }
-    }
-
-    #[test]
-    fn literal_gate_rejects_effects_before_and_after_allowed_action() {
-        let allowed = "  go to the \"Other\" screen.";
-        let action = format!("when someone taps \"Next\"\n{allowed}\nthat's all.\n");
-        assert!(literal_source(&action));
-        for line in [
-            "say the contents of the file \"state.txt\".",
-            "write \"changed\" to the file \"state.txt\".",
-            "write \"changed\" to the file \"/tmp/state.txt\".",
-            "write \"changed\" to the file \"../state.txt\".",
-            "write \"changed\" to the file \"alias.txt\".",
-            "do the work.",
-            "set rows to database rows.",
-            "if yes",
-            "otherwise",
-        ] {
-            for branch in [format!("  {line}\n{allowed}"), format!("{allowed}\n  {line}")] {
-                assert!(!literal_source(&action.replace(allowed, &branch)), "{line}");
-            }
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn literal_four_has_real_simultaneous_loopback_and_separate_workdirs() {
-        use super::*;
-        use std::collections::BTreeSet;
-        use std::sync::{Arc, Condvar, Mutex};
-        use std::sync::atomic::{AtomicBool, Ordering};
-        if !Command::new("clang").arg("--version").output().is_ok_and(|p| p.status.success()) { return; }
-        let source = concat!(include_str!("../../tests/fixtures/nav-pair.eng"), r#"
-test "Third"
-  tap "Next".
-  expect the screen to show "Destination".
-that's all.
-test "Fourth"
-  tap "Next".
-  expect the screen to show "Missing".
-that's all.
-test "Tail"
-  tap "Next".
-  expect the screen to show "Destination".
-that's all.
-"#);
-        assert!(literal_source(source));
-        for width in [1, 4] {
-            let observations = Arc::new((Mutex::new(Vec::new()), Condvar::new(), AtomicBool::new(false)));
-            let capture = observations.clone();
-            LITERAL_TEST.with_borrow_mut(|test| {
-                *test = Some((width, Arc::new(move |i, port, cwd| {
-                    let (slots, ready, missed) = &*capture;
-                    let mut slots = slots.lock().unwrap();
-                    slots.push((i, port, cwd.to_owned()));
-                    ready.notify_all();
-                    if width == 4 && i < 4 {
-                        let (_slots, wait) = ready.wait_timeout_while(slots, Duration::from_secs(12),
-                            |slots| slots.len() < 4).unwrap();
-                        if wait.timed_out() {
-                            missed.store(true, Ordering::Relaxed);
-                            return Err("Four real loopback workers did not overlap.".into());
-                        }
-                    }
-                    Ok(())
-                })));
-            });
-            let run = run_tests(source, "nav.eng", &[]);
-            LITERAL_TEST.with_borrow_mut(|test| *test = None);
-            assert!(!run.unwrap());
-            assert!(!observations.2.load(Ordering::Relaxed));
-            let observed = observations.0.lock().unwrap();
-            assert_eq!(observed.len(), 5);
-            assert_eq!(observed.iter().map(|(_, _, path)| path).collect::<BTreeSet<_>>().len(), 5);
-            assert!(observed.iter().all(|(_, _, path)| !path.exists()));
-            if width == 4 {
-                assert_eq!(observed[..4].iter().map(|(_, port, _)| *port).collect::<BTreeSet<_>>().len(), 4);
-                assert_eq!(observed[4].0, 4);
-            } else {
-                assert!(observed.iter().enumerate().all(|(n, (i, _, _))| n == *i));
-            }
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn literal_popup_four_has_real_simultaneous_loopback() {
-        use super::*;
-        use std::collections::BTreeSet;
-        use std::sync::{Arc, Condvar, Mutex};
-        use std::sync::atomic::{AtomicBool, Ordering};
-        if !Command::new("clang").arg("--version").output().is_ok_and(|p| p.status.success()) { return; }
-        let source = include_str!("../../tests/fixtures/popup-pair.eng");
-        assert!(literal_source(source));
-        for width in [1, 4] {
-            let observations = Arc::new((Mutex::new(Vec::new()), Condvar::new(), AtomicBool::new(false)));
-            let capture = observations.clone();
-            LITERAL_TEST.with_borrow_mut(|test| {
-                *test = Some((width, Arc::new(move |i, port, cwd| {
-                    let (slots, ready, missed) = &*capture;
-                    let mut slots = slots.lock().unwrap();
-                    slots.push((i, port, cwd.to_owned()));
-                    ready.notify_all();
-                    if width == 4 && i < 4 {
-                        let (_slots, wait) = ready.wait_timeout_while(slots, Duration::from_secs(12),
-                            |slots| slots.len() < 4).unwrap();
-                        if wait.timed_out() {
-                            missed.store(true, Ordering::Relaxed);
-                            return Err("Four real loopback workers did not overlap.".into());
-                        }
-                    }
-                    Ok(())
-                })));
-            });
-            let run = run_tests(source, "nav.eng", &[]);
-            LITERAL_TEST.with_borrow_mut(|test| *test = None);
-            assert!(!run.unwrap());
-            assert!(!observations.2.load(Ordering::Relaxed));
-            let observed = observations.0.lock().unwrap();
-            assert_eq!(observed.len(), 4);
-            assert_eq!(observed.iter().map(|(_, _, path)| path).collect::<BTreeSet<_>>().len(), 4);
-            assert!(observed.iter().all(|(_, _, path)| !path.exists()));
-            if width == 4 {
-                assert_eq!(observed[..4].iter().map(|(_, port, _)| *port).collect::<BTreeSet<_>>().len(), 4);
-            } else {
-                assert!(observed.iter().enumerate().all(|(n, (i, _, _))| n == *i));
-            }
-        }
-    }
-
 }

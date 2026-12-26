@@ -5,6 +5,7 @@ mod app_tests;
 mod project_tests;
 #[cfg(any(test, all(target_arch = "wasm32", target_os = "unknown")))] mod browser;
 mod core;
+mod coverage;
 mod dates;
 mod definition;
 mod rename;
@@ -14,8 +15,6 @@ mod explain;
 mod fmt;
 mod llvm;
 mod locked_restore;
-#[cfg(target_os = "linux")]
-mod object_cache;
 mod modules;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))] mod migration_preview;
 mod packages;
@@ -47,20 +46,15 @@ Usage:
     plain --edition 2026|2027 COMMAND FILE   check, run, build, ir, core or explain
     plain --version                 the version and the edition of the vocabulary
     plain update                    install the latest verified release
-    plain profile FILE [ARGS...]   native Linux CPU estimates (partial, main thread only)
-    plain profile --physical FILE [ARGS...]  preview native Linux CPU stacks
+    plain profile FILE [ARGS...]    run the program and show which sentences and functions take the processor time
     plain run   FILE [ARGS...]      build the program and run it right away
     plain build FILE [-o OUT] [--profile debug|release | --target wasm|windows]
                                     compile to a native executable (LLVM + clang), or to WebAssembly
-    plain check|build FILE --incremental  preview cached checking/building on Linux
     plain deploy FILE user@host     install a site as a systemd service and check its health
     plain test  [FILE|DIR]        run app or function tests with fresh state for each case
     plain test  FILE --fixtures JSON  run one test file with isolated fixtures
     plain test  FILE --update-snapshot NAME  refresh one named screen snapshot
-    plain test  FILE --app-coverage         preview local app branch coverage (Linux)
-    plain test  FILE --return-coverage-preview  report authored screenless returns (Linux)
-    plain test  FILE --source-coverage-preview  preview authored IF arms and selected statements (Linux)
-    plain test  FILE --statement-coverage-preview  report authored screenless RETURN, PRINT, variable and field SET, collection REMOVE, FAIL, counted REPEAT, collection FOR EACH, numeric FOR RANGE, explicit UNTIL, direct WHILE, direct file reads/writes/appends/copies/deletes, list and scalar numeric ADD, scalar DOUBLE/HALVE, loop BREAK/CONTINUE, list SORT/REVERSE, block TRY, command calls, timed WAIT, and CANCEL PENDING (Linux)
+    plain test  [FILE|DIR] --coverage [FILE.info]  show the lines and branches no test reached
     plain debug FILE [ARGS...]      build and step through the program sentence by sentence
     plain debug FILE --parallel [ARGS...]  the same with background work on its own threads (Linux)
     plain dap                       local stdio Debug Adapter Protocol
@@ -90,8 +84,12 @@ struct Program {
 }
 
 fn compile(path: &str, vocabulary: &str, strict: bool) -> Result<Program, EngError> {
+    compile_file(path, vocabulary, strict, false)
+}
+
+fn compile_file(path: &str, vocabulary: &str, strict: bool, all_type_errors: bool) -> Result<Program, EngError> {
     let src = std::fs::read_to_string(path).map_err(|_| EngError::new(format!("I can't find the file {}.", path), 0, ""))?;
-    compile_with(&src, path, vocabulary, strict)
+    compile_with_options(&src, path, vocabulary, strict, None, None, all_type_errors)
 }
 
 fn compile_source(src: &str, path: &str) -> Result<Program, EngError> {
@@ -99,20 +97,13 @@ fn compile_source(src: &str, path: &str) -> Result<Program, EngError> {
 }
 
 fn compile_with(src: &str, path: &str, vocabulary: &str, strict: bool) -> Result<Program, EngError> {
-    compile_with_test_options(src, path, vocabulary, strict, None, None)
+    compile_with_options(src, path, vocabulary, strict, None, None, false)
 }
 
-fn compile_with_authored_ifs(
+fn compile_with_spans(
     src: &str, path: &str, vocabulary: &str, strict: bool, authored_through: Option<u32>,
 ) -> Result<Program, EngError> {
-    compile_with_test_options(src, path, vocabulary, strict, authored_through, None)
-}
-
-fn compile_with_test_options(
-    src: &str, path: &str, vocabulary: &str, strict: bool, authored_through: Option<u32>,
-    test_mock: Option<(&str, &str)>,
-) -> Result<Program, EngError> {
-    compile_with_options(src, path, vocabulary, strict, authored_through, test_mock, false)
+    compile_with_options(src, path, vocabulary, strict, authored_through, None, false)
 }
 
 fn compile_with_options(
@@ -121,10 +112,9 @@ fn compile_with_options(
 ) -> Result<Program, EngError> {
     let mut lx = Lexicon::from_json(vocabulary);
     let (mut prog, funcs) = match (authored_through, test_mock) {
-        (Some(last_line), None) => parser::parse_program_with_authored_ifs(src, path, &mut lx, strict, last_line)?,
+        (Some(last_line), None) => parser::parse_program_with_spans(src, path, &mut lx, strict, last_line)?,
         (None, None) => parser::parse_program(src, path, &mut lx, strict)?,
-        (None, Some((target, source))) => parser::parse_test_program(src, path, &mut lx, target, source)?,
-        (Some(_), Some(_)) => return Err(EngError::new("Unset PLAIN_UNIT_COVERAGE before using --mock.", 0, path)),
+        (_, Some((target, source))) => parser::parse_test_program(src, path, &mut lx, target, source)?,
     };
     let types = types::check(&mut prog, &funcs).map_err(|mut error| {
         if all_type_errors && authored_through.is_none() && test_mock.is_none() {
@@ -136,18 +126,6 @@ fn compile_with_options(
         presence::check(&prog)?;
     }
     Ok(Program { prog, types, funcs, file: path.to_string() })
-}
-
-fn finish_incremental_build(program: &Program, out: &str, root: &std::path::Path) -> Result<(), EngError> {
-    let hits = llvm::build_incremental(&program.prog, &program.types, &program.file, &PathBuf::from(out), root)?;
-    if hits.is_empty() {
-        eprintln!("incremental objects: stock fallback");
-    } else {
-        let cached = hits.iter().filter(|&&hit| hit).count();
-        eprintln!("incremental objects: built {}, reused {}", hits.len() - cached, cached);
-    }
-    println!("built {out}");
-    Ok(())
 }
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))] fn main() {}
@@ -173,15 +151,6 @@ fn main() {
         }
         return;
     }
-    if all == ["--internal-mixed-fixture-ir"] {
-        use std::io::Read;
-        let mut source = String::new();
-        std::io::stdin().take(65537).read_to_string(&mut source).unwrap_or_else(|_| exit(2));
-        if source.len() > 65536 { exit(2); }
-        let program = compile_source(&source, "preview.eng").unwrap_or_else(|e| { eprintln!("{}",e.report("preview.eng")); exit(1) });
-        print!("{}",llvm::emit_private_fixture(&program.prog,&program.types,&program.file).unwrap_or_else(|e| { eprintln!("{}",e.report("preview.eng")); exit(1) }));
-        return;
-    }
     let as_json = all.iter().any(|a| a == "--json");
     let mut args: Vec<String> = all.into_iter().filter(|a| a != "--json").collect();
     let mut vocabulary = syntax::LEXICON_JSON;
@@ -199,15 +168,6 @@ fn main() {
             eprintln!("Use --edition before check, run, build, ir, core or explain.");
             exit(2);
         }
-    }
-    let physical_profile = args.first().is_some_and(|a| a == "profile")
-        && args.get(1).is_some_and(|a| a == "--physical");
-    if physical_profile {
-        if args.len() < 3 {
-            eprintln!("Write: profile --physical FILE [ARG ...].");
-            exit(2);
-        }
-        args.remove(1);
     }
     let options = match args.first().map(String::as_str) {
         Some("run" | "debug" | "profile") => &args[..args.len().min(2)],
@@ -279,8 +239,12 @@ fn main() {
         }
         _ => {}
     }
-    if args.len() == 1 && args[0] == "test" {
-        args.push(".".into());
+    let mut coverage = None;
+    if args.first().is_some_and(|a| a == "test") {
+        coverage = coverage::take(&mut args);
+        if args.len() == 1 {
+            args.push(".".into());
+        }
     }
     if args.first().is_some_and(|a| a == "get") && args[1..].iter().any(|a| a == "--locked") {
         let operands: Vec<_> = args[1..].iter().filter(|a| *a != "--locked").collect();
@@ -303,53 +267,11 @@ fn main() {
         println!("{}", USAGE);
         exit(2);
     }
-    let incremental = matches!(args[0].as_str(), "check" | "build")
-        && args[2..].iter().any(|a| a == "--incremental");
     let all_type_errors = args[0] == "check" && args[2..].iter().any(|a| a == "--all-type-errors");
-    if all_type_errors && (incremental || args.iter().filter(|a| *a == "--all-type-errors").count() != 1) {
-        eprintln!("Use --all-type-errors once, after FILE, without --incremental.");
+    if all_type_errors && args.iter().filter(|a| *a == "--all-type-errors").count() != 1 {
+        eprintln!("Use --all-type-errors once, after FILE.");
         exit(2);
     }
-    if incremental {
-        let flags: Vec<_> = args.iter().enumerate().filter(|(_, a)| *a == "--incremental").map(|(i, _)| i).collect();
-        if flags.len() != 1 || flags[0] < 2 || matches!(args[flags[0] - 1].as_str(), "-o" | "--target") {
-            eprintln!("Use --incremental once, after FILE.");
-            exit(2);
-        }
-        args.remove(flags[0]);
-    }
-    let incremental_root: Option<PathBuf> = {
-        #[cfg(target_os = "linux")]
-        {
-            if incremental && !strict && vocabulary == syntax::LEXICON_JSON && profile.is_none()
-                && !args.iter().any(|a| a == "--target") && std::env::var_os("PLAIN_LIST_PROFILE_LINE").is_none() {
-                object_cache::trusted_root()
-            } else { None }
-        }
-        #[cfg(not(target_os = "linux"))]
-        { None }
-    };
-    let compile_requested = |path: &str| -> Result<(Program, bool), EngError> {
-        #[cfg(target_os = "linux")]
-        if let Some(root) = &incremental_root {
-            let src = std::fs::read_to_string(path).map_err(|_| EngError::new(format!("I can't find the file {}.", path), 0, ""))?;
-            let (mut prog, funcs) = parser::parse_recorded_program(&src, path, &mut Lexicon::load())?;
-            let (types, checked, reused) = types::check_incremental(&mut prog, &funcs, root)?;
-            let eligible = checked != 0 || reused != 0;
-            if eligible {
-                eprintln!("incremental check: checked {checked}, reused {reused}");
-            } else {
-                eprintln!("incremental check: stock fallback");
-            }
-            return Ok((Program { prog, types, funcs, file: path.to_string() }, eligible));
-        }
-        if incremental { eprintln!("incremental check: stock fallback"); }
-        if all_type_errors {
-            let src = std::fs::read_to_string(path).map_err(|_| EngError::new(format!("I can't find the file {}.", path), 0, ""))?;
-            return Ok((compile_with_options(&src, path, vocabulary, strict, None, None, true)?, false));
-        }
-        Ok((compile(path, vocabulary, strict)?, false))
-    };
     let cmd = match args[0].as_str() {
         "--emit-llvm" => "ir",
         "--dump-core" => "core",
@@ -393,7 +315,7 @@ fn main() {
     if cmd == "check" && as_json {
         update::notify();
         let name = pyfmt::basename(path);
-        match compile_requested(path) {
+        match compile_file(path, vocabulary, strict, all_type_errors) {
             Ok(_) => {
                 println!("{{\"ok\": true, \"file\": {}}}", pyfmt::json_str(&name));
                 exit(0)
@@ -440,43 +362,26 @@ fn main() {
         return;
     }
     if cmd == "test" {
-        if args[2..].iter().any(|arg| arg == "--mixed-fixtures-preview") {
-            if args.len()!=4 || args[2]!="--mixed-fixtures-preview" {
-                report(EngError::new("Use --mixed-fixtures-preview alone with its JSON manifest.",0,path));
+        let finish = |passed: bool| -> ! {
+            if let Some(coverage) = &coverage {
+                coverage.report().unwrap_or_else(|e| report(e));
             }
-            let tools=reference::Tools::unpack().unwrap_or_else(|e| report(EngError::new(format!("I couldn't unpack the test tools: {e}"),0,path)));
-            let compiler=std::env::current_exe().unwrap_or_else(|_| exit(2));
-            let status=reference::python().arg("-I").arg(tools.path("plainc/mixed_preview.py"))
-                .arg(path).arg(&args[3]).arg(compiler).status();
-            drop(tools);
-            match status {
-                Ok(status)=>exit(status.code().unwrap_or(2)),
-                Err(e)=>report(EngError::new(format!("Mixed fixture preview needs Python 3: {e}"),0,path)),
-            }
-        }
+            exit(if passed { 0 } else { 1 })
+        };
         if std::path::Path::new(path).is_dir() {
             if args.len() > 2 {
                 let option = args[2..].iter().map(String::as_str)
-                    .find(|arg| matches!(*arg, "--update-snapshot" | "--property" | "--mock" | "--app-coverage" | "--return-coverage-preview" | "--statement-coverage-preview" | "--source-coverage-preview"))
+                    .find(|arg| matches!(*arg, "--update-snapshot" | "--property" | "--mock"))
                     .unwrap_or("--fixtures");
                 report(EngError::new(format!("Project test accepts no file options. Use {option} with one file."), 0, path));
             }
-            exit(if project_tests::run(std::path::Path::new(path)) { 0 } else { 1 });
-        }
-        if let Some(flag) = args[2..].iter().find(|arg| matches!(arg.as_str(), "--return-coverage-preview" | "--statement-coverage-preview" | "--source-coverage-preview")) {
-            if args.len() != 3 || std::env::var_os("PLAIN_UNIT_COVERAGE").is_some_and(|p| !p.is_empty()) {
-                report(EngError::new(format!("Use {flag} by itself with one screenless test file and PLAIN_UNIT_COVERAGE unset."), 0, path));
-            }
-        }
-        if args[2..].iter().any(|arg| arg == "--app-coverage") && args[2..] != ["--app-coverage"] {
-            report(EngError::new("Use --app-coverage by itself with one app test file.", 0, path));
+            finish(project_tests::run(std::path::Path::new(path), coverage.as_ref()));
         }
         let source = std::fs::read_to_string(path)
             .unwrap_or_else(|_| report(EngError::new(format!("I can't find the file {}.", path), 0, "")));
-        let passed = app_tests::run_tests(&source, path, &args[2..]).unwrap_or_else(|e| report(e));
-        exit(if passed { 0 } else { 1 });
+        finish(app_tests::run_tests(&source, path, &args[2..], coverage.as_ref()).unwrap_or_else(|e| report(e)));
     }
-    let (program, incremental_eligible) = compile_requested(path).unwrap_or_else(|e| report(e));
+    let program = compile_file(path, vocabulary, strict, all_type_errors).unwrap_or_else(|e| report(e));
     match cmd {
         "check" => println!("{}: no problems found.", pyfmt::basename(path)),
         "core" => println!("{}", core::dump_program(&program.prog)),
@@ -536,14 +441,7 @@ fn main() {
             };
             match &target {
                 Some(t) => llvm::build_target(&program.prog, &program.types, &program.file, &PathBuf::from(&out), t),
-                None => {
-                    if let Some(root) = incremental_root.as_ref().filter(|_| incremental_eligible) {
-                        return finish_incremental_build(&program, &out, root).unwrap_or_else(|e| report(e));
-                    }
-                    let inputs = &program.funcs.modules.cache_sources;
-                    let salt = (!inputs.is_empty()).then(|| format!("{:?}:{}", inputs, packages::sha256(vocabulary.as_bytes())));
-                    llvm::build_profile(&program.prog, &program.types, &program.file, &PathBuf::from(&out), profile.as_deref(), salt.as_deref())
-                }
+                None => llvm::build_profile(&program.prog, &program.types, &program.file, &PathBuf::from(&out), profile.as_deref()),
             }
             .unwrap_or_else(|e| report(e));
             println!("built {}", out);
@@ -555,7 +453,7 @@ fn main() {
             let exe = if cfg!(windows) { dir.join(format!("{name}.exe")) } else { dir.join(name) };
             let parallel_debug = cmd == "debug" && args.get(2).is_some_and(|a| a == "--parallel");
             let built = if cmd == "profile" {
-                llvm::build_profile(&program.prog, &program.types, &program.file, &exe, Some(if physical_profile { "cpu-physical" } else { "cpu" }), None)
+                llvm::build_profile(&program.prog, &program.types, &program.file, &exe, Some("cpu"))
             } else if cmd == "debug" {
                 let source = std::fs::read_to_string(path)
                     .map_err(|_| EngError::new(format!("I can't find the file {}.", path), 0, ""));
@@ -570,7 +468,7 @@ fn main() {
             let mut child = Command::new(&exe);
             child.args(&args[2..]);
             #[cfg(unix)]
-            let status = if program.prog.iter().any(|s| parser::is_web_rule(s)) {
+            let status = if cmd == "profile" || program.prog.iter().any(|s| parser::is_web_rule(s)) {
                 site_status(&mut child)
             } else {
                 child.status()

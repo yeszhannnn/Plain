@@ -48,7 +48,6 @@ assert "PLAIN_BENCH_MAIN_LTO_LINES" not in os.environ
 if sys.argv[1] == "--version":
     print("plain 0.3.0 (edition 2026)")
     sys.exit(0)
-assert "PLAIN_OBJECT_CACHE" not in os.environ
 cache = Path(os.environ["TMPDIR"]) / "common"
 if sys.argv[1] == "check":
     assert cache.parent.name == "checking"
@@ -71,14 +70,13 @@ else:
             fake.chmod(0o700)
             result = root / "report.json"
             with patch.dict(os.environ, {"BENCH_CONTROL": "keep",
-                                         "PLAIN_BENCH_MAIN_LTO_LINES": "1", "PLAIN_OBJECT_CACHE": str(root),
+                                         "PLAIN_BENCH_MAIN_LTO_LINES": "1",
                                          "ImageOS": "ubuntu24", "ImageVersion": "/private/unknown"}):
                 self.assertEqual(measure_apps.benchmark(fake, 3, 2, 2026, 5, 20, "debug", result), 0)
             plaintext = result.read_text()
             self.assertNotIn(temp, plaintext)
             report = json.loads(plaintext)
             self.assertTrue(report["complete"])
-            self.assertFalse(report["application_cache"])
             self.assertEqual(report["workload"], "independent-app-entries")
             self.assertEqual(report["compiler"]["plain"], "0.3.0")
             self.assertEqual(report["compiler"]["plain_default_edition"], 2026)

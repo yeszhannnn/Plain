@@ -14,8 +14,7 @@ plain=Path(sys.argv[1]).resolve()
 expected=(fixture/"main.expected").read_bytes()
 base=os.environ|{"PATH":str(plain.parent)+":"+os.environ["PATH"],"PLAIN_WORKERS":"3",
                  "PLAIN_QUEUE_LIMIT":"0","GC_MARKERS":"1","PLAIN_NO_UPDATE_CHECK":"1"}
-for key in ("PLAIN_LIST_PROFILE_LINE","PLAIN_UNIT_COVERAGE"):
- base.pop(key,None)
+base.pop("PLAIN_LIST_PROFILE_LINE",None)
 prompt=b"(plain) "
 
 class Terminal:

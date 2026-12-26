@@ -1,5 +1,5 @@
 """Plain app tests. Each case drives a fresh app through its ordinary site rules."""
-from contextlib import nullcontext
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 import html
 import http.client
@@ -7,7 +7,6 @@ import json
 import os
 import queue
 import re
-import signal
 import subprocess
 import sys
 import tempfile
@@ -265,23 +264,13 @@ def perform(visitor, case, index, snapshots):
     return ""
 
 
-def test_child(path, trace_path=None, authored_through=None, mode="branch"):
+def test_child(path, log=""):
     import engc
     from .core import Builtin, Eval
-    source = sys.stdin.read()
-    if trace_path is None:
-        program = engc.compile_source(source, path)
-    else:
-        program = engc.compile_source(source, path, authored_through=int(authored_through))
+    from .coverage import run
+    program = engc.compile_source(sys.stdin.read(), path)
     program.prog[:] = [s for s in program.prog if not (isinstance(s, Eval) and isinstance(s.expr, Builtin) and s.expr.name == "https")]
-    if trace_path is None:
-        engc.run(program)
-    else:
-        from pathlib import Path
-        from .app_coverage_trace import AppTrace
-
-        with open(trace_path, "x", encoding="utf-8") as trace:
-            AppTrace(program, Path(path).resolve().parent, trace, returns=mode == "return").run()
+    run(program, log)
 
 
 def site_address(process):
@@ -302,44 +291,16 @@ def site_address(process):
     return ready, reader
 
 
-def literal_pair(source, cases, fixtures, update, *, setting=None):
-    """Prove eligibility from every physical line, including all test bodies.
-
-    Only literal navigation and per-visitor popups; no imports, expressions, storage, or snapshots.
-    Fail closed even for harmless variations of this small source grammar.
-    """
-    if setting is None:
-        setting = os.getenv("PLAIN_LITERAL_SCREEN_WORKERS", "")
-    if setting not in ("2", "4") or len(cases) < 2 or fixtures or update is not None:
-        return False
-    if any(step.kind not in ("open", "screen", "tap", "popup") or (step.kind == "tap" and step.fields)
-           for case in cases for step in case.steps):
-        return False
-    literal = r'"[A-Za-z0-9 _-]+"'
-    allowed = re.compile(
-        rf'on the {literal} screen|show a heading {literal}\.|test {literal}|'
-        rf'open the {literal} screen\.|expect the screen to show {literal}\.|'
-        rf'show a button {literal}\.|when someone taps {literal}|go to the {literal} screen\.|tap {literal}\.|'
-        rf'show a popup {literal}\.|expect the popup {literal}\.|'
-        r"that's all\."
-    )
-    return all(not line.strip(" \t") or allowed.fullmatch(line.strip(" \t"))
-               for line in source.split("\n"))
+def test_workers():
+    """PLAIN_TEST_WORKERS: how many cases run at the same time."""
+    setting = os.getenv("PLAIN_TEST_WORKERS", "")
+    workers = int(setting) if setting.isascii() and setting.isdigit() and len(setting) <= 2 else 1
+    return workers if 1 <= workers <= 64 else 1
 
 
-def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None, *, mocks=None, app_trace=None, return_trace=None, unit_return_trace=None, unit_statements=False, unit_branches=False):
+def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None, *, mocks=None, coverage=None):
     from .app import is_screen_header
 
-    mode = "branch"
-    if return_trace is not None:
-        if app_trace is not None:
-            raise ValueError("Select one internal app trace mode.")
-        mode, app_trace = "return", return_trace
-    if app_trace is not None:
-        if os.name != "posix":
-            raise EngError("Internal app tracing requires POSIX process termination.", 0, path)
-        if update_snapshot is not None or mocks:
-            raise EngError("App tracing cannot update snapshots or run mocks.", 0, path)
     code, cases = split_tests(split_sentences(source, path))
     if mocks:
         from .test_mocks import validate
@@ -348,11 +309,6 @@ def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None, *
         validate(mocks, cases, path)
     names = [step.value for case in cases for step in case.steps if step.kind in ("snapshot", "json_snapshot")]
     snapshots = Snapshots(path, update_snapshot, names)
-    if app_trace is not None and (not cases or not any(is_screen_header(s.text) for s in code)):
-        raise EngError("App coverage requires screens and tests.", 0, path)
-    if unit_return_trace is not None and (not cases or any(is_screen_header(s.text) for s in code)):
-        label = "Source" if unit_branches else "Statement" if unit_statements else "Return"
-        raise EngError(f"{label} coverage requires screenless tests.", 0, path)
     if not cases:
         print("No tests found.")
         return 0
@@ -360,105 +316,70 @@ def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None, *
         if names:
             raise EngError("Screen snapshots require an app with screens.", 0, path)
         from .unit_tests import run_units
-        return run_units(source, path, cases, compile_source, fixtures, mocks=mocks, return_trace=unit_return_trace, statements=unit_statements, branches=unit_branches)
+        return run_units(source, path, cases, compile_source, fixtures, mocks=mocks, coverage=coverage)
     for case in cases:
         for step in case.steps:
             if step.kind == "raise":
                 raise EngError("Expected errors require a test without screens.", step.line, path)
     executable, locations = executable_source(source, cases)
     try:
-        compile_source(executable, path)
+        program = compile_source(executable, path)
     except EngError as err:
         for issue in [err, *err.more]:
             if issue.file == path and issue.line in locations:
                 issue.line = locations[issue.line]
         raise
+    if coverage is not None:
+        coverage.expect(program, source)
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    call = "test_child(sys.argv[1])" if app_trace is None else "test_child(sys.argv[1], *sys.argv[3:])"
     command = [sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[2]); "
-               "from plainc.app_tests import test_child; " + call, os.path.abspath(path), root]
-    scope = nullcontext()
-    authored_through = str(source.count("\n") + 1) if app_trace is not None else None
+               "from plainc.app_tests import test_child; test_child(sys.argv[1], sys.argv[3])", os.path.abspath(path), root]
 
-    def execute(i, case):
-        with (tempfile.TemporaryDirectory() if app_trace is not None else scope) as trace_dir, seeded(
-                "plain-test-", fixtures, path, case.line) as working, subprocess.Popen(
-                command if trace_dir is None else [*command, os.path.join(trace_dir, "trace.jsonl"), authored_through, mode],
-                cwd=working, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                env=dict(os.environ, PORT="0", PLAIN_WEB_EXIT_AFTER="1000000", PLAIN_LOG_LEVEL="off"),
-                text=True) as proc:
-            reader = None
-            completed = False
+    def execute(i):
+        case = cases[i]
+        with tempfile.TemporaryDirectory() as notes, seeded("plain-test-", fixtures, path, case.line) as working:
+            log = os.path.join(notes, "coverage") if coverage is not None else ""
             try:
-                ready, reader = site_address(proc)
-                proc.stdin.write(executable)
-                proc.stdin.close()
+                proc = subprocess.Popen(
+                    [*command, log], cwd=working, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                    env=dict(os.environ, PORT="0", PLAIN_WEB_EXIT_AFTER="1000000", PLAIN_LOG_LEVEL="off"), text=True)
+            except OSError as err:
+                return f"line {case.line}: {err}"
+            with proc:
+                reader = None
                 try:
-                    startup = ready.get(timeout=15)
-                except queue.Empty:
-                    startup = ""
-                if not startup.startswith("The site is running at http://localhost:"):
-                    problem = f"line {case.line}: I couldn't start the test app over HTTP."
-                else:
-                    visitor = Visitor(int(startup.rsplit(":", 1)[-1]))
-                    visitor.open("/")
-                    problem = perform(visitor, case, i, snapshots)
-                    completed = not problem
-            except (OSError, ValueError, http.client.HTTPException) as err:
-                problem = f"line {case.line}: {err}"
-            finally:
-                stopped_live = proc.poll() is None
-                if stopped_live:
-                    proc.kill()
-                proc.wait()
-                if reader is not None:
-                    reader.join()
-            if app_trace is not None:
-                from .app_coverage_trace import read_points
-
-                points = None
-                if completed and stopped_live and proc.returncode == -signal.SIGKILL:
+                    ready, reader = site_address(proc)
+                    proc.stdin.write(executable)
+                    proc.stdin.close()
                     try:
-                        points = read_points(os.path.join(trace_dir, "trace.jsonl"))
-                    except (OSError, ValueError, TypeError):
-                        pass
-                app_trace(case.name, points)
+                        startup = ready.get(timeout=15)
+                    except queue.Empty:
+                        startup = ""
+                    if not startup.startswith("The site is running at http://localhost:"):
+                        problem = f"line {case.line}: I couldn't start the test app over HTTP."
+                    else:
+                        visitor = Visitor(int(startup.rsplit(":", 1)[-1]))
+                        visitor.open("/")
+                        problem = perform(visitor, case, i, snapshots)
+                except (OSError, ValueError, http.client.HTTPException) as err:
+                    problem = f"line {case.line}: {err}"
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                    proc.wait()
+                    if reader is not None:
+                        reader.join()
+            if coverage is not None:
+                coverage.read(log)
         return problem
 
-    def results():
-        setting = os.getenv("PLAIN_LITERAL_SCREEN_WORKERS", "")
-        if app_trace is not None or not literal_pair(source, cases, fixtures, update_snapshot, setting=setting):
-            for i, case in enumerate(cases):
-                yield case, execute(i, case)
-            return
-        from concurrent.futures import ThreadPoolExecutor
-        width = int(setting)
-        with ThreadPoolExecutor(max_workers=width) as pool:
-            for start in range(0, len(cases), width):
-                jobs = []
-                for i, case in enumerate(cases[start:start + width], start):
-                    try:
-                        jobs.append((case, pool.submit(execute, i, case)))
-                    except (OSError, RuntimeError) as err:
-                        # Submission can enqueue before worker startup fails.
-                        # Leaving the pool waits for work that did start; never retry it.
-                        group = "paired" if width == 2 else "parallel literal-screen"
-                        raise EngError(f"Could not submit a {group} app test: {err}",
-                                       case.line, path) from err
-                for case, job in jobs:
-                    try:
-                        result = job.result()
-                    except OSError as err:
-                        # Child launch precedes the per-process HTTP error handler.
-                        result = f"line {case.line}: {err}"
-                    yield case, result
-
     failed = 0
-    for case, problem in results():
-        print(f"{'FAIL' if problem else 'PASS'} {case.name}")
-        if problem:
-            print(f"  {problem}")
-            failed += 1
+    with ThreadPoolExecutor(max_workers=test_workers()) as pool:
+        for case, problem in zip(cases, pool.map(execute, range(len(cases)))):
+            print(f"{'FAIL' if problem else 'PASS'} {case.name}", flush=True)
+            if problem:
+                print(f"  {problem}")
+                failed += 1
     if not failed:
         try:
             snapshots.save()

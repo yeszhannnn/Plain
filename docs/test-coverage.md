@@ -1,75 +1,45 @@
-# Authored screenless coverage previews
+# Test coverage
 
-Run one screenless test file and use one preview flag by itself, with
-`PLAIN_UNIT_COVERAGE` unset. Native preview reports are supported on Linux;
-the reference compiler uses its interpreter.
+Add `--coverage` to a test run to see what the tests never reached:
 
-| Flag | Points included | JSON `format` |
-| --- | --- | --- |
-| `--return-coverage-preview` | The historical set of explicitly authored RETURN points | `plain-return-coverage-preview` |
-| `--statement-coverage-preview` | The selected authored statements listed below | `plain-statement-coverage-preview` |
-| `--source-coverage-preview` | The same selected statements plus captured authored IF arms | `plain-source-coverage-preview` |
-
-For example, use `plain test FILE --source-coverage-preview` or
-`python3 engc.py test FILE --source-coverage-preview`. None of these flags
-changes the separate app or legacy `PLAIN_UNIT_COVERAGE` reports.
-
-## Reading the report
-
-The terminal summary and missed source locations go to stdout. A produced
-preview report is JSON on stderr with `version: 2`, its `format`, `complete`
-and `points`. Each point includes a path relative to the entry directory
-and an end-exclusive `span` of four one-based line and Unicode-scalar column
-numbers. A statement has `kind: "statement"` and a `statement` label; an IF
-arm has `kind: "branch"` and `arm: "then"` or `"else"`. Both have a boolean
-`hit`. Matching physical points in the entry file and local imports combine across
-test cases and specializations.
-
-A statement hit means **entry**, not successful completion of the action.
-A zero-trip loop enters its header, not its body. A caught error can leave
-reached points in a complete report. An assertion mismatch can leave a
-complete report but still fail the command. If a worker fails to provide a
-usable trace, the report is incomplete with an empty point list and the
-command fails. Compile and option errors can be plain diagnostics rather
-than preview JSON.
-
-In CI, retain the command's exit status separately from its coverage artifact:
-
-```sh
-unset PLAIN_UNIT_COVERAGE
-status=0
-plain test FILE --source-coverage-preview 2>coverage.json || status=$?
-# Publish coverage.json only if it validates as a version-2 report.
-# Keep a valid report even when an assertion failed.
-exit "$status"
+```bash
+plain test app.eng --coverage
 ```
 
-## Statement inventory
+```
+PASS It adds a workout
+PASS Home
+2 tests, 2 passed, 0 failed.
+Coverage: 18 of 20 lines, 4 of 6 branches.
+  app.eng:7 the "if" was never false.
+  app.eng:8 never ran.
+  app.eng:30 the "if" was never true.
+  helper.eng:2 never ran.
+```
 
-| `statement` label | Selected authored operation |
-| --- | --- |
-| `return`, `print` | Supported explicit RETURN sites; direct PRINT, not generated repeated-print steps |
-| `assign`, `set_field` | Simple `set NAME to VALUE`; explicit SET of a selected record field |
-| `double`, `halve` | Selected direct scalar variable DOUBLE and HALVE |
-| `add`, `add_number` | Selected list ADD; selected numeric ADD to a scalar variable |
-| `remove`, `sort`, `reverse` | Collection REMOVE (value, index, or table key), direct list SORT and REVERSE |
-| `repeat`, `for_each`, `for_range`, `until`, `while` | Explicit counted REPEAT, collection and numeric FOR, explicit UNTIL, and direct WHILE (including `as long as`) |
-| `break`, `continue` | Explicit loop transfers |
-| `fail`, `try` | Direct textual FAIL and the opener of an explicit block TRY |
-| `write_file`, `append_file`, `read_file`, `copy_file`, `delete_file` | Direct overwrite, append, text read, block copy, and file delete |
-| `call`, `wait`, `cancel_pending` | Selected standalone command call, timed WAIT, and built-in CANCEL PENDING |
+It works the same way for apps, for functions without screens and for a whole folder. `plain test --coverage`
+tests every file under the current folder and gives one report for all of them.
 
-The preview records supported physical children in tracked IF and direct
-WHILE bodies, and in inline counted REPEAT, explicit UNTIL, collection
-FOR EACH, numeric FOR RANGE, TRY_TO, ON_ERROR, and OTHERWISE bodies.
-A selected comma-inline definition body on one physical line can also supply
-child points. Joined definitions are excluded. Newly tracked inline children
-do not add wrapper, generated, or legacy IF or RETURN points.
+## What counts
 
-This is a selected preview, not an inventory of all Plain source operations.
-It excludes generated dispatch, test probes, synthetic handler bindings,
-expression suboperations (including implicit file reads and value calls),
-repeated PRINT as a distinct action, typed-payload FAIL, text addition,
-index/key SET, other numeric updates, WAIT FOR job results, program EXIT,
-and app scenarios. Inline TRY and transaction wrappers have no block-TRY
-point. Unretained definitions are not necessarily represented as misses.
+- **A line** counts when a sentence that does something starts on it: in a screen, a tap, a function, a rule or
+  the program itself. The first line of a screen, a tap or a rule counts too: it is reached when the screen opens or
+  the button is tapped. Declarations (`a workout has …`), the first line of a definition and `that's all.` don't. A line is reached when a sentence on it began, even if that sentence then failed.
+- **A branch** is one side of an `if`, written before or after the sentence it guards. An `if` without
+  `otherwise` still has two: it was true, and it was false. When several are on one line, they count together.
+- Files brought in with `use "helpers.eng".` count. Packages in `plain-packages/` don't.
+- A function nothing calls shows as never run.
+- The checks the compiler adds (required boxes, who may open a screen) and the test sentences themselves don't count.
+- When `--mock` replaces a file in a case, that case says nothing about the file.
+
+What a test reached is kept at once, so a test that fails, times out or stops the program still counts.
+Coverage doesn't change the results or the exit code. It can't be combined with `--property`.
+
+## A file for editors and CI
+
+```bash
+plain test --coverage coverage.info
+```
+
+writes the same report in the LCOV format too, with paths relative to the folder the command runs in.
+Editors, `genhtml` and most coverage services read it.

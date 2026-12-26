@@ -1,4 +1,4 @@
-"""Exercise the actual application object cache, not a simulated inference cache."""
+"""A function reached through another file gets exactly the variants its callers need, after every edit."""
 import os
 from pathlib import Path
 import re
@@ -14,22 +14,17 @@ BRIDGE = ('use "lib.eng" only score as points.\nuse export relay.\n'
           'to find relay of a value, give back points of the value.\n')
 
 
-@unittest.skipUnless(sys.platform == "linux" and shutil.which("clang"), "Linux native cache")
+@unittest.skipUnless(sys.platform == "linux" and shutil.which("clang"), "needs Linux and clang")
 class TransitiveSpecialization(unittest.TestCase):
     def exercise(self, tool):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            cache = root / "cache"
-            cache.mkdir(mode=0o700)
             (root / "bridge.eng").write_text(BRIDGE)
             main = root / "main.eng"
             leaf = root / "lib.eng"
 
-            def observe(status):
+            def observe():
                 env = dict(os.environ, PLAIN_NO_UPDATE_CHECK="1")
-                env.pop("PLAIN_OBJECT_CACHE", None)
-                if status:
-                    env["PLAIN_OBJECT_CACHE"] = str(cache)
 
                 def run(*args):
                     result = subprocess.run(args, cwd=root, env=env, text=True,
@@ -42,13 +37,9 @@ class TransitiveSpecialization(unittest.TestCase):
                 signatures = sorted(re.findall(
                     r"^define internal (\w+) @plain\.(relay|score)_of_\d+_v\d+\((\w+) ",
                     ir, re.MULTILINE))
-                exe = root / ("cached" if status else "clean")
+                exe = root / "program"
                 exe.unlink(missing_ok=True)
-                build = run(*tool, "build", main, "--profile", "debug", "-o", exe)
-                if status:
-                    self.assertIn("application object cache: " + status, build.stderr)
-                else:
-                    self.assertNotIn("application object cache:", build.stderr)
+                run(*tool, "build", main, "--profile", "debug", "-o", exe)
                 return signatures, run(exe).stdout
 
             number = ("41", "i64", "41")
@@ -56,16 +47,16 @@ class TransitiveSpecialization(unittest.TestCase):
             # Change caller order, then only the leaf result, then undo both.
             # The untouched bridge must acquire and drop exactly the required variants.
             previous = {}
-            for calls, fixed, status in (
-                ((number,), False, "miss"),
-                ((number, text), False, "miss"),
-                ((text, number), False, "miss"),
-                ((text, number), True, "miss"),
-                ((text, number), False, "hit"),
-                ((number, text), False, "hit"),
-                ((number,), False, "hit"),
+            for calls, fixed in (
+                ((number,), False),
+                ((number, text), False),
+                ((text, number), False),
+                ((text, number), True),
+                ((text, number), False),
+                ((number, text), False),
+                ((number,), False),
             ):
-                with self.subTest(calls=calls, fixed=fixed, status=status):
+                with self.subTest(calls=calls, fixed=fixed):
                     result = '"fixed"' if fixed else "the value"
                     sources = {
                         leaf: 'use export score.\nto find score of a value, give back ' + result + '.\n',
@@ -79,9 +70,7 @@ class TransitiveSpecialization(unittest.TestCase):
                     expected = sorted(("ptr" if fixed else typ, name, typ)
                                       for _, typ, _ in calls for name in ("relay", "score"))
                     output = ''.join(("fixed" if fixed else value) + '\n' for _, _, value in calls)
-                    cached = observe(status)
-                    self.assertEqual(cached, (expected, output))
-                    self.assertEqual(observe(None), cached)
+                    self.assertEqual(observe(), (expected, output))
 
     def test_reference(self):
         self.exercise([sys.executable, "-B", str(ROOT / "engc.py")])

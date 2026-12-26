@@ -99,12 +99,9 @@ the default workload; the artifact name records which one ran.
 For local harness checks without building a compiler, run
 `python3 -m unittest discover -s tests -p test_compile_bench.py`.
 
-To compare the new profiles or measure the application object cache, use
-`--profile debug` or `--profile release`, optionally with `--application-cache`.
-Each application-cache run starts with its own empty private directory, reused
-across its three builds. The harness uses system Clang and ignores ambient `PLAIN_HOME`,
-`PLAIN_LIST_PROFILE_LINE` and `PLAIN_OBJECT_CACHE` settings. The report keeps these settings separate; do not compare Debug and
-Release as equivalent workloads.
+To compare the build profiles, use `--profile debug` or `--profile release`. The
+harness uses system Clang and ignores ambient `PLAIN_HOME` and `PLAIN_LIST_PROFILE_LINE`
+settings. Do not compare Debug and Release as equivalent workloads.
 
 ### Separate multi-entry local workload
 
@@ -114,7 +111,7 @@ disjoint 300-part ranges from the same generator, each with its own entry
 and executable (102,010 lines total). It checks all entries, builds all
 entries using a fresh shared runtime-object cache, then changes one known
 score line in exactly one entry and rebuilds only that entry. No executable
-is run and the application-object cache is disabled.
+is run.
 
 ```bash
 python3 bench/compile/measure_apps.py --profile debug --apps 10 --parts-per-app 300 \

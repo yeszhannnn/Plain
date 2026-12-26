@@ -1,5 +1,4 @@
 """Screenless test cases. Compile expressions in their source file's scope."""
-from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -7,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 
-from .app_tests import describe, equal_values
+from .app_tests import describe, equal_values, test_workers
 from .errors import EngError
 from .fixtures import seeded
 
@@ -63,16 +62,10 @@ def results(case, name, output):
     return ""
 
 
-def compile_probe(source, case, path, compile_source, *, authored_ifs=False, test_mock=None):
-    """Compile the screenless test probe; optionally retain authored IF provenance."""
+def compile_probe(source, case, path, compile_source, mock=None):
     executable, name, locations = probe(source, case, path)
     try:
-        if authored_ifs:
-            program = compile_source(executable, path, authored_through=len(source.splitlines()))
-        elif test_mock is not None:
-            program = compile_source(executable, path, test_mock=test_mock)
-        else:
-            program = compile_source(executable, path)
+        program = compile_source(executable, path, **({"test_mock": mock} if mock else {}))
     except EngError as err:
         for issue in [err, *err.more]:
             if issue.file == path:
@@ -81,110 +74,60 @@ def compile_probe(source, case, path, compile_source, *, authored_ifs=False, tes
     return executable, name, program
 
 
-def _return_child(file, last_line, destination, mode):
+def unit_child(path, log=""):
     import engc
-    from .app_coverage_trace import AppTrace
-
-    program = engc.compile_source(sys.stdin.read(), file, authored_through=int(last_line))
-    with open(destination, "x", encoding="utf-8") as trace:
-        AppTrace(program, Path(file).resolve().parent, trace, returns=True,
-                 statements=mode != "return", branches=mode == "source").run()
+    from .coverage import run
+    source, mock = json.load(sys.stdin)
+    run(engc.compile_source(source, path, test_mock=mock), log)
 
 
-def run_units(source, path, cases, compile_source, fixtures=(), *, outcomes=None, mocks=None, return_trace=None, statements=False, branches=False):
+def run_units(source, path, cases, compile_source, fixtures=(), *, outcomes=None, mocks=None, coverage=None):
     root = str(Path(__file__).resolve().parents[1])
     # The child changes cwd; make the path absolute without folding symlink/..
     # components, which would change the directory used for local imports.
     source_path = os.path.abspath(path) if os.name == "nt" else os.path.join(os.getcwd(), path)
-    child = [sys.executable, "-B", "-c",
-             "import sys; sys.path.insert(0, sys.argv[2]); import engc; "
-             "engc.run(engc.compile_source(sys.stdin.read(), sys.argv[1]))", source_path, root]
-    coverage = os.getenv("PLAIN_UNIT_COVERAGE") if outcomes is None and return_trace is None else None
-    if return_trace is not None:
-        if mocks:
-            raise ValueError("Internal return tracing cannot run mocks.")
-        from .app_coverage_trace import read_points
-
-        child[3] = ("import sys; sys.path.insert(0, sys.argv[2]); "
-                    "from plainc.unit_tests import _return_child; "
-                    "_return_child(sys.argv[1], sys.argv[3], sys.argv[4], sys.argv[5])")
-    tracing = coverage or return_trace is not None
-    if coverage:
-        from threading import Event, Lock
-        from . import branch_coverage
-
-        hits, lock, incomplete = {}, Lock(), Event()
-        child[3] = ("import sys; sys.path.insert(0, sys.argv[2]); "
-                    "from plainc.branch_coverage import child; child(sys.argv[1], sys.argv[3], sys.argv[4])")
+    child = [sys.executable, "-B", "-c", "import sys; sys.path.insert(0, sys.argv[2]); "
+             "from plainc.unit_tests import unit_child; unit_child(sys.argv[1], sys.argv[3])", source_path, root]
 
     def prepare(case):
         mock = (mocks or {}).get(case.name)
-        executable, name, _ = compile_probe(source, case, path, compile_source, test_mock=mock)
-        return case, executable, name, mock
+        executable, name, program = compile_probe(source, case, path, compile_source, mock)
+        if coverage is not None:
+            coverage.expect(program, source, mock and mock[0])
+        return case, json.dumps((executable, mock)), name, mock and mock[0]
 
     def execute(task):
-        case, executable, name, mock = task
-        command = child
-        points = None
-        if mock is not None:
-            command = [*child]
-            command[3] = ("import sys,json; sys.path.insert(0,sys.argv[2]); import engc; "
-                          "source,mock=json.load(sys.stdin); "
-                          "engc.run(engc.compile_source(source,sys.argv[1],test_mock=mock))")
-            executable = json.dumps((executable, mock))
-        with seeded("plain-unit-", fixtures, path, case.line) as working, tempfile.TemporaryFile(
-                mode="w+", encoding="utf-8") as output:
+        case, executable, name, mocked = task
+        with tempfile.TemporaryDirectory() as notes, seeded("plain-unit-", fixtures, path, case.line) as working, \
+                tempfile.TemporaryFile(mode="w+", encoding="utf-8") as output:
+            log = os.path.join(notes, "coverage") if coverage is not None else ""
             try:
-                with (tempfile.TemporaryDirectory() if tracing else nullcontext()) as trace_dir:
-                    if tracing:
-                        trace = Path(trace_dir) / "trace.json"
-                        command = [*child, str(len(source.splitlines())), str(trace)]
-                    if return_trace is not None:
-                        command = [*command, "source" if branches else "statement" if statements else "return"]
-                    proc = subprocess.run(command, cwd=working, input=executable, text=True, encoding="utf-8",
+                proc = subprocess.run([*child, log], cwd=working, input=executable, text=True, encoding="utf-8",
                                       stdout=output, stderr=subprocess.DEVNULL, timeout=15,
                                       env=dict(os.environ, PYTHONIOENCODING="utf-8"))
-                    if coverage and (proc.returncode or not trace.is_file()):
-                        incomplete.set()
-                    elif coverage:
-                        with lock:
-                            for file, span, arm, hit in json.loads(trace.read_text(encoding="utf-8")):
-                                key = file, tuple(span), arm
-                                hits[key] = hits.get(key, False) or hit
-                    if return_trace is not None and proc.returncode == 0 and trace.is_file():
-                        try:
-                            points = read_points(trace)
-                        except (OSError, ValueError, TypeError):
-                            pass
                 output.seek(0)
                 problem = results(case, name, output)
                 if not problem and proc.returncode:
                     problem = f"line {case.line}: The test process failed."
             except subprocess.TimeoutExpired:
-                if coverage:
-                    incomplete.set()
                 problem = f"line {case.line}: The test timed out."
-        return problem, points
+            if coverage is not None:
+                coverage.read(log, mocked)
+        return problem
 
-    setting = os.getenv("PLAIN_TEST_WORKERS", "")
-    workers = int(setting) if setting.isascii() and setting.isdigit() and len(setting) <= 2 else 1
-    workers = workers if 1 <= workers <= 64 else 1
     failed = 0
 
-    def report(case, result):
+    def report(case, problem):
         nonlocal failed
-        problem, points = result
-        if return_trace is not None:
-            return_trace(case.name, points)
+        failed += bool(problem)
         if outcomes is not None:
             outcomes.append(problem)
-            failed += bool(problem)
             return
         print(f"{'FAIL' if problem else 'PASS'} {case.name}")
         if problem:
-            failed += 1
             print(f"  {problem}")
 
+    workers = test_workers()
     if workers == 1:
         for case in cases:
             report(case, execute(prepare(case)))
@@ -207,6 +150,4 @@ def run_units(source, path, cases, compile_source, fixtures=(), *, outcomes=None
                     raise issue
     if outcomes is None:
         print(f"{len(cases)} tests, {len(cases) - failed} passed, {failed} failed.")
-    if coverage:
-        branch_coverage.report(hits, coverage, incomplete=incomplete.is_set())
     return int(failed > 0)

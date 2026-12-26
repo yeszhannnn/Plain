@@ -2456,7 +2456,7 @@ with a setting is a compile error. Supply values through the process environment
 | `plain audit FILE --advisories LOCAL.json` | read-only audit against a local advisory snapshot (section 7.2.1) |
 | `plain docs PACKAGE X.Y.Z` | prints versioned explicitly exported definitions, comments and checked runnable examples (section 7.2) |
 | `plain search WORD`, `plain publish FILE …` | the package registry (section 7.2) |
-| `plain profile FILE`, `engc.py profile FILE` | run a Linux console program with cooperative CPU estimates (partial) |
+| `plain profile FILE`, `engc.py profile FILE` | run the program and show which sentences and functions take the processor time (Linux, macOS) |
 | `plain build FILE --profile debug`, `plain build FILE --profile release` | native build with a separate output and a report of optimization flags |
 | `plain build FILE --target wasm\|windows` | builds for another platform (section 12.1) |
 | `plain deploy FILE user@host` | builds, installs and checks a site on a systemd server (section 12.2) |
@@ -2540,62 +2540,27 @@ skipping hidden directories, `plain-packages`, `node_modules`, `target`, `__pyca
 and symlink entries. Files without tests do not run. The command reports all test
 files even when one fails, and exits nonzero if any test file fails.
 
-Set `PLAIN_TEST_WORKERS` to 1–64 to run isolated screenless test cases concurrently.
-The default and invalid values use one worker. Results remain in source order.
-This setting never parallelizes app tests. Cases that deliberately share external resources should use one worker.
+Set `PLAIN_TEST_WORKERS` to 1–64 to run that many test cases at the same time, app cases included.
+The default and invalid values use one worker. Results remain in source order. Each case has its own
+process, port and working directory; cases that deliberately share something outside them should use one worker.
 
-Set `PLAIN_LITERAL_SCREEN_WORKERS` to `2` or `4` to opt into that many app
-test workers for static heading screens and simple button navigation. Use one statement per line, as in:
+#### Coverage
 
-```plain
-on the "Home" screen
-  show a heading "Fresh".
-that's all.
-test "Title"
-  expect the screen to show "Fresh".
-that's all.
-test "Navigation"
-  open the "Home" screen.
-  expect the screen to show "Fresh".
-that's all.
+`plain test app.eng --coverage` says after the results which lines the tests reached, and which sides of
+every `if`. It works for apps, for functions without screens, and for a whole folder (`plain test --coverage`
+gives one report for every file tested), with fixtures, snapshots and mocks too:
+
+```
+Coverage: 18 of 20 lines, 4 of 6 branches.
+  app.eng:7 the "if" was never false.
+  app.eng:8 never ran.
 ```
 
-In addition to the example's line forms, a literal `show a button "Next".`,
-a literal tap handler whose body uses only `go to the "Other" screen.`,
-and a field-free `tap "Next".` test step qualify. Quoted names must contain
-only nonempty ASCII letters, digits, spaces, underscores or hyphens.
-Other syntax (including comments), fixtures, snapshots, or `--app-coverage`
-keep the whole file serial. Imports, other handlers, setup hooks, expressions,
-and authored file, database, API, and session operations are not eligible. Each case still launches its own app on an ephemeral loopback
-port in a fresh working directory. Results stay in source order. Unset the
-flag to restore the serial default. This is not a sandbox for untrusted code.
-
-#### Screenless IF branch coverage
-
-To write a JSON report for one explicit screenless test file, use:
-
-```sh
-PLAIN_UNIT_COVERAGE=coverage.json plain test example.eng
-PLAIN_UNIT_COVERAGE=coverage.json python3 engc.py test example.eng
-```
-
-The native compiler supports this report on Linux; the Python reference uses its
-interpreter. The report covers explicitly authored prefix and postfix `if` arms
-in ordinary test-file code and local imports. It uses physical source spans,
-including distinct conditions on the same line. It does not measure statement
-coverage, loop conditions, generated checks, remote imports or app actions.
-
-This setting is ignored by `--property` and app snapshot tests, including
-`--update-snapshot`: they neither create nor overwrite the report. For directory
-discovery, each eligible file would write to the same destination, so use one
-explicit test file when collecting coverage. If a test worker times out or exits
-unsuccessfully, the report has `"complete": false` and an empty `points` list
-instead of partial counts. The test command still reports the test failure.
-
-This is the legacy version-1 branch report. For the separate version-2 reports
-of selected statements and captured IF arms, see
-[Authored screenless coverage previews](docs/test-coverage.md). Use one
-preview flag at a time, with `PLAIN_UNIT_COVERAGE` unset.
+A line counts when a sentence that does something starts on it, and as reached when that sentence began.
+The files a program uses by `use "helpers.eng"` count; downloaded packages don't. A function that nothing
+calls shows as never run. `--coverage coverage.info` also writes the report in the LCOV format that editors
+and CI services read. Tests that fail or are stopped still leave what they reached. The exit code stays that
+of the tests. `--property` runs have no coverage. See [test coverage](docs/test-coverage.md).
 
 #### Test-only local module replacements
 
@@ -2613,9 +2578,8 @@ use 1–60 ASCII letters, digits, underscores or hyphens plus `.eng`. Replacemen
 files must be regular, non-symlink UTF-8 files of at most 16 KiB and cannot import
 other dependencies. Non-local and transitive import replacement is not supported.
 Use `--mock` by itself on one explicit test file, not with application snapshots,
-properties, fixtures, or project discovery. Unset `PLAIN_UNIT_COVERAGE` before
-using mocks: coverage rejects replacements because the replacement and the original
-share one logical source identity. Test setup and call logs still live
+properties, fixtures, or project discovery. With `--coverage`, a
+replaced file doesn't count in the cases that replace it. Test setup and call logs still live
 in the case's temporary working directory. Replacements are ordinary Plain code,
 not a sandbox; use synthetic data and do not contact external services.
 
@@ -2718,44 +2682,32 @@ visitor and an empty working directory. App setup runs again, including setup fo
 memory paths. Test cases use loopback HTTP in both execution modes. Their forms go through the
 ordinary site routes. Use test settings when the app calls external services or uses absolute paths.
 
-The opt-in [Linux mixed fixture preview](docs/mixed-fixtures.md) runs the supported app cases in isolated groups of up to four. Reports stay in source order; ordinary fixture runs keep their existing behavior.
-
 The commands report every case in source order and identify a failed expectation by its source line,
 expected value and actual value. A failure makes the command exit 1. `run` and `build` leave out test actions.
 
-### 12.3.1 Optional native application object cache
+### Where the time goes
 
-On Linux with system Clang, opt in for `build` only. Create a dedicated, empty, private
-directory outside the project (mode 0700) and set `PLAIN_OBJECT_CACHE` to its absolute
-path. Never point it at downloaded, shared or untrusted data. Its contents are local
-compiler artifacts, not authenticated files. Keep the directory private: object code
-can contain source literals. Unset the variable to disable reuse.
+`plain profile FILE [ARGS...]` (`engc.py profile FILE [ARGS...]`) builds the program, runs it with the arguments and,
+when it ends, shows on stderr which sentences and functions took the processor time. Anything can be profiled: a
+command-line program, work in several threads, an app or a site (open its pages, then press Ctrl+C). Only Linux and
+macOS have it.
 
-The compiler still loads and checks every source and links a fresh executable. The cache
-holds only the application's relocatable object or LTO bitcode, not the executable.
-The key covers the loaded source and dependency contents, edition, emitted IR, compiler
-backend, runtime object bytes, profile, flags, architecture and Clang identity. The two
-compilers use distinct records. A missing or damaged record causes recompilation.
-A cache hit or miss is reported on standard error. Unsafe directory permissions disable
-the feature. Cross-compilation, bundled Zig, debugger sessions and other commands do
-not use it. This is separate from the runtime C object cache.
+```
+Profile: 0.412 s of processor time, 28 MB of memory at most.
+   self  with calls  sentence
+  32.0%       34.0%  report.eng:13
+  30.0%       30.0%  report.eng:5
+  13.0%              the runtime itself (memory, network, other threads)
+   self  with calls  function
+  50.0%       50.0%  find the steps of a start
+   3.0%       37.0%  the program itself
+```
 
-### Cooperative CPU estimates (experimental, partial)
-
-`plain profile FILE [ARGS...]` and `engc.py profile FILE [ARGS...]` build a temporary native
-Linux console program and execute it with the supplied arguments. Only run code you trust.
-Program output stays on stdout; stderr reports estimated main-thread CPU nanoseconds and sample
-counts for up to 20 hot locations, labelled by source file, line and enclosing function.
-The location table holds 2048 entries. Omitted estimates are combined into one row.
-
-This is not a stack profiler. After a varying number of statement visits, the runtime charges the
-CPU interval to the last observed statement. It also samples around explicit waits and at normal
-exit. Sleeping wall time is excluded, but CPU spent preparing a wait may appear. Short programs,
-long native operations and very small loops can give skewed results. Worker CPU, call stacks
-and inclusive function time are not measured. Calls to the same statement through different callers
-share one location. Function values (section 6.5) have expression bodies and do not get separate
-statement locations; any named function statements they execute on the main thread still get
-probes. Other commands and build profiles do not add probes.
+`self` is the time in the sentence itself; `with calls` adds the functions it called (a function that calls itself is
+counted once). About every millisecond of processor time (or as often as the system allows) the program notes which
+sentence each function that is running had come to. So these are samples, not a count: run the program for a second or
+more for figures worth comparing. Waiting takes no processor time and is not shown. A function value is part of the
+sentence that calls it. At most 15 sentences and 15 functions are shown. Other commands add nothing to a program for this.
 
 ### 12.4 Debug a program
 
@@ -2845,10 +2797,6 @@ observations by edition. Their adapter protocol does not use either compiler's i
 - native mobile apps: a site or an app can be installed on a phone's home screen (9.7.2, 9.7.4), but there is no build for the app stores;
 - inline buttons under a message and sending a message to everyone.
 
-The optional Linux incremental compilation preview is documented in
-[docs/incremental-builds.md](docs/incremental-builds.md). It does not change Plain syntax,
-ordinary frontend behavior, or the default language edition. Its closed subset
-cached build and ordinary clean build must agree on output and diagnostics.
 #### Debug Adapter Protocol
 
 The wire format follows the [Debug Adapter Protocol](https://microsoft.github.io/debug-adapter-protocol/overview.html).

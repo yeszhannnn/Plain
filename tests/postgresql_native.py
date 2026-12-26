@@ -23,7 +23,7 @@ def control(argv, cwd, env=None):
 
 ENV = dict(os.environ, PLAIN_NO_UPDATE_CHECK="1")
 for option in tuple(ENV):
-    if option.startswith(("PG", "PLAIN_EXPERIMENTAL_")) or option in ("PLAIN_OBJECT_CACHE", "PLAIN_LIST_PROFILE_LINE"):
+    if option.startswith(("PG", "PLAIN_EXPERIMENTAL_")) or option == "PLAIN_LIST_PROFILE_LINE":
         ENV.pop(option, None)
 
 

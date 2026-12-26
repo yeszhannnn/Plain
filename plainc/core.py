@@ -390,6 +390,7 @@ class If:
     cond: object
     then: list = field(default_factory=list)
     else_: list = None
+    written: bool = False       # an "if" of the program itself, not one the compiler added
     def dump(self, ind):
         lines = [f"{ind}If({self.cond})"] + dump_body(self.then, ind)
         if self.else_ is not None:

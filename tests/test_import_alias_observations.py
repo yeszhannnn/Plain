@@ -24,7 +24,6 @@ to find south of a number, give back the number plus 2.
 class ImportAliasObservations(unittest.TestCase):
     def exercise(self, tools):
         env = dict(os.environ, PLAIN_NO_UPDATE_CHECK="1")
-        env.pop("PLAIN_OBJECT_CACHE", None)
 
         def invoke(tool, root, command):
             return subprocess.run([*tool, command, "main.eng"], cwd=root, env=env,

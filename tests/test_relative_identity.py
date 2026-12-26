@@ -19,7 +19,6 @@ MAIN = LEFT + RIGHT + 'say leftvalue of 0.\nsay rightvalue of 0.\n'
 class RelativeIdentity(unittest.TestCase):
     def exercise(self, cli):
         env = dict(os.environ, PLAIN_NO_UPDATE_CHECK="1")
-        env.pop("PLAIN_OBJECT_CACHE", None)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / "common.eng").write_text(BRIDGE)

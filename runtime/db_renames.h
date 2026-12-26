@@ -35,7 +35,7 @@ static void migration_check_retired(Writing *w) {
             for (int i=0; i<w->ncols; i++) {
                 if (same_column(old,w->cols[i])) {
                     sqlite3_finalize(w->st);
-                    cap_rollback(w->h);
+                    sqlite3_close(w->h);
                     writing_discard(w);
                     pthread_mutex_unlock(&kept_lock);
                     pl_fail_kind("database","The database said: Cannot re-add a renamed column.");

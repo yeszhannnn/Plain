@@ -3,6 +3,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::coverage::Coverage;
 use crate::{app_tests, syntax};
 
 fn discover(root: &Path, found: &mut Vec<PathBuf>) -> io::Result<()> {
@@ -29,7 +30,7 @@ fn label(root: &Path, file: &Path) -> String {
         .collect::<Vec<_>>().join("/")
 }
 
-pub fn run(root: &Path) -> bool {
+pub fn run(root: &Path, coverage: Option<&Coverage>) -> bool {
     let mut found = Vec::new();
     if let Err(error) = discover(root, &mut found) {
         eprintln!("I couldn't search {}: {}.", root.display(), error);
@@ -48,7 +49,7 @@ pub fn run(root: &Path) -> bool {
             Ok(None) => continue,
             Ok(Some(source)) => {
                 println!("Testing {shown}");
-                match app_tests::run_tests(&source, &path, &[]) {
+                match app_tests::run_tests(&source, &path, &[], coverage) {
                     Ok(true) => {}
                     Ok(false) => failed += 1,
                     Err(error) => {

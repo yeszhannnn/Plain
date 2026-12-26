@@ -30,7 +30,7 @@ def expect(record, **fields):
 
 def validate(report, workload):
     parts, profile, timeout = WORKLOADS[workload]
-    expect(report, schema=1, profile=profile, application_cache=False, parts=parts,
+    expect(report, schema=1, profile=profile, parts=parts,
            seed=2026, timeout_seconds=timeout, measurement_sha256=measure.measurement_sha256(),
            generator_sha256=measure.digest((measure.HERE / "make_big.py").read_bytes()),
            memory="Linux wait4 ru_maxrss: largest single-process RSS, not simultaneous tree RSS")

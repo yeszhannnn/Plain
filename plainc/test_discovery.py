@@ -33,7 +33,7 @@ def project_sources(root):
     return sorted(sources, key=lambda path: path.relative_to(root).as_posix())
 
 
-def run_project(root, compile_source):
+def run_project(root, compile_source, coverage=None):
     import sys
     from .app_tests import run_tests, test_header
     from .errors import EngError
@@ -57,7 +57,7 @@ def run_project(root, compile_source):
             print(f"Testing {label}", flush=True)
             announced = True
             ran += 1
-            failed += int(run_tests(source, path, compile_source) != 0)
+            failed += int(run_tests(source, path, compile_source, coverage=coverage) != 0)
         except (EngError, OSError, UnicodeError) as error:
             if not announced:
                 print(f"Testing {label}", flush=True)

@@ -414,7 +414,7 @@ impl Editor {
         let checked = crate::compile_with_options(text, &path, syntax::LEXICON_JSON, false, None, None, true);
         if let Err(mut first) = checked {
             if first.range.is_none() {
-                if let Err(authored) = crate::compile_with_authored_ifs(text, &path, syntax::LEXICON_JSON, false, Some(u32::MAX)) {
+                if let Err(authored) = crate::compile_with_spans(text, &path, syntax::LEXICON_JSON, false, Some(u32::MAX)) {
                     if first.message == authored.message && first.file == authored.file && first.more.len() == authored.more.len()
                         && first.more.iter().zip(&authored.more).all(|(a, b)| a.message == b.message && a.file == b.file) {
                         first.token_span = authored.token_span;

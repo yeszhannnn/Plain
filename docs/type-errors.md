@@ -22,7 +22,7 @@ If imports, functions, calls, control flow or unsupported constructs prevent an
 independence proof, the regular diagnostic is retained. The pass has limits of
 64 KiB of source, 128 authored sentences, and eight component checks; this isn't
 a claim to list all errors in arbitrary programs. Ordinary syntax errors use
-the existing parser diagnostics. Do not combine recovery with incremental checking.
+the existing parser diagnostics.
 
 ## Reproduction
 

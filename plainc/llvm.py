@@ -90,6 +90,17 @@ def fconst(x):
     return "0x" + struct.pack(">d", x).hex().upper()
 
 
+# plain profile: a function's frame, for the time it runs (runtime/profile.c)
+FRAME_BEGIN = ["  %frame = alloca {ptr, ptr}",
+               "  %frame.at = getelementptr {ptr, ptr}, ptr %frame, i64 0, i32 1",
+               "  %frame.caller = load volatile ptr, ptr @pl_frame",
+               "  store volatile ptr %frame.caller, ptr %frame",
+               "  store volatile ptr null, ptr %frame.at",
+               "  store volatile ptr %frame, ptr @pl_frame"]
+SENTENCE = "{ptr, i32, i32, i64, i64, i64}"
+FRAME_END = "  store volatile ptr %frame.caller, ptr @pl_frame"
+
+
 class Fn:
     def __init__(self, gen, header):
         self.gen = gen
@@ -102,6 +113,7 @@ class Fn:
         self.loops = []           # (continue label, break label, "try" depth at the loop)
         self.tries = 0            # how many "try" blocks the code being emitted is inside
         self.volatile = False     # the function has "try": keep variables in memory across longjmp
+        self.framed = False       # plain profile: it says which sentence it is doing
 
     def t(self):
         self.tmp += 1
@@ -135,31 +147,19 @@ class Fn:
         self.allocas.append(f"  {name} = alloca {ty}")
 
     def text(self):
-        return "\n".join([self.header + " {", "entry:"] + self.allocas + self.prologue + self.lines + ["}"])
-
-
-@dataclasses.dataclass(frozen=True)
-class FunctionOwnership:
-    """Structured records of supported function emissions, not linkable units."""
-    symbol: str
-    file: str
-    abi: tuple
-    imports: tuple
-    module_private_strings: tuple
-    runtime_symbols: tuple
-    module_private_constants: tuple = ()
+        begin, lines = [], self.lines
+        if self.framed:
+            begin = FRAME_BEGIN
+            lines = [line for x in lines for line in ([FRAME_END, x] if x.startswith("  ret ") else [x])]
+        return "\n".join([self.header + " {", "entry:"] + self.allocas + begin + self.prologue + lines + ["}"])
 
 
 class Gen:
     wasi_regions = False
-    _ownership = None
-    _partition_names = None
 
-    def __init__(self, prog, funcs, types, file, *, _test_notes=False):
-        self._test_notes = _test_notes
-        self.profile_line = None
-        self.cpu = False
-        self.cpu_physical_probe = False
+    def __init__(self, prog, funcs, types, file):
+        self.sentences = None       # plain profile: (file, line, function) -> its place in the table
+        self.profiled = {"the program itself": 0}
         self.prog = prog
         self.funcs = funcs
         self.types = types
@@ -211,15 +211,9 @@ class Gen:
     def string(self, s):
         if s not in self.strings:
             self.strings[s] = f"@.s{len(self.strings)}"
-        symbol = self.strings[s]
-        if self._ownership is not None:
-            self._ownership["strings"][symbol] = s
-        return symbol
+        return self.strings[s]
 
     def call(self, ret, fn, args=""):
-        if self._ownership is not None and fn in ("pl_out_int", "pl_out_text", "pl_out_print"):
-            arg_types = {"pl_out_int": ("i64",), "pl_out_text": ("ptr",), "pl_out_print": ()}
-            self._ownership["runtime"][fn] = ("runtime-function", ("void", arg_types[fn]))
         if ret == "{i64, i64}":     # a pair comes back through memory the function is given (as on every platform)
             slot = self.f.t()
             self.f.alloca(slot, ret)
@@ -615,8 +609,6 @@ class Gen:
             f.emit(f"{r} = {dict(zip('+-*', ['add', 'sub', 'mul']))[e.op]} i64 {a}, {b}")
             return r
         fn = {"/": "pl_div", "%": "pl_rem", "^": "pl_ipow"}[e.op]
-        if self._ownership is not None and fn == "pl_div":
-            self._ownership["runtime"][fn] = ("runtime-function", ("i64", ("i64", "i64")))
         return self.call("i64", fn, f"i64 {a}, i64 {b}")
 
     def compare(self, e):
@@ -699,20 +691,13 @@ class Gen:
         f.emit(f"{r} = load i1, ptr {slot}")
         return r
 
-    def function_symbol(self, sig):
-        if self._partition_names is not None:
-            return self._partition_names[sig.name]
-        return f"plain.{sig.name}"
-
     def call_fn(self, e):
         sig = e.func
         args = []
         for x, pt in zip(e.args, self.types.param_types(sig)):
             args.append(f"{llt(pt)} {self.conv(self.expr(x), self.T(x), pt)}")
         ret = self.types.ret_type(sig) if sig.returns else None
-        if self._ownership is not None:
-            self._ownership["imports"][self.function_symbol(sig)] = self._function_abi(sig)
-        return self.call(llt(ret) if ret else "void", self.function_symbol(sig), ", ".join(args))
+        return self.call(llt(ret) if ret else "void", f"plain.{sig.name}", ", ".join(args))
 
     def apply(self, e):
         """f applied to x: a function value is a pointer to its code, followed by the values it copied."""
@@ -738,7 +723,7 @@ class Gen:
         f = self.f
         n = e.name
         ts = [self.T(a) for a in e.args]
-        if n == "db_keep" and not self._test_notes:
+        if n == "db_keep":
             where = ", ".join(f"ptr {self.expr(a, True)}" for a in e.args[:2])
             due = self.truthy("pl_db_due", where)
             changed, same = f.label("keep"), f.label("kept")
@@ -944,10 +929,6 @@ class Gen:
         if n == "is_number":
             return self.truthy("pl_text_is_number", f"ptr {a}")
         if n == "file_text":
-            if self._test_notes:
-                if type(e.args[0]) is not Text or e.args[0].value != "state.txt":
-                    raise ValueError("unattested file read")
-                return self.call("ptr", "pl_test_state_read", "")
             return self.call("ptr", "pl_file_read", f"ptr {a}")
         if n == "file_exists":
             return self.truthy("pl_file_exists", f"ptr {a}")
@@ -1035,15 +1016,7 @@ class Gen:
             self.cdecls["pl_db_indexes"] = "declare i64 @pl_db_indexes(ptr, ptr, ptr)"
             return self.call("i64", "pl_db_indexes", f"ptr {vs[0]}, ptr {vs[1]}, ptr {vs[2]}")
         if n == "db_rows":
-            if self._test_notes:
-                if not all(type(a) is Text for a in e.args[:2]) or [a.value for a in e.args[:2]] != ["notes.db", "notes"]:
-                    raise ValueError("unattested notes fixture")
-                return self.call("ptr", "pl_test_notes_rows", "")
             return self.call("ptr", "pl_db_rows", f"ptr {vs[0]}, ptr {vs[1]}")
-        if n == "db_keep":
-            if not all(type(a) is Text for a in e.args[:2]) or [a.value for a in e.args[:2]] != ["notes.db", "notes"]:
-                raise ValueError("unattested notes fixture")
-            return self.call("i64", "pl_test_notes_keep", f"ptr {vs[2]}")
         if n in ("redis_get", "redis_set", "redis_delete"):
             symbol = "pl_" + n
             sig = ", ".join(llt(tp) for tp in ts)
@@ -1138,8 +1111,7 @@ class Gen:
             amount = self.conv(a, at, FLOAT)
             ms = f.t()
             f.emit(f"{ms} = fmul double {amount}, {fconst(float(e.args[1].value))}")
-            wait_fn = "pl_probe_wait" if self.cpu_physical_probe else "pl_wait"
-            self.call("void", wait_fn, f"double {ms}")
+            self.call("void", "pl_wait", f"double {ms}")
             return "0"
         raise EngError(f"internal: no code for {n}")
 
@@ -1223,26 +1195,23 @@ class Gen:
             return self.from_slot(self.lookup_slot(target, create=True), self.T(target))
         return self.expr(target)
 
+    def at_sentence(self, file, line):
+        function = self.profiled.setdefault(self.sig.display if self.sig else "the program itself", len(self.profiled))
+        k = self.sentences.setdefault((file, line, function), len(self.sentences))
+        self.f.framed = True
+        self.f.emit(f"store {'' if self.f.volatile else 'volatile '}ptr getelementptr ({SENTENCE}, ptr @pl_sentences, i64 {k}), ptr %frame.at")
+
     def block(self, body):
         for s in body:
             if isinstance(s, (FuncDef, Handler, Persist)):
                 continue
             line = getattr(s, "line", 0)
             if line:
-                if self.cpu:
-                    file = self.string(s.file or self.file)
-                    function = self.string(self.sig.display if self.sig else "<main>")
-                    wait = isinstance(s, Eval) and isinstance(s.expr, Builtin) and s.expr.name == "wait"
-                    self.call("void", "pl_cpu_at", f"ptr {file}, i32 {line}, ptr {function}, i32 {int(wait)}")
-                if self._ownership is not None:
-                    self._ownership["runtime"]["pl_line"] = ("diagnostic-tls", "i32")
+                if self.sentences is not None:
+                    self.at_sentence(s.file or self.file, line)
                 self.f.emit(f"store i32 {line}, ptr @pl_line")
                 if not self.one_file:
-                    if self._ownership is not None:
-                        self._ownership["runtime"]["pl_file"] = ("diagnostic-tls", "ptr")
                     self.f.emit(f"store ptr {self.string(os.path.basename(s.file or self.file))}, ptr @pl_file")
-            if line == self.profile_line and (not s.file or s.file == self.file):
-                self.call("void", "pl_profile_snapshot", f"i32 {line}")
             self.stmt(s)
 
     def loop(self, cont, brk, body):
@@ -1308,11 +1277,7 @@ class Gen:
                 v = self.expr(s.expr)
                 el = t.args[0]
                 value = self.to_slot(self.conv(v, vt, el), el)
-                if self.profile_line:
-                    source = self.string(os.path.basename(s.file or self.file))
-                    self.call("void", "pl_profile_add", f"ptr {lst}, i64 {value}, ptr {source}, i32 {s.line}")
-                else:
-                    self.call("void", "pl_list_add", f"ptr {lst}, i64 {value}")
+                self.call("void", "pl_list_add", f"ptr {lst}, i64 {value}")
                 return
             if s.kind == "text" and isinstance(s.target, Var):     # grows in place while nothing else holds it
                 v = self.expr(s.expr, False)
@@ -1346,12 +1311,7 @@ class Gen:
         elif isinstance(s, WriteFile):
             path = self.expr(s.path)
             text = self.glued(s.parts)
-            if self._test_notes:
-                if type(s.path) is not Text or s.path.value != "state.txt" or s.append:
-                    raise ValueError("unattested file write")
-                self.call("void", "pl_test_state_write", f"ptr {text}")
-            else:
-                self.call("void", "pl_file_write", f"ptr {path}, ptr {text}, i32 {1 if s.append else 0}")
+            self.call("void", "pl_file_write", f"ptr {path}, ptr {text}, i32 {1 if s.append else 0}")
         elif isinstance(s, CopyFile):
             a, b, size, *limit = map(self.expr, s.args)
             self.call("void", "pl_file_copy", f"ptr {a}, ptr {b}, i64 {size}, i64 {limit[0] if limit else 9223372036854775807}")
@@ -1580,88 +1540,10 @@ class Gen:
 
     # ── functions and the module ──
 
-    def _function_abi(self, sig):
-        ret = llt(self.types.ret_type(sig)) if sig.returns else "void"
-        return ret, tuple(llt(t) for t in self.types.param_types(sig))
-
-    def _ownership_supported(self, sig, targets):
-        if self.cpu or self.profile_line is not None:
-            return False
-        if not sig.returns or sig.dispatch or len(sig.body) != 1:
-            return False
-        abi = self._function_abi(sig)
-        if abi[0] not in ("i64", "ptr") or any(t != "i64" for t in abi[1]):
-            return False
-        stmt = sig.body[0]
-        if type(stmt) is not Return or stmt.expr is None:
-            return False
-
-        return (self.types.ret_type(sig).name == self.T(stmt.expr).name in ("Int", "Text")
-                and self._ownership_expr(stmt.expr, sig, targets))
-
-    def _ownership_expr(self, e, sig, targets):
-        t = self.T(e).name
-        if type(e) is Num:
-            return t == "Int"
-        if type(e) is Text:
-            return t == "Text"
-        if type(e) is Var:
-            return sig is not None and t == "Int" and e.scope == "local" and e.func == sig.name and e.name in sig.params
-        if type(e) is Call:
-            return (e.func.name in targets and targets[e.func.name] is e.func
-                    and e.func.returns and self._function_abi(e.func)[0] in ("i64", "ptr")
-                    and all(pt.name == self.T(a).name == "Int" and self._ownership_expr(a, sig, targets)
-                            for a, pt in zip(e.args, self.types.param_types(e.func)))
-                    and len(e.args) == len(e.func.params))
-        if type(e) is Bin:
-            return e.op == "/" and t == "Int" and all(
-                self.T(x).name == "Int" and self._ownership_expr(x, sig, targets) for x in (e.left, e.right))
-        return False
-
-
-    def entry_with_ownership(self):
-        """Emit the synchronous direct-Print entry subset, or decline the whole entry."""
-        targets = {s.sig.name: s.sig for s in self.prog if type(s) is FuncDef}
-        kinds = self.types.kinds.by_name if self.types.kinds else {}
-        if (self.cpu or self.profile_line is not None or self.globals_ or self.users
-                or self.types.settings or any(k.name != "moment" or k.file or k.line for k in kinds.values())
-                or any(not self._ownership_supported(sig, targets) for sig in targets.values())):
-            return None
-        for stmt in self.prog:
-            if type(stmt) is FuncDef:
-                continue
-            if type(stmt) is not Print or any(
-                    self.T(e).name not in ("Int", "Text") or not self._ownership_expr(e, None, targets)
-                    for e in stmt.parts):
-                return None
-
-        record = self._ownership = {"imports": {}, "strings": {}, "runtime": {}}
-        try:
-            code = self.main()
-        finally:
-            self._ownership = None
-        if self.cdecls or self.links:
-            return None
-        return code, FunctionOwnership("main", self.file, ("i32", ("i32", "ptr")),
-                                       tuple(record["imports"].items()), tuple(record["strings"].items()),
-                                       tuple(record["runtime"].items()), tuple(self.extra))
-
-    def _function_with_ownership(self, sig, targets, *, linkage="internal"):
-        if not self._ownership_supported(sig, targets):
-            return self.function(sig), None
-        record = self._ownership = {"imports": {}, "strings": {}, "runtime": {}}
-        try:
-            code = self.function(sig, linkage=linkage)
-        finally:
-            self._ownership = None
-        return code, FunctionOwnership(self.function_symbol(sig), sig.file, self._function_abi(sig),
-                                       tuple(record["imports"].items()), tuple(record["strings"].items()),
-                                       tuple(record["runtime"].items()))
-
-    def function(self, sig, *, linkage="internal"):
+    def function(self, sig):
         params = self.types.param_types(sig)
         ret = self.types.ret_type(sig) if sig.returns else None
-        header = (f"define {linkage} {llt(ret) if ret else 'void'} @{self.function_symbol(sig)}(" +
+        header = (f"define internal {llt(ret) if ret else 'void'} @plain.{sig.name}(" +
                   ", ".join(f"{llt(t)} %p.{san(n)}" for n, t in zip(sig.params, params)) + ")")
         f = self.f = Fn(self, header)
         f.volatile = any(isinstance(x, Try) for x in walk_stmts(sig.body))
@@ -1784,12 +1666,9 @@ class Gen:
         f.volatile = any(isinstance(x, Try) for x in walk_stmts([s for s in self.prog if not isinstance(s, FuncDef)])) \
             or is_web(self.prog)
         self.sig = None
-        if self._ownership is not None:
-            self._ownership["runtime"]["pl_init"] = ("runtime-function", ("void", ("i32", "ptr")))
-            self._ownership["runtime"]["pl_file"] = ("diagnostic-tls", "ptr")
         f.emit("call void @pl_init(i32 %argc, ptr %argv)")
-        if self.cpu:
-            f.emit("call void @pl_cpu_start()")
+        if self.sentences is not None:
+            f.emit("call void @pl_profile_start()")
         kinds = list(self.types.kinds.by_name.values()) if self.types.kinds else []
         if kinds:
             rows = []
@@ -1804,8 +1683,6 @@ class Gen:
                             f"ptr @pl.kind{k.id}.fields, ptr @pl.kind{k.id}.descs, i32 {parent}}}")
             self.extra.append(f"@pl.kinds = private constant [{len(rows)} x {{ptr, i32, ptr, ptr, i32}}] "
                               f"[{', '.join(rows)}]")
-            if self._ownership is not None:
-                self._ownership["runtime"]["pl_register_kinds"] = ("runtime-function", ("void", ("ptr", "i32")))
             f.emit(f"call void @pl_register_kinds(ptr @pl.kinds, i32 {len(rows)})")
         f.emit(f"store ptr {self.string(os.path.basename(self.file))}, ptr @pl_file")
         if self.types.settings:
@@ -1915,21 +1792,9 @@ class Gen:
         f.term(f"br label %{poll}")
         f.start(stop)
 
-    def module(self, *, ownership=None):
-        if self.cpu_physical_probe:
-            if not self.cpu:
-                raise ValueError("Physical probe requires statement instrumentation")
-            self.cdecls["pl_probe_wait"] = "declare void @pl_probe_wait(double)"
+    def module(self):
         sigs = [s.sig for s in self.prog if isinstance(s, FuncDef)]
-        if ownership is None:
-            fns = [self.function(sig) for sig in sigs]
-        else:
-            targets = {sig.name: sig for sig in sigs}
-            fns = []
-            for sig in sigs:
-                code, record = self._function_with_ownership(sig, targets)
-                fns.append(code)
-                ownership[f"plain.{sig.name}"] = record
+        fns = [self.function(sig) for sig in sigs]
         fns += [self.lambda_function(lam) for lam in lambdas_in(self.prog)]
         fns += [self.slot_function(lam) for lam in parallel_lambdas(self.prog)]
         fns += [self.job_function(lam) for lam in background_lambdas(self.prog)]
@@ -1947,31 +1812,20 @@ class Gen:
                 continue
             init = "0" if int_like(t) else {"Float": "0.0", "Bool": "false"}.get(t.name, "null")
             out.append(f"@g.{san(name)} = internal global {llt(t)} {init}")
+        if self.sentences is not None:
+            rows = [f"{SENTENCE} {{ptr {self.string(file)}, i32 {line}, i32 {function}, i64 0, i64 0, i64 0}}"
+                    for file, line, function in self.sentences]
+            names = [f"{{ptr, i64, i64, i64}} {{ptr {self.string(name)}, i64 0, i64 0, i64 0}}" for name in self.profiled]
+            out += [f"@pl_sentences = global [{len(rows)} x {SENTENCE}] [{', '.join(rows)}]",
+                    f"@pl_sentence_count = constant i32 {len(rows)}",
+                    f"@pl_functions = global [{len(names)} x {{ptr, i64, i64, i64}}] [{', '.join(names)}]",
+                    f"@pl_function_count = constant i32 {len(names)}",
+                    "@pl_frame = external thread_local global ptr", "declare void @pl_profile_start()"]
         for s, g in self.strings.items():
             data = s.encode("utf-8") + b"\0"
             enc = "".join(chr(b) if 32 <= b < 127 and chr(b) not in '"\\' else f"\\{b:02X}" for b in data)
             out.append(f'{g} = private unnamed_addr constant [{len(data)} x i8] c"{enc}"')
         out += self.extra
-        if self.cpu:
-            out += ["declare void @pl_cpu_start()", "declare void @pl_cpu_at(ptr, i32, ptr, i32)"]
-        if self.cpu_physical_probe:
-            bodies, labels = [], []
-            for body in [*fns, main]:
-                header, rest = body.split(" {", 1)
-                name = header.split("@", 1)[1].split("(", 1)[0]
-                labels.append(name)
-                bodies.append(header + ' noinline optnone uwtable "disable-tail-calls"="true" {' + rest)
-            fns, main = bodies[:-1], bodies[-1]
-            n = len(labels)
-            addr, names = [], []
-            for i, name in enumerate(labels):
-                label = f"@pl.probe.name.{i}"
-                out.append(f'{label} = private constant [{len(name)+1} x i8] c"{name}\\00"')
-                addr.append(f"ptr @{name}")
-                names.append(f"ptr {label}")
-            out += [f"@pl_probe_count = constant i64 {n}",
-                    f"@pl_probe_addrs = constant [{n} x ptr] [{', '.join(addr)}]",
-                    f"@pl_probe_names = constant [{n} x ptr] [{', '.join(names)}]"]
         out += ["", DECLS] + list(self.cdecls.values()) + [""] + fns + [main, "",
                                                                      "!0 = !{!\"branch_weights\", i32 2000, i32 1}", ""]
         return "\n".join(out)
@@ -2032,17 +1886,6 @@ def emit(prog, funcs, types, file=""):
     return Gen(prog, funcs, types, file).module()
 
 
-def emit_with_function_ownership(prog, funcs, types, file=""):
-    """Whole-module bytes with advisory ownership; unsupported functions map to None.
-
-    This does not describe the entry/runtime initialization or permit independent
-    linking. The caller must supply a checked program, as with emit().
-    """
-    ownership = {}
-    code = Gen(prog, funcs, types, file).module(ownership=ownership)
-    return code, ownership
-
-
 # Link-time optimisation lets LLVM inline the runtime (list access, arithmetic helpers) into the program.
 LTO = ["-flto", "-fuse-ld=lld"] if shutil.which("ld.lld") else []
 
@@ -2051,8 +1894,6 @@ def native_flags(profile=None):
     """Ordered application, runtime and extra link flags. Keep the legacy release defaults."""
     if profile == "debug":
         return ["-O0", "-g"], ["-O0", "-g"], []
-    if profile == "cpu-physical":
-        return ["-O2"], ["-O2"], []  # no LTO across the native probe/runtime boundary
     if profile not in (None, "release", "cpu"):
         raise ValueError("Unknown build profile")
     return ["-O3", *LTO[:1]], ["-O2", *LTO[:1]], LTO[1:]
@@ -2064,17 +1905,14 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None,
                                                                          BOT_SOURCES if bot else []) + \
         (DB_SOURCES if db else []) + (["python.c"] if py else []) + (["redis.c"] if redis else [])
     if profile == "cpu":
-        sources.append("cpu_profile.c")
-    if profile == "cpu-physical":
-        sources.append("cpu_physical.c")
+        sources.append("profile.c")
     h = hashlib.sha256()
     for name in sorted(os.listdir(RUNTIME_DIR)):
         if name == "redis.c" and not redis:
             continue
         if name == "parallel_debug.h":
             continue  # native parallel debug is built by the Rust debugger entry
-        if ((name == "cpu_profile.c" and profile != "cpu") or
-            (name == "cpu_physical.c" and profile != "cpu-physical")):
+        if name == "profile.c" and profile != "cpu":
             continue
         if name.endswith((".c", ".h")):
             with open(os.path.join(RUNTIME_DIR, name), "rb") as f:
@@ -2274,26 +2112,15 @@ def build_windows(ir, output):
                         "-static", "-lgc", "-lbcrypt", "-lpthread", "-lm", "-o", output], check=True)
 
 
-def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli=False, *,
-          _partition_cache=False):
-    cpu_profile = profile in ("cpu", "cpu-physical")
+def build(prog, funcs, types, file, output, target=None, profile=None):
+    cpu_profile = profile == "cpu"
     if profile and not cpu_profile and (target or sys.platform == "win32"):
         raise EngError("Profiles need a native build on a non-Windows host.", 0, file)
-    point = os.environ.get("PLAIN_LIST_PROFILE_LINE")
     gen = Gen(prog, funcs, types, file)
     if cpu_profile:
-        if not sys.platform.startswith("linux") or target or is_web(prog) or is_bot(prog):
-            raise EngError("CPU profiling requires a native Linux console program.", 0, file)
-        if point:
-            raise EngError("Use only one profiler at a time.", 0, file)
-        gen.cpu = True
-        gen.cpu_physical_probe = profile == "cpu-physical"
-    if point and not target:
-        if not sys.platform.startswith("linux") or not point.isascii() or not point.isdigit() or len(point) > 9 or not int(point):
-            raise EngError("List profiling needs a positive Linux source line (1 to 999999999).")
-        gen.profile_line = int(point)
-        gen.cdecls["pl_profile_snapshot"] = "declare void @pl_profile_snapshot(i32)"
-        gen.cdecls["pl_profile_add"] = "declare void @pl_profile_add(ptr, i64, ptr, i32)"
+        if sys.platform == "win32":
+            raise EngError("A profile needs Linux or macOS.", 0, file)
+        gen.sentences = {}
     if target == "wasm":
         from .wasi_regions import enabled
         gen.wasi_regions = enabled(prog, types, file)
@@ -2322,17 +2149,7 @@ def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli
         bot_transport = any(isinstance(s, Handler) and not (isinstance(s.cond, Builtin) and
                             s.cond.name == "web_is") for s in prog)
         objs = runtime_objects(bot_transport, net, web, db, py, profile, redis=redis)
-        inputs = None
-        if (_partition_cache and not redis and profile is None and not point
-                and not (bot or net or web or db or py or links)):
-            from .partition_cache import application_inputs
-            inputs = application_inputs(Gen, prog, funcs, types, file, ll, app_flags, link_flags, objs)
-        if _partition_cache and inputs is None:
-            print("incremental objects: stock fallback", file=sys.stderr)
-        if inputs is None and cache_cli and os.environ.get("PLAIN_OBJECT_CACHE"):
-            from .object_cache import application_input
-            ll = application_input(ll, funcs.modules.cache_sources, profile, (app_flags, runtime_flags, link_flags), objs)
-        subprocess.run(["clang", *app_flags, *link_flags, "-Wno-override-module"] + (inputs if inputs is not None else [ll]) +
+        subprocess.run(["clang", *app_flags, *link_flags, "-Wno-override-module", ll] +
                        objs + ["-o", output] + libs, check=True)
         if profile and not cpu_profile:
             print(f"profile {profile}: app {' '.join(app_flags)}; runtime {' '.join(runtime_flags)}; "

@@ -6,12 +6,10 @@ Usage:
     engc.py migration-rename FILE TABLE OLD NEW  apply one managed column rename
     engc.py migrate-edition FILE --from 2026 --to 2027 [--write NEW_DIRECTORY]
     engc.py --edition 2026|2027 COMMAND FILE   check, run, build, ir, core or explain
-    engc.py profile FILE [ARGS...]   native Linux CPU estimates (partial, main thread only)
-    engc.py profile --physical FILE [ARGS...]  preview native Linux CPU stacks
+    engc.py profile FILE [ARGS...]   run the program and show which sentences and functions take the processor time
     engc.py run   FILE [ARGS...]      run the program right away
     engc.py build FILE [-o OUT] [--profile debug|release | --target wasm|windows]
                                       compile to a native executable (LLVM + clang), or to WebAssembly
-    engc.py check|build FILE --incremental  preview cached checking/building on Linux
     engc.py ir    FILE                print the LLVM IR       (alias: --emit-llvm)
     engc.py core  FILE                print the Core IR       (alias: --dump-core)
     engc.py explain FILE              show how each sentence was read, with brackets
@@ -20,10 +18,7 @@ Usage:
     engc.py test  [FILE|DIR]        run app or function tests with fresh state for each case
     engc.py test  FILE --fixtures JSON  run one test file with isolated fixtures
     engc.py test  FILE --update-snapshot NAME  refresh one named screen snapshot
-    engc.py test  FILE --source-coverage-preview  preview authored branches and statements in screenless tests
-    engc.py test  FILE --statement-coverage-preview  preview authored statements in screenless tests
-    engc.py test  FILE --return-coverage-preview  preview authored returns in screenless tests
-    engc.py test  FILE --app-coverage         preview local app branch coverage (Linux)
+    engc.py test  [FILE|DIR] --coverage [FILE.info]  show the lines and branches no test reached
     engc.py get   FILE                download the packages FILE uses; write plain.lock
     engc.py get   --locked FILE       restore a clean cache from plain.lock on GNU/Linux
     engc.py docs PACKAGE X.Y.Z       print versioned package API documentation
@@ -49,6 +44,7 @@ sys.path.insert(0, HERE)
 
 from plainc import interpreter  # noqa: E402
 from plainc.core import dump_program, is_bot  # noqa: E402
+from plainc.coverage import take  # noqa: E402
 from plainc.errors import AmbiguityError, EngError  # noqa: E402
 from plainc.parser import parse_program  # noqa: E402
 from plainc.types import check  # noqa: E402
@@ -78,6 +74,31 @@ def compile_source(src, file="", lx=None, *, strict=False, authored_through=None
     return Program(prog, funcs, types, file)
 
 
+def test(path, flags, coverage):
+    from plainc.app_tests import run_tests
+    if os.path.isdir(path):
+        if flags:
+            option = next((flag for flag in flags if flag in ("--update-snapshot", "--property", "--mock")), "--fixtures")
+            raise EngError(f"Project test accepts no file options. Use {option} with one file.", 0, path)
+        from plainc.test_discovery import run_project
+        return run_project(path, compile_source, coverage)
+    if flags[:1] == ["--property"]:
+        if coverage is not None:
+            raise EngError("Use --coverage without --property.", 0, path)
+        from plainc.properties import run_property
+        return run_property(path, flags[1:], compile_source)
+    with open(path, encoding="utf-8") as f:
+        source = f.read()
+    if flags[:1] == ["--mock"]:
+        from plainc.test_mocks import parse
+        return run_tests(source, path, compile_source, mocks=parse(flags[1:], path), coverage=coverage)
+    from plainc.fixtures import parse as parse_fixtures
+    update = None
+    if len(flags) >= 2 and flags[-2] == "--update-snapshot":
+        flags, update = flags[:-2], flags[-1]
+    return run_tests(source, path, compile_source, parse_fixtures(flags, path), update, coverage=coverage)
+
+
 def compile_file(path, lx=None, *, strict=False, all_type_errors=False):
     with open(path, encoding="utf-8") as f:
         return compile_source(f.read(), path, lx, strict=strict, all_type_errors=all_type_errors)
@@ -92,9 +113,9 @@ def emit_llvm(program):
     return llvm.emit(program.prog, program.funcs, program.types, program.file)
 
 
-def build(program, output, target=None, profile=None, *, cache_cli=False, _partition_cache=False):
+def build(program, output, target=None, profile=None):
     from plainc import llvm
-    llvm.build(program.prog, program.funcs, program.types, program.file, output, target, profile, cache_cli=cache_cli, _partition_cache=_partition_cache)
+    llvm.build(program.prog, program.funcs, program.types, program.file, output, target, profile)
 
 
 ALIASES = {"--emit-llvm": "ir", "--dump-core": "core"}
@@ -166,12 +187,6 @@ def main(argv):
     if "--edition" in (argv[:2] if argv[:1] in (["run"], ["debug"], ["profile"]) else argv):
         print("Write --edition before the command.", file=sys.stderr)
         return 2
-    physical_profile = argv[:2] == ["profile", "--physical"]
-    if physical_profile:
-        if len(argv) < 3:
-            print("Write: profile --physical FILE [ARG ...].", file=sys.stderr)
-            return 2
-        argv = [argv[0], *argv[2:]]
     profile = None
     options = argv[:2] if argv[:1] in (["run"], ["debug"], ["profile"]) else argv
     selectors = [i for i, a in enumerate(options) if a == "--profile" or a.startswith("--profile=")]
@@ -196,8 +211,10 @@ def main(argv):
         from plainc import lsp
         lsp.serve()
         return 0
-    if argv == ["test"]:
-        argv.append(".")
+    if argv[:1] == ["test"]:
+        coverage = take(argv)
+        if len(argv) == 1:
+            argv.append(".")
     if argv[:1] == ["get"] and "--locked" in argv[1:]:
         from pathlib import Path
         from plainc import locked_restore
@@ -220,42 +237,10 @@ def main(argv):
         print(__doc__.strip())
         return 2
     cmd, path = ALIASES.get(argv[0], argv[0]), argv[1]
-    incremental = cmd in ("check", "build") and "--incremental" in argv[2:]
     all_type_errors = cmd == "check" and "--all-type-errors" in argv[2:]
-    if all_type_errors and (incremental or argv.count("--all-type-errors") != 1):
-        print("Use --all-type-errors once, after FILE, without --incremental.", file=sys.stderr)
+    if all_type_errors and argv.count("--all-type-errors") != 1:
+        print("Use --all-type-errors once, after FILE.", file=sys.stderr)
         return 2
-    cache_root = None
-    if incremental:
-        i = argv.index("--incremental")
-        if argv.count("--incremental") != 1 or argv[i - 1] in ("-o", "--target"):
-            print("Use --incremental once, after FILE.", file=sys.stderr)
-            return 2
-        argv.pop(i)
-        if (lx is None and not strict and profile is None and "--target" not in argv
-                and not os.environ.get("PLAIN_LIST_PROFILE_LINE")):
-            from plainc.object_cache import private_root
-            try:
-                cache_root = private_root()
-            except (OSError, RuntimeError):
-                pass
-
-    def compile_requested():
-        if cache_root is None:
-            if incremental:
-                print("incremental check: stock fallback", file=sys.stderr)
-            return compile_file(path, lx, strict=strict, all_type_errors=all_type_errors)
-        from plainc.closed_check import durable_check
-        with open(path, encoding="utf-8") as source:
-            prog, funcs = parse_program(source.read(), path, _record_sources=True)
-        types, checked, reused = durable_check(prog, funcs, cache_root)
-        if checked or reused:
-            print(f"incremental check: checked {checked}, reused {reused}", file=sys.stderr)
-        else:
-            print("incremental check: stock fallback", file=sys.stderr)
-        program = Program(prog, funcs, types, path)
-        program.incremental = bool(checked or reused)
-        return program
 
     if cmd in ("search", "publish"):
         from plainc import packages
@@ -291,7 +276,7 @@ def main(argv):
         return 0
     if cmd == "check" and as_json:
         try:
-            compile_requested()
+            compile_file(path, lx, strict=strict, all_type_errors=all_type_errors)
             print(check_report(path))
             return 0
         except EngError as e:
@@ -319,67 +304,11 @@ def main(argv):
                 raise EngError(f"Migration {'rename' if apply else 'preview'}: {exc}.", 0, path) from None
             return 0
         if cmd == "test":
-            if "--mixed-fixtures-preview" in argv[2:]:
-                if len(argv) != 4 or argv[2] != "--mixed-fixtures-preview":
-                    raise EngError("Use --mixed-fixtures-preview alone with its JSON manifest.", 0, path)
-                from plainc.mixed_preview import run as run_mixed_preview
-                return run_mixed_preview(path, argv[3])
-            from plainc.app_tests import run_tests
-            if os.path.isdir(path):
-                if argv[2:]:
-                    option = next((flag for flag in argv[2:]
-                                   if flag in ("--update-snapshot", "--property", "--mock", "--app-coverage", "--return-coverage-preview", "--statement-coverage-preview", "--source-coverage-preview")), "--fixtures")
-                    raise EngError(f"Project test accepts no file options. Use {option} with one file.", 0, path)
-                from plainc.test_discovery import run_project
-                return run_project(path, compile_source)
-            preview = next((flag for flag in argv[2:]
-                            if flag in ("--return-coverage-preview", "--statement-coverage-preview", "--source-coverage-preview")), None)
-            if preview is not None:
-                if argv[2:] != [preview] or os.environ.get("PLAIN_UNIT_COVERAGE"):
-                    raise EngError(f"Use {preview} by itself with one screenless test file "
-                                   "and PLAIN_UNIT_COVERAGE unset.", 0, path)
-                from plainc.return_coverage_preview import run_preview
-                with open(path, encoding="utf-8") as f:
-                    return run_preview(f.read(), path, compile_source, statements=preview != "--return-coverage-preview",
-                                       branches=preview == "--source-coverage-preview")
-            if "--app-coverage" in argv[2:] and argv[2:] != ["--app-coverage"]:
-                raise EngError("Use --app-coverage by itself with one app test file.", 0, path)
-            if argv[2:] == ["--app-coverage"]:
-                import json
-                if not sys.platform.startswith("linux") or os.environ.get("PLAIN_UNIT_COVERAGE"):
-                    raise EngError("App coverage requires Linux with PLAIN_UNIT_COVERAGE unset.", 0, path)
-                cases = []
-
-                def record(name, points):
-                    if points is not None:
-                        points = [dict(file=file, span=list(span), arm=arm, hit=hit)
-                                  for (file, span, arm), hit in sorted(points.items())]
-                    cases.append(dict(name=name, points=points))
-
-                with open(path, encoding="utf-8") as f:
-                    status = run_tests(f.read(), path, compile_source, app_trace=record)
-                complete = all(case["points"] is not None for case in cases)
-                print(json.dumps(dict(format="plain-app-branches-preview", complete=complete,
-                                      cases=cases)), file=sys.stderr)
-                return status or int(not complete)
-            if argv[2:3] == ["--property"]:
-                from plainc.properties import run_property
-                return run_property(path, argv[3:], compile_source)
-            if argv[2:3] == ["--mock"]:
-                if os.environ.get("PLAIN_UNIT_COVERAGE"):
-                    raise EngError("Unset PLAIN_UNIT_COVERAGE before using --mock.", 0, path)
-                from plainc.test_mocks import parse
-                with open(path, encoding="utf-8") as f:
-                    return run_tests(f.read(), path, compile_source, mocks=parse(argv[3:], path))
-            from plainc.fixtures import parse as parse_fixtures
-            with open(path, encoding="utf-8") as f:
-                flags = argv[2:]
-                update = None
-                if len(flags) >= 2 and flags[-2] == "--update-snapshot":
-                    update = flags[-1]
-                    flags = flags[:-2]
-                return run_tests(f.read(), path, compile_source, parse_fixtures(flags, path), update)
-        program = compile_requested()
+            status = test(path, argv[2:], coverage)
+            if coverage is not None:
+                coverage.report()
+            return status
+        program = compile_file(path, lx, strict=strict, all_type_errors=all_type_errors)
         if cmd == "run":
             run(program, argv[2:])
         elif cmd == "profile":
@@ -387,8 +316,13 @@ def main(argv):
             import tempfile
             with tempfile.TemporaryDirectory(prefix="plain-cpu-") as d:
                 exe = os.path.join(d, "program")
-                build(program, exe, profile="cpu-physical" if physical_profile else "cpu")
-                return subprocess.run([exe, *argv[2:]]).returncode
+                build(program, exe, profile="cpu")
+                child = subprocess.Popen([exe, *argv[2:]])
+                while True:
+                    try:
+                        return child.wait()
+                    except KeyboardInterrupt:       # Ctrl+C is for the program: it gives its report and stops
+                        pass
         elif cmd == "debug":
             if argv[2:3] == ["--parallel"]:
                 import shutil
@@ -430,8 +364,7 @@ def main(argv):
             if profile:
                 default += "." + profile
             out = argv[argv.index("-o") + 1] if "-o" in argv else default
-            build(program, out, target, profile, cache_cli=True,
-                  _partition_cache=getattr(program, "incremental", False))
+            build(program, out, target, profile)
             print(f"built {out}")
         else:
             print(f"unknown command {cmd}\n\n{__doc__.strip()}")

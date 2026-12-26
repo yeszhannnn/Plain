@@ -1944,14 +1944,7 @@ class Parser:
         first, last = physical[start], physical[end - 1]
         return (first, (last[0], last[1] + 1)) if first is not None and last is not None else None
 
-    def authored_if(self, node, condition_toks, origins):
-        if isinstance(node, If) and origins is not None:
-            span = self.authored_span(condition_toks, origins)
-            if span is not None:
-                node.authored_if = span
-        return self.at(node)
-
-    def sentence(self, toks, origins=None, *, legacy_origins=True):
+    def sentence(self, toks, origins=None):
         """Parse one sentence. Returns a statement, a block header, End or ElseMark."""
         self.memo = {}
         if not toks:
@@ -2009,25 +2002,16 @@ class Parser:
             return self.at(Handler(cond, [self.sentence(strip_commas(toks[cut + 1:]))]))
         if k == "OTHERWISE":
             rest = strip_commas(toks[1:])
-            # Record the physical child, not the wrapper or legacy points.
-            return ElseMark(self.sentence(rest, origins, legacy_origins=False) if rest else None)
+            return ElseMark(self.sentence(rest, origins) if rest else None)
         if k == "TRY" and len(toks) == 1:
-            node = self.at(Try())
-            if origins is not None:
-                span = self.authored_span(toks, origins)
-                if span is not None:
-                    node.authored_try = span
-            return node
+            return self.at(Try())
         if k == "TRY_TO":
             pos = next((i for i, t in enumerate(toks) if t.kind == "ON_ERROR"), None)
             body = toks[1:pos] if pos is not None else toks[1:]
             while body and body[-1].kind in ("COMMA", "AND"):
                 body = body[:-1]
-            # Only the existing authored statement roles of the physical
-            # child sentences; the inline wrapper and legacy points stay out.
-            handler = [self.sentence(strip_commas(toks[pos + 1:]), origins,
-                                     legacy_origins=False)] if pos is not None else None
-            return self.at(Try([self.sentence(strip_commas(body), origins, legacy_origins=False)], handler))
+            handler = [self.sentence(strip_commas(toks[pos + 1:]), origins)] if pos is not None else None
+            return self.at(Try([self.sentence(strip_commas(body), origins)], handler))
         if k == "ON_ERROR":
             rest = strip_commas(toks[1:])
             if len(rest) == 3 and is_word(rest[1], "as") and rest[2].kind == "WORD" and "." not in rest[2].value:
@@ -2036,65 +2020,32 @@ class Parser:
                     self.err("A typed error handler needs a declared kind.")
                 binding = Assign(self.define(rest[2]), Builtin("catch_record", [Text(kind.name)]))
                 return ErrorMark(self.at(binding))
-            return ErrorMark(self.sentence(rest, origins, legacy_origins=False) if rest else None)
+            return ErrorMark(self.sentence(rest, origins) if rest else None)
         if k == "FAIL":
             if len(toks) >= 4 and toks[1].kind == "STR" and is_word(toks[2], "carrying"):
                 value = self.one_expr(toks[3:], "the error payload")
                 return self.at(Eval(Builtin("raise_record", [Text(toks[1].value), value])))
-            authored_toks = toks
             kind = ""
             if len(toks) > 3 and is_word(toks[-2], "as") and toks[-1].kind == "STR":    # fail with "..." as "payment"
                 kind, toks = toks[-1].value, toks[:-2]
             parts = self.choose([ps for ps, j in self.print_args(toks, 1) if j == len(toks)], "the error message",
                                 toks[1:], key=lambda ps: ", ".join(map(str, ps)))
-            node = self.at(Fail(parts, kind))
-            if origins is not None:
-                span = self.authored_span(authored_toks, origins)
-                if span is not None:
-                    node.authored_fail = span
-            return node
+            return self.at(Fail(parts, kind))
         if k in ("IF", "WHILE"):
             cut = next(iter(top_positions(toks, ("COMMA", "THEN"))), None)
             cond = self.one_cond(toks[1:cut])
-            body = [] if cut is None else [self.sentence(strip_commas(toks[cut + 1:]), origins,
-                                                         legacy_origins=legacy_origins)]
+            body = [] if cut is None else [self.sentence(strip_commas(toks[cut + 1:]), origins)]
             if k == "IF":
-                return self.authored_if(If(cond, body), toks[:cut], origins if legacy_origins else None)
-            node = self.at(While(cond, body))
-            if origins is not None:
-                span = self.authored_span(toks[:cut], origins)
-                if span is not None:
-                    node.authored_while = span
-            return node
+                return self.at(If(cond, body, written=True))
+            return self.at(While(cond, body))
         if k == "FOREACH":
-            node = self.for_each(toks, origins)
-            if origins is not None and isinstance(node, (ForEach, ForRange)):
-                cut = next(iter(top_positions(toks, ("COMMA",))), len(toks))
-                span = self.authored_span(toks[:cut], origins)
-                if span is not None:
-                    if isinstance(node, ForRange):
-                        node.authored_for_range = span
-                    else:
-                        node.authored_for_each = span
-            return node
+            return self.for_each(toks, origins)
         guard = next((i for i, t in enumerate(toks) if t.kind == "IF" and i > 0), None)
         if guard is not None:
-            body = self.sentence(strip_commas(toks[:guard]), origins, legacy_origins=legacy_origins)
-            return self.authored_if(If(self.one_cond(toks[guard + 1:]), [body]), toks[guard:],
-                                    origins if legacy_origins else None)
+            body = self.sentence(strip_commas(toks[:guard]), origins)
+            return self.at(If(self.one_cond(toks[guard + 1:]), [body], written=True))
         if k == "REPEAT":
-            node = self.repeat(toks, origins)
-            if origins is not None and isinstance(node, Repeat):
-                times = next(i for i, tok in enumerate(toks) if tok.kind == "TIMES")
-                span = self.authored_span(toks[:times + 1], origins)
-                if span is not None:
-                    node.authored_repeat = span
-            elif origins is not None and isinstance(node, While) and toks[1].kind == "UNTIL":
-                cut = next(iter(top_positions(toks, ("COMMA",))), len(toks))
-                span = self.authored_span(toks[:cut], origins)
-                if span is not None:
-                    node.authored_until = span
-            return node
+            return self.repeat(toks, origins)
         if k == "KEEP":
             stop = next((i for i, t in enumerate(toks) if t.kind in ("UNTIL", "WHILE")), None)
             if stop is None:
@@ -2105,77 +2056,10 @@ class Parser:
                 cond = Logic("not", [cond])
             return self.at(While(cond, [body]))
         if k in ("BREAK", "CONTINUE", "EXIT") and len(toks) == 1:
-            node = self.at({"BREAK": Break, "CONTINUE": Continue, "EXIT": Exit}[k]())
-            if origins is not None and isinstance(node, (Break, Continue)):
-                span = self.authored_span(toks, origins)
-                if span is not None:
-                    setattr(node, "authored_break" if isinstance(node, Break) else "authored_continue", span)
-            return node
+            return self.at({"BREAK": Break, "CONTINUE": Continue, "EXIT": Exit}[k]())
         if k == "RETURN":
-            node = self.at(Return(self.value(toks[1:]) if len(toks) > 1 else None))
-            if origins is not None and legacy_origins:
-                span = self.authored_span(toks, origins)
-                if span is not None:
-                    node.authored_return = span
-            return node
-        node = self.simple(toks, origins)
-        if origins is not None:
-            kind = None
-            if k == "PRINT" and isinstance(node, Print):
-                kind = "print"
-            elif k == "PRINT" and isinstance(node, WriteFile) and not node.append:
-                kind = "write_file"
-            elif k == "ADD" and isinstance(node, WriteFile) and node.append:
-                kind = "append_file"
-            elif isinstance(node, CopyFile) and is_word(toks[0], "copy") and is_word(toks[1], "file"):
-                kind = "copy_file"
-            elif (k == "READ" and len(toks) > 1 and is_word(toks[1], "file")
-                  and isinstance(node, Assign) and isinstance(node.expr, Builtin)
-                  and node.expr.name == "file_text"):
-                kind = "read_file"
-            # Only an explicit SET whose chosen target is a record field.
-            # Implicit IS, arithmetic updates, indices and table keys are distinct.
-            elif k == "SET" and isinstance(node, Assign) and isinstance(node.target, Field):
-                kind = "set_field"
-            # Numeric updates and special SET forms may also produce Assign.
-            elif (k == "SET" and len(toks) >= 4 and toks[1].kind == "WORD"
-                  and toks[2].kind == "TO" and isinstance(node, Assign)):
-                kind = "assign"
-            elif k == "REMOVE" and isinstance(node, DeleteFile):
-                kind = "delete_file"
-            elif k == "REMOVE" and isinstance(node, (RemoveAt, RemoveKey, RemoveValue)):
-                kind = "remove"
-            elif k == "SORT" and isinstance(node, Sort):
-                kind = "sort"
-            elif k == "REVERSE" and isinstance(node, Reverse):
-                kind = "reverse"
-            elif (k == "DOUBLE" and len(toks) == 2 and isinstance(node, Assign)
-                  and isinstance(node.target, Var) and isinstance(node.expr, Bin)
-                  and node.expr.op == "*" and isinstance(node.expr.right, Num) and node.expr.right.value == 2):
-                kind = "double"
-            elif (k == "HALVE" and len(toks) == 2 and toks[1].kind == "WORD"
-                  and isinstance(node, Assign) and isinstance(node.target, Var)
-                  and isinstance(node.expr, Bin) and node.expr.op == "/"
-                  and isinstance(node.expr.right, Num) and node.expr.right.value == 2):
-                kind = "halve"
-            elif (k == "WAIT" and isinstance(node, Eval) and isinstance(node.expr, Builtin)
-                  and node.expr.name == "wait"):
-                kind = "wait"
-            elif (len(toks) >= 3 and is_word(toks[0], "cancel") and is_word(toks[1], "pending")
-                  and isinstance(node, Eval) and isinstance(node.expr, Builtin)
-                  and node.expr.name == "cancel_pending"):
-                kind = "cancel_pending"
-            elif isinstance(node, CallStmt):
-                # Command matching selected a whole statement, not a value call.
-                kind = "call"
-            elif k == "ADD" and isinstance(node, AddTo):
-                # Typed coverage distinguishes list and scalar numeric AddTo.
-                kind = "add_candidate"
-            if kind is not None:
-                span = self.authored_span(toks, origins)
-                if span is not None:
-                    setattr(node, f"authored_{kind}", span)
-        return node
+            return self.at(Return(self.value(toks[1:]) if len(toks) > 1 else None))
+        return self.simple(toks, origins)
 
     def repeat(self, toks, origins=None):
         if len(toks) == 4 and is_word(toks[1], "as") and toks[2].kind == "NUM" and toks[2].value == 1 and \
@@ -2189,18 +2073,13 @@ class Parser:
             if toks[1].kind == "UNTIL":
                 cond = Logic("not", [cond])
             rest = strip_commas(toks[cut + 1:]) if cut is not None else []
-            # Only the explicit UNTIL form carries the original body offsets.
-            # REPEAT WHILE and legacy IF/RETURN sites keep their old shape.
-            body_origins = origins if toks[1].kind == "UNTIL" else None
-            return self.at(While(cond, [self.sentence(rest, body_origins, legacy_origins=False)] if rest else []))
+            return self.at(While(cond, [self.sentence(rest, origins)] if rest else []))
         t = next((i for i, t in enumerate(toks) if t.kind == "TIMES"), None)
         if t is None:
             self.err('Say how many times, for example: repeat 3 times, or: do the following until x is 10.')
         count = self.one_expr(toks[1:t], "how many times to repeat")
         rest = strip_commas(toks[t + 1:])
-        # These body tokens retain offsets into the original physical sentence.
-        # Statement preview can use them; don't add legacy IF or RETURN rows.
-        return self.at(Repeat(count, [self.sentence(rest, origins, legacy_origins=False)] if rest else []))
+        return self.at(Repeat(count, [self.sentence(rest, origins)] if rest else []))
 
     def for_each(self, toks, origins=None):
         if any(t.kind == "PARALLEL" for t in toks):
@@ -2232,9 +2111,7 @@ class Parser:
         node.var = self.define(head[1])
         self.at(node)
         if cut is not None:
-            # Both selected FOR forms retain the physical suffix. Only
-            # statement points are added here, not legacy IF or RETURN sites.
-            node.body = [self.sentence(strip_commas(toks[cut + 1:]), origins, legacy_origins=False)]
+            node.body = [self.sentence(strip_commas(toks[cut + 1:]), origins)]
         return node
 
     def http_options(self, toks):
@@ -2839,9 +2716,6 @@ def load_sentences(src, file, seen, lx, main=None, url=None, modules=None, *, au
     modules = modules or Modules()
     if modules.navigation_sources is not None:
         modules.navigation_sources[file] = src
-    if modules.record_sources or os.environ.get("PLAIN_OBJECT_CACHE"):
-        import hashlib
-        modules.cache_sources.append((file, url, lx.edition, hashlib.sha256(src.encode()).hexdigest()))
     out = []
     if authored_through is None:
         sentences = split_sentences(src, file)
@@ -2937,7 +2811,7 @@ def opens_group(text):
     return "," not in outside and ":" not in outside
 
 
-def parse_program(src, file="", lx=None, as_written=False, strict=False, *, authored_through=None, test_mock=None, _record_sources=False, _navigation=False, _navigation_docs=None, _app_metadata=None):
+def parse_program(src, file="", lx=None, as_written=False, strict=False, *, authored_through=None, test_mock=None, _navigation=False, _navigation_docs=None, _app_metadata=None):
     """The sentences read into a tree. as_written keeps an app's screens and taps as they are written (for fmt)
     instead of turning them into the rules of a site."""
     lx = lx or Lexicon()
@@ -2946,7 +2820,6 @@ def parse_program(src, file="", lx=None, as_written=False, strict=False, *, auth
     # Field words are derived from this program, not an earlier check.
     lx.protected.clear()
     modules = Modules()
-    modules.record_sources = _record_sources
     if _navigation:
         modules.navigation_sources = {}
         modules.navigation_docs = _navigation_docs
@@ -3050,11 +2923,10 @@ def parse_program(src, file="", lx=None, as_written=False, strict=False, *, auth
                             mapped = canonical_with_offsets(item.text, item.line, item.file, lx, after_comma=True)
                         except EngError:
                             mapped = None
-                        # Coverage provenance must not change ordinary parsing.
                         if mapped is not None and [token for token, _ in mapped] == p.sentence_toks:
                             origins = ([span for _, span in mapped], physical)
                     p.navigation = origins if _navigation else None
-                    node = p.sentence(p.sentence_toks, origins if not _navigation else None, legacy_origins=False)
+                    node = p.sentence(p.sentence_toks, origins if not _navigation else None)
                     sig.body.append(node)
                     if is_header(node):
                         stack.append(["function", sig.body, False, None])

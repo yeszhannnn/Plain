@@ -103,7 +103,7 @@ that's all.
     def test_native(self):
         self.check_cli([str(NATIVE)], native=True)
 
-    def check_serial_relative_app(self, command):
+    def check_serial_relative_app(self, command, workers="1"):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             scratch = root / "scratch"
@@ -132,7 +132,7 @@ that's all.
             fixtures = json.dumps([[basename, "seeded in worker"]])
             result = subprocess.run(
                 [*command, "test", str(source), "--fixtures", fixtures], cwd=root,
-                env=dict(os.environ, PLAIN_LITERAL_SCREEN_WORKERS="1", PLAIN_NO_UPDATE_CHECK="1",
+                env=dict(os.environ, PLAIN_TEST_WORKERS=workers, PLAIN_NO_UPDATE_CHECK="1",
                          TMPDIR=str(scratch), TEMP=str(scratch), TMP=str(scratch)),
                 capture_output=True, text=True, timeout=60,
             )

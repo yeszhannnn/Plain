@@ -42,10 +42,8 @@ pub struct Template {
 
 #[derive(Default)]
 pub struct Modules {
-    pub cache_sources: Vec<String>,
     pub(crate) navigation_docs: Option<std::rc::Rc<IndexMap<String, String>>>,
     pub(crate) navigation_sources: Option<IndexMap<String, String>>,
-    pub(crate) recipe_sources: Option<IndexMap<String, String>>,
     pub named_entries: IndexSet<String>,
     pub declarations: IndexMap<String, IndexMap<String, (bool, u32)>>,
     pub edges: Vec<(Sentence, String, Option<Directive>)>,

@@ -297,86 +297,11 @@ static void quoted(Buf *b, const char *name) {
     buf_putc(b, '"');
 }
 
-
-#ifdef PL_INTERNAL_MIXED_FIXTURES
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#include <errno.h>
-extern int sqlite3_deserialize(sqlite3 *, const char *, unsigned char *,
-                               long long, long long, unsigned);
-extern int sqlite3_exec(sqlite3 *, const char *, void *, void *, char **);
-static _Thread_local sqlite3 *active_cap;
-static sqlite3 *notes_cap;
-static unsigned char *notes_image;
-static pthread_once_t cap_once = PTHREAD_ONCE_INIT;
-static void cap_close(sqlite3 *db) {
-    if (!active_cap || db != active_cap) sqlite3_close(db);
-}
-static void cap_rollback(sqlite3 *db) {
-    if (active_cap && db == active_cap) {
-        sqlite3_exec(db,"ROLLBACK",NULL,NULL,NULL);
-    }
-    else sqlite3_close(db);
-}
-static void notes_shutdown(void) {
-    if (notes_cap && sqlite3_close(notes_cap) == SQLITE_OK) free(notes_image);
-}
-static void notes_init(void) {
-    pthread_once(&db_once, db_start);
-    if (!have_sqlite) return;
-    const char *text=getenv("PLAIN_PRIVATE_NOTES_FD");
-    char *end=NULL;
-    if (!text) return;
-    long fd=strtol(text,&end,10);
-    if (*end || fd<3 || fd>1000000) return;
-    struct stat st;
-    int flags=fcntl(fd,F_GETFL), seals=fcntl(fd,F_GET_SEALS);
-    size_t cap=1024*1024;
-    if (flags<0 || (flags&O_ACCMODE)!=O_RDONLY || seals<0 || (seals&15)!=15 ||
-        fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_size<=0 || st.st_size>(off_t)cap) return;
-    unsigned char *image=calloc(1,cap);
-    if (!image) return;
-    off_t pos=0;
-    while(pos<st.st_size) {
-        ssize_t n=pread(fd,image+pos,st.st_size-pos,pos);
-        if (n<0 && errno==EINTR) continue;
-        if (n<=0) { free(image); return; }
-        pos+=n;
-    }
-    close(fd);
-    sqlite3 *db=NULL;
-    if (sqlite3_open(":memory:",&db)!=SQLITE_OK ||
-        sqlite3_deserialize(db,"main",image,st.st_size,cap,0)!=SQLITE_OK ||
-        sqlite3_exec(db,"PRAGMA temp_store=MEMORY; PRAGMA trusted_schema=OFF",NULL,NULL,NULL)!=SQLITE_OK) {
-        if (db) sqlite3_close(db);
-        free(image);
-        return;
-    }
-    notes_image=image;
-    notes_cap=db;
-    atexit(notes_shutdown);
-}
-static void notes_select(void) {
-    pthread_once(&cap_once,notes_init);
-    if (!notes_cap) pl_fail_kind("database","Missing owned notes fixture capability.");
-    active_cap=notes_cap;
-}
-
-#else
-#define active_cap ((sqlite3 *)0)
-#define cap_close(h) sqlite3_close(h)
-#define cap_rollback(h) sqlite3_close(h)
-#endif
-
 static _Noreturn void kept_fail(sqlite3 *h, sqlite3_stmt *st) {
     char err[1024];
     snprintf(err, sizeof err, "%s", sqlite3_errmsg(h));
     if (st) sqlite3_finalize(st);
-    cap_rollback(h);
-    #ifdef PL_INTERNAL_MIXED_FIXTURES
-    active_cap=NULL;
-    #endif
+    sqlite3_close(h);
     pthread_mutex_unlock(&kept_lock);
     pl_fail_kind("database", "The database said: %s.", err);
 }
@@ -387,7 +312,6 @@ static sqlite3 *kept_open(const char *file) {
         pthread_mutex_unlock(&kept_lock);
         pl_fail_kind("database", PL_NO_SQLITE);
     }
-    if (active_cap) return active_cap;
     sqlite3 *h;
     if (sqlite3_open(file, &h) != SQLITE_OK) kept_fail(h, NULL);
     track_database(file);
@@ -515,10 +439,7 @@ static _Noreturn void writing_error(Writing *w, const char *message) {
         if (refused) pl_fail_kind("unique", "%s", refusal);
         pl_fail_kind("database", "The database said: %s.", err);
     }
-    cap_rollback(w->h); /* rolls back an uncommitted kept-table write */
-#ifdef PL_INTERNAL_MIXED_FIXTURES
-    active_cap = NULL;
-#endif
+    sqlite3_close(w->h); /* rolls back an uncommitted kept-table write */
     writing_discard(w);
     pthread_mutex_unlock(&kept_lock);
     if (refused) pl_fail_kind("unique", "%s", refusal);
@@ -534,7 +455,6 @@ static void writing_open(Writing *w) {
         pthread_mutex_unlock(&kept_lock);
         pl_fail_kind("database", PL_NO_SQLITE);
     }
-    if (active_cap) { w->h = active_cap; return; }
     if (sqlite3_open(w->k->file, &w->h) != SQLITE_OK) writing_fail(w);
     track_database(w->k->file);
     sqlite3_busy_timeout(w->h, 10000);
@@ -581,7 +501,7 @@ static void plan_column(void *ctx, const char *key, J *v, const char *raw, size_
 
 /* Run fallible SQLite operations after releasing JSON iterator temporaries. */
 static void add_columns(Writing *w) {
-    if (w->ncols && !active_cap) {
+    if (w->ncols) {
         migration_ready(w);
         migration_check_retired(w);
     }
@@ -592,16 +512,12 @@ static void add_columns(Writing *w) {
         buf_puts(&b, " ADD COLUMN ");
         quoted(&b, w->cols[i]);
         writing_run(w, buf_take(&b));
-        if (!active_cap) migration_append(w, w->cols[i]);
+        migration_append(w, w->cols[i]);
     }
 }
 
 /* The compiler passes quoted SQL and the columns of one checked kept model. No user data enters this plan. */
 int64_t pl_db_indexes(const char *file, const char *table, const char *plan) {
-#ifdef PL_INTERNAL_MIXED_FIXTURES
-    (void)file; (void)table; (void)plan;
-    pl_fail_kind("database", "Declared indexes are not available in sealed fixtures.");
-#else
     if (pg_app_target || pg_selected(nz(file)) || my_selected(nz(file)))
         pl_fail_kind("database", "Declared indexes require an ordinary kept SQLite database.");
     pthread_mutex_lock(&kept_lock);
@@ -649,7 +565,7 @@ int64_t pl_db_indexes(const char *file, const char *table, const char *plan) {
         if (rc == SQLITE_DONE) writing_run(&w, ddl);
     }
     writing_run(&w, "COMMIT");
-    cap_close(w.h);
+    sqlite3_close(w.h);
     if (unique && !w.k->unique) {
         w.k->unique = malloc((size_t)columns->len * sizeof *w.k->unique);
         for (int i = 0; i < columns->len; i++) w.k->unique[w.k->nunique++] = strdup(columns->items[i]->s);
@@ -657,7 +573,6 @@ int64_t pl_db_indexes(const char *file, const char *table, const char *plan) {
     writing_discard(&w);
     pthread_mutex_unlock(&kept_lock);
     return 0;
-#endif
 }
 
 static void name_column(void *ctx, const char *key, J *v, const char *raw, size_t n) {
@@ -778,7 +693,7 @@ static char *db_rows(const char *file, const char *table) {
         quoted(&sql, table);
         buf_puts(&sql, " (_id INTEGER PRIMARY KEY, \"_order\" REAL NOT NULL)");
         kept_run(h, buf_take(&sql));
-        cap_close(h);
+        sqlite3_close(h);
         publish_loaded_rows(file, table, &incoming);
         pthread_mutex_unlock(&kept_lock);
         return pl_strdup("");
@@ -823,7 +738,7 @@ static char *db_rows(const char *file, const char *table) {
     }
     buf_putc(&b, ']');
     sqlite3_finalize(st);
-    cap_close(h);
+    sqlite3_close(h);
     publish_loaded_rows(file, table, &incoming);
     pthread_mutex_unlock(&kept_lock);
     return buf_take(&b);
@@ -1005,7 +920,7 @@ static int64_t db_keep(const char *file, const char *table, const char *json) {
     writing_run(&w, "BEGIN IMMEDIATE");
     writing_stage(&w);
     writing_run(&w, "COMMIT");
-    cap_close(w.h);
+    sqlite3_close(w.h);
 
     writing_publish(&w);
     k->checked = pl_shared_changes;
@@ -1042,7 +957,7 @@ void *pl_db_keep_add(void *rest, const char *file, const char *table, const char
 static int64_t db_keep_all(Keep *lists) {
     int n = 0;
     for (Keep *k = lists; k; k = k->next)
-        if (active_cap || pg_app_target || pg_selected(k->file) || my_selected(k->file)) db_keep(k->file, k->table, k->json);
+        if (pg_app_target || pg_selected(k->file) || my_selected(k->file)) db_keep(k->file, k->table, k->json);
         else n++;
     if (!n) return 0;
     pthread_mutex_lock(&kept_lock);
@@ -1098,7 +1013,7 @@ _Noreturn void pl_fail_again(void);
  * tracing and rethrows the original database error and its authored location. */
 #define TRACE_DB(OP, CALL, T) \
     PlTrace trace = {0}; \
-    db_trace_begin(&trace, (OP), NULL); \
+    pl_trace_begin(&trace, (OP), NULL); \
     if (!trace.op) return CALL; \
     jmp_buf *trap = (jmp_buf *)pl_try_push(); \
     if (setjmp(*trap) != 0) { \
@@ -1109,14 +1024,6 @@ _Noreturn void pl_fail_again(void);
     pl_try_pop(); \
     pl_trace_end(&trace, 0); \
     return result
-
-static void db_trace_begin(PlTrace *trace, PlTraceOp op, const char *remote) {
-#ifdef PL_INTERNAL_MIXED_FIXTURES
-    (void)trace; (void)op; (void)remote;
-#else
-    pl_trace_begin(trace, op, remote);
-#endif
-}
 
 char *pl_db_query_at(const char *file, const char *sql, List *values, const char *descs,
                      const char *source, int32_t line) {
@@ -1137,22 +1044,6 @@ int64_t pl_db_keep_all(void *lists) {
     TRACE_DB(PL_TRACE_KEEP, db_keep_all(lists), int64_t);
 }
 #undef TRACE_DB
-
-#ifdef PL_INTERNAL_MIXED_FIXTURES
-char *pl_test_notes_rows(void) {
-    notes_select();
-    char *result=pl_db_rows("<bound-notes>","notes");
-    active_cap=NULL;
-    return result;
-}
-int64_t pl_test_notes_keep(const char *json) {
-    notes_select();
-    int64_t result=pl_db_keep("<bound-notes>","notes",json);
-    active_cap=NULL;
-    return result;
-}
-
-#endif
 
 #include "workspace_cache.h"
 

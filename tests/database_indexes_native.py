@@ -20,7 +20,7 @@ EXPECTED = (SOURCE.parent / "orders.api.expected.json").read_text(encoding="utf-
 ENV = dict(os.environ, PLAIN_NO_UPDATE_CHECK="1", PORT="0", PLAIN_WEB_EXIT_AFTER="48",
            PLAIN_WEB_THREADS="2", PLAIN_LOG_LEVEL="off")
 for key in tuple(ENV):
-    if key.startswith("PLAIN_EXPERIMENTAL_") or key == "PLAIN_OBJECT_CACHE":
+    if key.startswith("PLAIN_EXPERIMENTAL_"):
         ENV.pop(key, None)
 
 

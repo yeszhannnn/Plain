@@ -84,7 +84,7 @@ pub fn recover(src: &str, file: &str, vocabulary: &str, strict: bool, first: &mu
                 St::Print(parts) => St::Print(parts.clone()),
                 _ => return,
             };
-            trial.push(Rc::new(Stmt {line: i as u32 + 1, file: file.to_owned(), authored_if: None, k: kind}));
+            trial.push(Rc::new(Stmt {line: i as u32 + 1, file: file.to_owned(), written: false, k: kind}));
         }
         if let Err(mut e) = types::check(&mut trial, &defs) {
             let Some(index) = e.line.checked_sub(1).map(|i| i as usize) else { continue };

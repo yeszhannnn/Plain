@@ -47,18 +47,11 @@ static int g_argc;
 static char **g_argv;
 static _Thread_local unsigned long long rng_state;
 
-#if defined(__linux__) && !defined(__wasi__)
-static pthread_t profile_main;
-#endif
-
 static _Thread_local int main_errors;
 
 void pl_init(int argc, char **argv) {
     main_errors = 1;
     trace_adopt_environment();
-#if defined(__linux__) && !defined(__wasi__)
-    profile_main = pthread_self();
-#endif
     GC_set_all_interior_pointers(1);   /* texts that grow in place are pointed to past their header */
     GC_INIT();
     g_argc = argc;
@@ -76,11 +69,14 @@ void pl_exit(void) {
     exit(0);
 }
 
+_Thread_local void *volatile pl_frame;   /* plain profile: the function this thread is in (runtime/profile.c) */
+
 /* "try the following": a stack of places to jump back to when something goes wrong */
 typedef struct Trap {
     jmp_buf jb;
     struct Trap *prev;
     int debug_depth;
+    void *frame;
     int change;         /* around "do the following as one change" */
 } Trap;
 
@@ -107,6 +103,7 @@ void *pl_try_push(void) {
     Trap *t = GC_MALLOC(sizeof *t);
     t->prev = traps;
     t->debug_depth = pl_debug_depth ? pl_debug_depth() : 0;
+    t->frame = pl_frame;
     traps = t;
     return t->jb;
 }
@@ -140,6 +137,7 @@ static void fail_with(int64_t *payload, const char *kind, const char *fmt, va_li
         caught = (Caught){pl_strdup(msg), payload, pl_line, pl_file, t->prev};
         error_kind = kind;
         if (pl_debug_unwind) pl_debug_unwind(t->debug_depth);
+        pl_frame = t->frame;
         longjmp(t->jb, 1);
     }
     fflush(stdout);
@@ -1242,6 +1240,7 @@ static void leave_cancelled(void) {
     traps = j->trap->prev;
     working_on = j;
     if (pl_debug_unwind) pl_debug_unwind(j->trap->debug_depth);
+    pl_frame = j->trap->frame;
     longjmp(j->trap->jb, 1);
 }
 
@@ -2034,104 +2033,13 @@ char *pl_fill(const char *text, Map *m, const char *value_desc) {
     }
 }
 
-
-#if defined(__linux__) && !defined(__wasi__)
-#include <sys/resource.h>
-
-/* Only explicitly profiled native add statements call these hooks. The weak
- * slots have fixed addresses, are never scanned, and are never explicitly freed. */
-enum { PROFILE_SITES = 256, PROFILE_SAMPLES = 8192 };
-typedef struct {
-    const char *file;
-    int line;
-    uint64_t requested, surviving, missed;
-} GrowthSite;
-typedef struct {
-    void *weak;
-    size_t bytes;
-    int site;
-} GrowthSample;
-typedef struct {
-    GrowthSite sites[PROFILE_SITES];
-    GrowthSample samples[PROFILE_SAMPLES];
-    int nsites, nsamples;
-    uint64_t overflow;
-} GrowthProfile;
-
-static GrowthProfile *growth;
-static int snapshot_done;
-
-static GrowthProfile *profile_data(void) {
-    if (!growth) {
-        growth = GC_MALLOC_ATOMIC_UNCOLLECTABLE(sizeof *growth);
-        if (!growth) abort();
-        memset(growth, 0, sizeof *growth);
-    }
-    return growth;
+/* plain test --coverage: a sentence or a side of an "if" was reached. Its number goes to a file at once, the first
+ * time only, so a program that is stopped or fails still leaves what it did. */
+void pl_cover(unsigned char *covered, int32_t id) {
+    if (__atomic_load_n(&covered[id], __ATOMIC_RELAXED) || __atomic_exchange_n(&covered[id], 1, __ATOMIC_RELAXED)) return;
+    const char *path = getenv("PLAIN_COVERAGE_FILE");
+    FILE *f = path ? fopen(path, "ab") : NULL;
+    if (!f) return;
+    fprintf(f, "%d\n", (int)id);
+    fclose(f);
 }
-
-void pl_profile_add(List *l, int64_t value, const char *file, int line) {
-    int64_t old = l->cap;
-    pl_list_add(l, value);
-    if (old == l->cap || !pthread_equal(pthread_self(), profile_main) || snapshot_done) return;
-    GrowthProfile *p = profile_data();
-    size_t size = l->cap * sizeof *l->items;
-    int i = 0;
-    while (i < p->nsites && (p->sites[i].line != line || strcmp(p->sites[i].file, file))) i++;
-    if (i == PROFILE_SITES) {
-        p->overflow += size;
-        return;
-    }
-    if (i == p->nsites) {
-        p->sites[i].file = file;
-        p->sites[i].line = line;
-        p->nsites++;
-    }
-    GrowthSite *site = &p->sites[i];
-    site->requested += size;
-    if (p->nsamples < PROFILE_SAMPLES) {
-        GrowthSample *s = &p->samples[p->nsamples];
-        s->weak = l->items;
-        s->bytes = size;
-        s->site = i;
-        if (GC_general_register_disappearing_link(&s->weak, l->items) == GC_SUCCESS) {
-            p->nsamples++;
-            return;
-        }
-        s->weak = NULL;
-    }
-    site->missed += size;
-}
-
-static void *profile_count(void *arg) {
-    GrowthProfile *p = arg;
-    for (int i = 0; i < p->nsamples; ++i) {
-        GrowthSample *s = &p->samples[i];
-        if (s->weak) p->sites[s->site].surviving += s->bytes;
-    }
-    return NULL;
-}
-
-void pl_profile_snapshot(int line) {
-    if (!pthread_equal(pthread_self(), profile_main) || snapshot_done) return;
-    snapshot_done = 1;
-    GrowthProfile *p = profile_data();
-    GC_gcollect();
-    GC_call_with_alloc_lock(profile_count, p);
-    struct rusage usage;
-    long peak = getrusage(RUSAGE_SELF, &usage) == 0 ? usage.ru_maxrss : -1;
-    fprintf(stderr, "plain-list-profile before_line=%d peak_rss_kib=%ld overflow_bytes=%llu\n",
-            line, peak, (unsigned long long)p->overflow);
-    for (int i = 0; i < p->nsites; ++i) {
-        GrowthSite *site = &p->sites[i];
-        fprintf(stderr, "plain-list-growth line=%d requested_bytes=%llu sampled_surviving_bytes=%llu unsampled_bytes=%llu file=",
-                site->line, (unsigned long long)site->requested, (unsigned long long)site->surviving,
-                (unsigned long long)site->missed);
-        for (const unsigned char *b = (const unsigned char *)site->file; *b; b++) {
-            if (*b <= 32 || *b == 127 || *b == '%') fprintf(stderr, "%%%02X", *b);
-            else fputc(*b, stderr);
-        }
-        fputc('\n', stderr);
-    }
-}
-#endif

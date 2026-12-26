@@ -5,7 +5,7 @@
 
 static _Noreturn void migration_conflict(Writing *w) {
     if (w->st) sqlite3_finalize(w->st);
-    cap_rollback(w->h);
+    sqlite3_close(w->h);
     writing_discard(w);
     pthread_mutex_unlock(&kept_lock);
     pl_fail_kind("database", "The migration journal has an incompatible schema or versions.");
