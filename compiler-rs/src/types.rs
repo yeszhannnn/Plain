@@ -1955,7 +1955,7 @@ impl Checker {
                 self.eq(&a0, &list_t(text_t()), m("The steps of signing in take texts."))?;
                 Ok(text_t())
             }
-            "link_nonce" | "account_link_origin" | "site_origin" => Ok(text_t()),
+            "link_nonce" | "site_origin" => Ok(text_t()),
             "link_digest" | "link_stage" => {
                 self.eq(&a0, &text_t(), m("An account link token is text."))?;
                 Ok(text_t())

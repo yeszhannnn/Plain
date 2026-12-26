@@ -963,11 +963,6 @@ class Interpreter:
             if n == "link_stage":
                 self.ctx["account_link_referrer"] = True
             return hmac.new(b"Plain account links v1", a.encode(), hashlib.sha256).hexdigest() if re.fullmatch(r"[0-9a-f]{64}", a) else ""
-        if n == "account_link_origin":
-            origin = os.environ.get("PLAIN_PUBLIC_ORIGIN", "")
-            if not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", origin):
-                self.fail_as("email", "PLAIN_PUBLIC_ORIGIN must be an HTTPS origin for account links.")
-            return origin
         if n == "signin_allowed":
             return self.signin_allowed(a)
         if n == "signin_result":
@@ -1034,6 +1029,11 @@ class Interpreter:
                     self.ctx["status"] = 404
                     return '{"error":"Not found"}'
                 return data
+            if a == "saved":                          # a choice that saves at once: only whether it was kept
+                self.ctx["reply"].clear()
+                self.ctx["json_reply"] = True
+                if args[1][0] != "+":
+                    self.ctx["status"] = 409
             if a == "not found":                      # the screen for a thing that is not there
                 self.ctx["status"] = 404
             if a == "not allowed":                    # a screen the visitor's role may not open

@@ -321,7 +321,10 @@ static void deliver_mail(const char *url, const char *sender, const char *recipi
     CURLcode outcome = curl_easy_perform(c);
     curl_slist_free_all(to);
     curl_easy_cleanup(c);
-    if (outcome != CURLE_OK) pl_fail_kind("email", "%s", error);
+    if (outcome != CURLE_OK) {                  /* the reason is for the one who runs the program, also when it goes on */
+        fprintf(stderr, "An email was not delivered: %s.\n", curl_easy_strerror(outcome));
+        pl_fail_kind("email", "%s", error);
+    }
 }
 
 void pl_email(const char *to, const char *subject, const char *text) {

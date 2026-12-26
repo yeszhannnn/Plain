@@ -494,6 +494,9 @@ that's all.
   `show a picture "x.png" described as "What it shows"` (or `as decoration`),
   `show a link "Help" to "/help"`, `show a text box "Label" as their name` (also `number box`, `decimal box`),
   `show a choice "Label" of "A", "B" and "C" as their pick`, `show a button "Save"`.
+- A choice that saves at once, without a button, also in a list: `show a choice "State" of "Open" and "Done" as the state of
+  task by its code, saving at once.` (`by its` names the field that is different for each one; `as their view` works too).
+  `when someone changes "State", …` runs after it as one change with it; `fail with "…"` there takes the choice back and shows why.
 - Boxes check themselves: `show a text box "Code" as their code, required, like "SHD-[0-9]{2}", or say "Like SHD-12.".`
   (also `from 1 to 100` for numbers, `from 3 to 40 letters` for text). A tap checks only the boxes it uses, in the
   browser and again in the program; a wrong box keeps what was typed and shows its message under it.

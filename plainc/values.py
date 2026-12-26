@@ -1967,14 +1967,16 @@ def app_piece(kind, parts, csrf="", nonce="", visitor_zone=False):
                          f'<span>({e(lat)}, {e(lon)})</span>{invalid}</li>')
         return ('<section data-route-map aria-label="Route map and stops"><div data-route-visual hidden></div>'
                 '<p data-route-note role="status" hidden></p><h2>Route stops</h2><ol>'+''.join(items)+'</ol></section>')
-    if kind == "keyedpicker":
-        key, selected, label, event, *options = parts
-        optimistic = event.startswith("optimistic-") and os.environ.get("PLAIN_EXPERIMENTAL_OPTIMISTIC_PICKER") == "1"
-        current = f'<p>Current: <strong data-picker-display>{e(selected)}</strong></p>' if optimistic else ""
-        return (f'<div data-keyed-picker="{e(key)}" data-picker-event="{e(event)}">{current}<label>{e(label)} {e(key)}<select>'
-                + "".join(f'<option{" selected" if selected == v else ""} value="{e(v)}">{e(v)}</option>' for v in options)
-                + '</select></label><button type="button" data-picker-save>Save choice</button>'
-                  '<output aria-live="polite"></output></div>')
+    if kind == "saving choice":
+        label, here, place, key, name, value, opts = *parts[:6], parts[6:]
+        known = value in opts
+        return (f'<div class="saving" data-save="{e(here)}" data-place="{e(place)}" data-key="{e(key)}" data-name="{e(name)}"><label>{e(label)}'
+                + (f'<span class="sr"> {e(key)}</span>' if key else "") + '<select autocomplete="off">'
+                + ("" if known else f'<option value="" selected disabled>{e(value)}</option>')
+                + "".join(f'<option{" selected" if o == value else ""}>{e(o)}</option>' for o in opts)
+                + '</select></label><output aria-live="polite"></output></div>')
+    if kind == "saved":
+        return '{"saved":true}' if parts[0] == "+" else '{"saved":false,"why":' + json.dumps(parts[0][1:].lstrip(" "), ensure_ascii=False) + "}"
     if kind == "choice":
         label, name, value, opts = parts[0], parts[1], parts[2], parts[3:]
         return (f'<label>{e(label)}<select name="{e(name)}">'

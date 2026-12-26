@@ -11,28 +11,13 @@ that's all.
 
 on the "Booking" screen
   show a heading "Choose a date".
-  show a keyedpicker "booking", their selected, "Date for", "book-date", "2030-06-15", "2030-06-16", "2030-06-17".
+  show a choice "Date" of "2030-06-15", "2030-06-16" and "2030-06-17" as their selected, saving at once.
 that's all.
+
+when someone changes "Date", add 1 to their saves.
 
 on the "Summary" screen
   show a heading "Booking summary".
   show their selected.
   show a stat "Saves" with their saves.
-that's all.
-
-when someone posts to "/__plain_picker/book-date"
-  set date value to the form field "value".
-  if the form field "key" is not "booking"
-    reply with status 404.
-    reply "Unknown booking.".
-  otherwise
-    if date value is "2030-06-15" or date value is "2030-06-16" or date value is "2030-06-17"
-      set their selected to date value.
-      add 1 to their saves.
-      reply "Saved.".
-    otherwise
-      reply with status 400.
-      reply "Unknown date.".
-    that's all.
-  that's all.
 that's all.

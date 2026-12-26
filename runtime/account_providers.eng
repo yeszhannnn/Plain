@@ -1,5 +1,6 @@
 Note: what "the app has accounts, signing in with ..." adds to accounts.eng: these two rules for each provider,
 Note: and after them the one at "/sign-in/done". The words signinaddress, signinperson and siteorigin are read only here.
+Note: a line that starts with {links} is only for accounts with email links.
 
 when someone opens "/sign-in/{slug}"
   set their signnote to "".
@@ -42,6 +43,7 @@ when someone opens "/sign-in/done"
         set their found to 1.
         set their email to the email of account.
         set their role to the role of account.
+{links}        set their authversion to the login revision of account.
       otherwise set their found to 2.
     that's all.
   that's all.
@@ -57,14 +59,31 @@ when someone opens "/sign-in/done"
     set their found to 3.
     set their signnote to "Your account at" and then their signname and then "has no confirmed email address, and an account here needs one.".
   that's all.
+{links}  Note: an address nobody has confirmed here belongs to the one it is confirmed for there; a password someone chose for it is gone.
+{links}  if their found is 0
+{links}    for every account in the accounts where the email of account is their signmail and the email verified of account is not 1
+{links}      if (every other in the accounts where the role of other is not "") is empty, set the role of account to "{first role}".
+{links}      if the role of account is "", set the role of account to "{role}".
+{links}      set the password hash of account to "{unknown}".
+{links}      set the identity of account to their signid.
+{links}      set the email verified of account to 1.
+{links}      set the confirmation digest of account to "".
+{links}      add 1 to the login revision of account.
+{links}      set their email to the email of account.
+{links}      set their role to the role of account.
+{links}      set their authversion to the login revision of account.
+{links}      set their found to 1.
+{links}    that's all.
+{links}  that's all.
   if their found is 0 and (every account in the accounts where the email of account is their signmail) is not empty
     set their found to 3.
     set their signnote to "There is already an account with the email of your account at" and then their signname and then ". Sign in the way you did before, then connect" and then their signname and then "on this screen.".
   that's all.
   if their found is 0
     set their role to "{role}".
-    if the accounts are empty, set their role to "{first role}".
-    add a new account with email their signmail, password hash "", role their role and identity their signid to the accounts.
+    if {nobody yet}, set their role to "{first role}".
+    add a new account with email their signmail, password hash "", role their role{confirmed} and identity their signid to the accounts.
+{links}    set their authversion to 0.
     set their email to their signmail.
     set their found to 1.
   that's all.

@@ -1035,7 +1035,7 @@ class Checker:
         if n in ("signin_address", "signin_person"):
             self.eq(a0, ListT(TEXT), "The steps of signing in take texts.")
             return TEXT
-        if n in ("link_nonce", "account_link_origin", "site_origin"):
+        if n in ("link_nonce", "site_origin"):
             return TEXT
         if n in ("link_digest", "link_stage"):
             self.eq(a0, TEXT, "An account link token is text.")

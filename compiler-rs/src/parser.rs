@@ -1900,7 +1900,6 @@ impl<'a> Parser<'a> {
         if &*self.file == "accounts.eng" && res.is_empty() {
             match t.value.as_str() {
                 "linknonce" => return Ok(vec![(builtin("link_nonce", vec![]), i + 1)]),
-                "accountlinkorigin" => return Ok(vec![(builtin("account_link_origin", vec![]), i + 1)]),
                 "siteorigin" => return Ok(vec![(builtin("site_origin", vec![]), i + 1)]),
                 "signinaddress" | "signinperson" => return Ok(self.tight(toks, i + 1)?.into_iter()
                     .map(|(x, j)| (builtin(if t.value == "signinaddress" { "signin_address" } else { "signin_person" }, vec![x]), j)).collect()),
@@ -4719,9 +4718,8 @@ fn accounts_source(text: &str) -> Option<String> {
         roles.push("member");
     }
     let linked = words.get(4..7).is_some_and(|p| p.iter().zip(["with", "email", "links"]).all(|(a, b)| a.eq_ignore_ascii_case(b)));
-    let template = if linked { ACCOUNT_EMAIL_LINKS.to_string() }
-        else if by < words.len() { with_providers(ACCOUNTS, &words[by + 2..]) }
-        else { ACCOUNTS.to_string() };
+    let template = if linked { ACCOUNT_EMAIL_LINKS } else { ACCOUNTS };
+    let template = if by < words.len() { with_providers(template, &words[by + 2..], linked) } else { template.to_string() };
     Some(template.replace("{first role}", roles[0]).replace("{role}", roles[roles.len() - 1]).replace("{unknown}", UNKNOWN_HASH))
 }
 
@@ -4797,7 +4795,7 @@ fn issuer_address(url: &str) -> bool {
 
 /// accounts.eng for an app whose accounts sign in with Google, GitHub or others too (runtime/account_providers.eng);
 /// words: what follows "signing in". A wrong sentence is refused where it is read.
-fn with_providers(accounts: &str, words: &[String]) -> String {
+fn with_providers(accounts: &str, words: &[String], linked: bool) -> String {
     let mut found: Vec<(&str, String, &str)> = Vec::new();
     for (i, w) in words.iter().enumerate() {
         if w.starts_with('"') && (i == 0 || !words[i - 1].eq_ignore_ascii_case("at")) {
@@ -4811,11 +4809,15 @@ fn with_providers(accounts: &str, words: &[String]) -> String {
         }
     }
     let mark = "when someone opens \"/sign-in/done\"";
-    let (each, done) = ACCOUNT_PROVIDERS.split_once(mark).expect("account_providers.eng ends with the rule for /sign-in/done");
+    let added: String = ACCOUNT_PROVIDERS.split_inclusive('\n')
+        .filter(|line| linked || !line.starts_with("{links}")).map(|line| line.strip_prefix("{links}").unwrap_or(line)).collect();
+    let added = added.replace("{confirmed}", if linked { ", email verified 1" } else { "" }).replace("{nobody yet}",
+        if linked { "(every other in the accounts where the role of other is not \"\") is empty" } else { "the accounts are empty" });
+    let (each, done) = added.split_once(mark).expect("account_providers.eng ends with the rule for /sign-in/done");
     let links: String = found.iter().map(|(name, slug, _)| format!("    show a link \"Continue with {name}\" to \"/sign-in/{slug}\".\n")).collect();
     let connect: String = found.iter().map(|(name, slug, _)| format!("    show a link \"Connect {name}\" to \"/sign-in/{slug}\".\n")).collect();
     let mut src = accounts.to_string();
-    if words.first().is_some_and(|w| w.eq_ignore_ascii_case("only")) {
+    if !linked && words.first().is_some_and(|w| w.eq_ignore_ascii_case("only")) {
         // no passwords: their boxes, their screen and their taps go
         let at = |s: &str| src.find(s).expect("a sentence of accounts.eng");
         let (a, b) = (at("    show a text box \"Email\" as their login"), at("  that's all.\nthat's all.\n\non the \"Sign up\""));
@@ -4823,6 +4825,7 @@ fn with_providers(accounts: &str, words: &[String]) -> String {
         src = format!("{}{}{}", &src[..a], &src[b..c], &src[d..]);
     }
     src = src.replace("a password hash and a role.", "a password hash, a role and an identity.");
+    src = src.replace("a password hash, a role, an email", "a password hash, a role, an identity, an email");
     src = src.replace("  show a heading \"Sign in\".\n", "  show a heading \"Sign in\".\n  if their signnote is not \"\"\n    say their signnote.\n    set their signnote to \"\".\n  that's all.\n");
     src = src.replace("    show a button \"Sign out\".\n", &format!("{connect}    show a button \"Sign out\".\n"));
     let sign_up = "    show a link \"Create an account\"";
@@ -5864,7 +5867,7 @@ fn badge_css(a: &AppInfo) -> String {
     a.badges.iter().map(|(t, c)| format!(".badge[data-v=\"{}\"]{{--b:{};--bt:{}}}", quoted(t), c, words(c))).collect()
 }
 
-const WORDED: &[&str] = &["heading", "title", "button", "link", "stat", "text box", "number box", "decimal box", "password box", "file box", "choice", "popup"];
+const WORDED: &[&str] = &["heading", "title", "button", "link", "stat", "text box", "number box", "decimal box", "password box", "file box", "choice", "saving choice", "popup"];
 const VAGUE_LINKS: [&str; 13] = [
     "here", "click here", "click", "more", "read more", "learn more", "link", "this", "this link", "go", "details", "more details", "see more",
 ];
@@ -5978,7 +5981,7 @@ fn is_empty_test(c: &E) -> bool {
 
 fn is_app_handler(s: &S) -> Option<&'static str> {
     if let St::Handler { cond, .. } = &s.k {
-        for m in ["app_screen", "app_tap", "app_start"] {
+        for m in ["app_screen", "app_tap", "app_change", "app_start"] {
             if app_marker(cond, m).is_some() {
                 return Some(m);
             }
@@ -6148,6 +6151,7 @@ impl<'a> Parser<'a> {
                 // the app has accounts with the roles "admin" and "member"
                 let how = "Write it like: the app has accounts, or: the app has accounts with the roles \"admin\" and \"member\".";
                 let by = (0..rest.len().saturating_sub(1)).find(|&i| rest[i].is_word(&["signing"]) && rest[i + 1].is_word(&["in"]));
+                let only = by.is_some_and(|by| rest.get(by + 2).is_some_and(|t| t.is_word(&["only"])));
                 if let Some(by) = by {
                     // , signing in with "Google" and "Acme" at "https://login.acme.com"
                     let found = self.providers(&rest[by + 2..])?;
@@ -6183,8 +6187,8 @@ impl<'a> Parser<'a> {
                 }
                 self.app.as_mut().unwrap().accounts = Some(roles);
                 self.app.as_mut().unwrap().email_links = email_links;
-                if email_links && !self.app.as_ref().unwrap().providers.is_empty() {
-                    return self.err("An app with email links can't have other ways to sign in yet.");
+                if email_links && only {
+                    return self.err("Email links are for people with a password: leave them out, or let people sign in with a password too.");
                 }
                 rest = &rest[..1];
             }
@@ -6359,6 +6363,11 @@ impl<'a> Parser<'a> {
             let cond = builtin("app_tap", vec![text(&toks[3].value)]);
             return header(self, cond, 4, "Write it like: when someone taps \"Save\", go to the \"Dashboard\" screen.");
         }
+        if k[0] == "IF" && n >= 4 && w(1, &["someone"]) && w(2, &["changes"]) && k[3] == "STR" {
+            // after a choice that saves at once has a new value
+            let cond = builtin("app_change", vec![text(&toks[3].value)]);
+            return header(self, cond, 4, "Write it like: when someone changes \"State\", add 1 to the changes.");
+        }
         if n >= 4 && w(0, &["in"]) && w(1, &["live"]) && w(2, &["fragment"]) {
             let message = "Write it like: in live fragment \"order-status\". Use 1-24 lowercase letters, digits or hyphens, starting with a letter.";
             let name = toks[3].value.as_bytes();
@@ -6467,8 +6476,7 @@ impl<'a> Parser<'a> {
             let kind = toks[1].value.clone();
             return Ok(Some(Node::Stmt(self.chart_piece(&kind, &toks[3..])?)));
         }
-        if k[0] == "PRINT" && n >= 2 && toks[0].value == "show" && toks[1].kind == "WORD" && (PIECES.contains(&toks[1].value.as_str())
-            || (toks[1].value == "keyedpicker" && std::env::var("PLAIN_EXPERIMENTAL_KEYED_PICKER").as_deref() == Ok("1"))) {
+        if k[0] == "PRINT" && n >= 2 && toks[0].value == "show" && toks[1].kind == "WORD" && PIECES.contains(&toks[1].value.as_str()) {
             return Ok(Some(Node::Stmt(self.app_piece(&toks[1..])?)));
         }
         if k[0] == "PRINT" && toks[0].value == "show" && as_badge(toks).1 {
@@ -6968,14 +6976,6 @@ impl<'a> Parser<'a> {
                 }
                 Ok(show(self, &w, vec![text(&rest[0].value)]))
             }
-            "keyedpicker" => {
-                let fields = split_top(rest, &["COMMA"]);
-                if !(6..=20).contains(&fields.len()) {
-                    return self.err("Write: show a keyedpicker key, value, label, event, and two or more Text options.");
-                }
-                let props = fields.into_iter().map(|prop| self.one_expr(prop, "the picker property")).collect::<Res<Vec<_>>>()?;
-                Ok(show(self, "keyedpicker", props))
-            }
             "heading" | "title" => {
                 let t = self.text_of(rest, &format!("the {}", w))?;
                 Ok(show(self, &w, vec![t]))
@@ -7144,6 +7144,14 @@ impl<'a> Parser<'a> {
                 if opts.is_empty() || opts.iter().any(|t| t.kind != "STR") {
                     return self.err(bad);
                 }
+                if rest.len() > at + 5 {
+                    // ..., saving at once: each new choice is kept without a button
+                    let t = &rest[rest.len() - 5..];
+                    if t[0].kind == "COMMA" && t[1].is_word(&["saving"]) && t[2].is_word(&["at"]) && t[3].text.to_lowercase() == "once" {
+                        let opts: Vec<E> = opts.iter().map(|t| text(&t.value)).collect();
+                        return self.saving_choice(&rest[0].value, &rest[at + 1..rest.len() - 5], opts);
+                    }
+                }
                 let v = if at + 2 == rest.len() {
                     self.their_var(rest.last(), "choice")?
                 } else {
@@ -7162,6 +7170,35 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// as the courier of delivery by its reference, saving at once (or: as their theme, saving at once): the marker keeps
+    /// the label, what is changed, the field that tells its things apart ("" for a visitor's value) and the choices.
+    fn saving_choice(&mut self, label: &str, toks: &[Tok], opts: Vec<E>) -> Res<S> {
+        let by = (1..toks.len().saturating_sub(1)).find(|&i| toks[i].kind == "BY" && toks[i + 1].is_word(&["its"]));
+        let mut key = text("");
+        let mut what = toks;
+        if let Some(by) = by {
+            let named = &toks[by + 2..];
+            let names = if named.is_empty() { vec![] } else { self.kinds.match_field(named, 0) };
+            let Some((name, _)) = names.first().filter(|(_, j)| *j == named.len()) else {
+                return self.err(format!(
+                    "There is no field \"{}\". Write it like: as the courier of delivery by its reference, saving at once (the field that is different for each one).",
+                    crate::syntax::show(named)
+                ));
+            };
+            key = text(name);
+            what = &toks[..by];
+        }
+        let v = self.one_expr(what, "what the choice changes")?;
+        let theirs = v.var().is_some_and(|r| r.name.starts_with(USER)) && by.is_none();
+        let one = matches!(&v.k, Ex::Field { obj, .. } if obj.var().is_some());
+        if !theirs && !one {
+            return self.err("A choice that saves at once changes a field of one thing or a value of the visitor: show a choice \"Courier\" of \"Eli\" and \"Sam\" as the courier of delivery by its reference, saving at once.");
+        }
+        let mut args = vec![text("saving choice"), text(label), v, key];
+        args.extend(opts);
+        Ok(self.at(St::Eval(builtin("app_show", args))))
+    }
+
     fn app_var(&mut self, name: &str, display: &str) -> E {
         let full = format!("{}{}", USER, name);
         self.user_vars.entry(full.clone()).or_insert_with(|| display.to_string());
@@ -7176,26 +7213,22 @@ impl<'a> Parser<'a> {
             Some((s, app_marker(e, "app_owned")?))
         }).collect();
         if self.app.as_ref().is_some_and(|app| app.email_links) {
-            let marker = root.iter().find(|s| matches!(&s.k, St::Eval(e) if app_marker(e, "app_keeps").is_some()))
-                .unwrap_or(&root[0]);
             if let Some((s,_))=owned.first() {
                 return Err(fail("Email links cannot be combined with owned or workspace records.".into(), s));
             }
             if let Some(room) = root.iter().find(|s| matches!(&s.k, St::Eval(e) if app_marker(e, "app_socket").is_some())) {
                 return Err(fail("Email links cannot be combined with WebSocket rooms.".into(), room));
             }
-            if !self.app.as_ref().unwrap().stored.is_empty() || walk(&root).iter().any(|s| matches!(s.k, St::Persist(_))) {
-                return Err(fail("Email links currently require an in-memory app without stored lists.".into(), marker));
-            }
             for s in walk(&root) {
-                if &*s.file=="accounts.eng" || matches!(&s.k, St::Eval(e) if app_marker(e,"app_keeps").is_some()) {continue;}
+                if &*s.file == "accounts.eng" { continue; }
+                let mut taken = matches!(&s.k, St::Assign { target, .. } if target.var().is_some_and(|v| matches!(v.name.strip_prefix(USER), Some("email" | "role"))));
                 for e in stmt_exprs(&s) {
-                    let mut all=Vec::new();
-                    walk_expr(&e,&mut all);
-                    if all.iter().any(|e| matches!(&e.k, Ex::Var(v) if v.scope=="global" && v.name=="accounts"
-                        || matches!(v.name.strip_prefix(USER),Some("email"|"role"|"authversion"|"stagedconfirmation"|"stagedreset")))) {
-                        return Err(fail("Use account guards; email links reserve account and session identity state.".into(),&s));
-                    }
+                    let mut all = Vec::new();
+                    walk_expr(&e, &mut all);
+                    taken |= all.iter().any(|e| e.var().is_some_and(|v| matches!(v.name.strip_prefix(USER), Some("authversion" | "stagedconfirmation" | "stagedreset"))));
+                }
+                if taken {
+                    return Err(fail("Who is signed in is set by signing in only: with email links their email, their role and the names their authversion, their stagedconfirmation and their stagedreset can't be changed here.".into(), &s));
                 }
             }
         }
@@ -7395,13 +7428,14 @@ impl<'a> Parser<'a> {
         }
         let screens: Vec<S> = root.iter().filter(|s| is_app_handler(s) == Some("app_screen")).cloned().collect();
         let taps: Vec<S> = root.iter().filter(|s| is_app_handler(s) == Some("app_tap")).cloned().collect();
+        let changes: Vec<S> = root.iter().filter(|s| is_app_handler(s) == Some("app_change")).cloned().collect();
         let starts: Vec<S> = root.iter().filter(|s| is_app_handler(s) == Some("app_start")).cloned().collect();
         let rest: Vec<S> = root.iter().filter(|s| is_app_handler(s).is_none()).cloned().collect();
         if screens.is_empty() {
             if let Some(node) = apis.iter().find(|s| matches!(&s.k, St::Eval(e) if app_marker(e,"app_typed").is_some())) {
                 return Err(fail("A checked API needs a Home screen.".into(),node));
             }
-            if let Some(node) = taps.iter().chain(starts.iter()).next() {
+            if let Some(node) = taps.iter().chain(changes.iter()).chain(starts.iter()).next() {
                 return Err(fail("An app needs at least one screen: on the \"Home\" screen ... that's all.".into(), node));
             }
             return self.keep_stored(root, &stored, &indexes, &HashMap::new());
@@ -7566,6 +7600,35 @@ impl<'a> Parser<'a> {
             used: &'n IndexMap<String, HashSet<String>>, // label -> the names its tap reads or changes
             shown_on: &'n IndexMap<String, Vec<String>>, // a part of one's own -> the screens it is shown on
             tap_allowed: &'n IndexMap<String, E>,         // label -> who may tap it (the button is shown only to them)
+            after: &'n IndexMap<String, S>, // label -> what the program does after its choice changed: when someone changes "State"
+            saving: &'n RefCell<Saving>,
+        }
+        // the choices that save at once
+        #[derive(Default)]
+        struct Saving {
+            on: IndexMap<String, i64>,         // screen -> how many of its choices save at once
+            changed: IndexMap<String, ()>,     // the labels of such choices
+            done: IndexMap<String, Vec<S>>,    // label -> its after, ready for the rules of the site
+            marks: HashSet<*const Stmt>,       // where a rule changes the value; a screen that is only shown leaves them out
+        }
+        // the screen as it is shown: nothing in it changes a value
+        fn without_saves(stmts: &[S], marks: &HashSet<*const Stmt>) -> Vec<S> {
+            let part = |b: &Body| body(without_saves(&b.borrow(), marks));
+            let other = |b: &RefCell<Option<Vec<S>>>| RefCell::new(b.borrow().as_ref().map(|v| without_saves(v, marks)));
+            stmts.iter().filter(|s| !marks.contains(&Rc::as_ptr(s))).map(|s| {
+                let k = match &s.k {
+                    St::Repeat { count, body } => St::Repeat { count: count.clone(), body: part(body) },
+                    St::While { cond, body } => St::While { cond: cond.clone(), body: part(body) },
+                    St::ForEach { var, items, body, kind } =>
+                        St::ForEach { var: var.clone(), items: items.clone(), body: part(body), kind: RefCell::new(kind.borrow().clone()) },
+                    St::ForRange { var, start, end, body, down } =>
+                        St::ForRange { var: var.clone(), start: start.clone(), end: end.clone(), body: part(body), down: *down },
+                    St::If { cond, then, else_ } => St::If { cond: cond.clone(), then: part(then), else_: other(else_) },
+                    St::Try { body, handler } => St::Try { body: part(body), handler: other(handler) },
+                    _ => return s.clone(),
+                };
+                Rc::new(Stmt { line: s.line, file: s.file.clone(), authored_if: s.authored_if.clone(), k })
+            }).collect()
         }
         // the screens a part is on: its own screen, or those that show a part of one's own ("\0" and its name)
         fn screens_of(ctx: &Ctx, screen: &str) -> Vec<String> {
@@ -7768,6 +7831,70 @@ impl<'a> Parser<'a> {
                                 &s,
                             ));
                             out.push(at(St::Reply { parts: vec![piece(&format!("{prefix} end"), vec![])], buttons: vec![] }, &s));
+                            continue;
+                        }
+                        if kind == "saving choice" {
+                            // A choice that saves at once: how it is shown, and before that a mark where the rule that saves it
+                            // changes the value. That rule draws the screen again for the same visitor, so only what they are
+                            // shown can be changed.
+                            let (label, v, mut key, opts) = (text_value(&args[0]), &args[1], text_value(&args[2]), &args[3..]);
+                            if place != "screen" || ctx.inline_parent.contains_key(screen) {
+                                return Err(fail(format!("A choice that saves at once is shown right on a screen: put \"{}\" in on the \"...\" screen (in for every, too), not in a part of your own.", label), &s));
+                            }
+                            let rec = ctx.records.get(screen);
+                            if let (Ex::Field { obj, field: name, .. }, true) = (&v.k, key.is_empty()) {
+                                let thing = obj.var().unwrap();
+                                match rec.filter(|r| r.0.var().is_some_and(|x| x.name == thing.name)) {
+                                    Some(r) => key = r.2.clone(),
+                                    None => {
+                                        let (d, f) = (&thing.display, p.kinds.display_of(name));
+                                        return Err(fail(format!("Say which field is different for each {d}, so the choice finds its {d} again: as the {f} of {d} by its code, saving at once."), &s));
+                                    }
+                                }
+                            }
+                            let n = {
+                                let mut saving = ctx.saving.borrow_mut();
+                                saving.changed.insert(label.clone(), ());
+                                let n = saving.on.entry(screen.to_string()).or_insert(0);
+                                *n += 1;
+                                n.to_string()
+                            };
+                            let which = match &v.k {
+                                Ex::Field { obj, .. } if !key.is_empty() => ex(Ex::Concat(vec![field(obj.clone(), &key, &p.kinds.display_of(&key))])),
+                                _ => text(""),
+                            };
+                            let here = if let Some(r) = rec { href(p, ctx, screen, r.0.clone()) } else { text(&ctx.names[screen]) };
+                            let asked = |what: &str| builtin("form_value", vec![text(what)]);
+                            let mut picked: Vec<E> = opts.iter().map(|o| cmp("==", asked("value"), text(&text_value(o)))).collect();
+                            let one = if picked.len() == 1 { picked.remove(0) } else { logic("or", picked) };
+                            let test = logic("and", vec![cmp("==", asked("place"), text(&n)), cmp("==", asked("key"), which.clone()), one]);
+                            let undo = at(St::Eval(builtin("as_one_undo", vec![])), &s);
+                            if !ctx.saving.borrow().done.contains_key(&label) {
+                                let work = match ctx.after.get(&label).map(|a| &a.k) {
+                                    Some(St::Handler { body, .. }) => {
+                                        let b = body.borrow().clone();
+                                        convert(p, ctx, b, "change", "", buttons, inputs)?
+                                    }
+                                    _ => vec![],
+                                };
+                                ctx.saving.borrow_mut().done.insert(label.clone(), work);
+                            }
+                            let mut work = vec![at(St::Assign { target: v.clone(), expr: asked("value") }, &s)];
+                            work.extend(ctx.saving.borrow().done[&label].iter().cloned());
+                            let change = at(St::Try { body: body(work), handler: RefCell::new(Some(vec![undo])) }, &s);
+                            let mut answer = |e: E| at(St::Assign { target: p.app_var("__saved", "their saved answer"), expr: e }, &s);
+                            let refused = at(St::If {
+                                cond: cmp("==", builtin("error_kind", vec![]), text("database")),
+                                then: body(vec![at(St::Eval(builtin("fail_on", vec![])), &s)]),
+                                else_: RefCell::new(Some(vec![answer(ex(Ex::Concat(vec![text("-"), ex(Ex::ErrorText)])))])),
+                            }, &s);
+                            let kept = at(St::Try { body: body(vec![change, answer(text("+"))]), handler: RefCell::new(Some(vec![refused])) }, &s);
+                            let mark = at(St::If { cond: test, then: body(vec![kept]), else_: RefCell::new(None) }, &s);
+                            ctx.saving.borrow_mut().marks.insert(Rc::as_ptr(&mark));
+                            out.push(mark);
+                            let mut shown = vec![args[0].clone(), here, text(&n), which, text(&app_slug(&label)), ex(Ex::Concat(vec![v.clone()]))];
+                            shown.extend(opts.iter().cloned());
+                            out.push(at(St::Reply { parts: vec![piece("saving choice", shown)], buttons: vec![] }, &s));
                             continue;
                         }
                         if kind == "repeater" {
@@ -7994,7 +8121,7 @@ impl<'a> Parser<'a> {
                             let near = did_you_mean(&name, all.iter());
                             return Err(fail(format!("There is no \"{}\" screen.{} The screens are: {}.", name, near, all.join(", ")), &s));
                         };
-                        if place == "top" || place == "part" {
+                        if place == "top" || place == "part" || place == "change" {
                             return Err(fail(format!("Going to a screen works after a tap: put go to the \"{}\" screen in when someone taps \"...\".", name), &s));
                         }
                         let to = resolve(p, ctx, &builtin("app_href", args.to_vec()), &s)?;
@@ -8332,7 +8459,16 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        let ctx = Ctx { screens: &screens, keyed: &keyed, inline_parent: &inline_parent, inline_bodies: &inline_bodies, live_choices: &live_choices, live_branches: &live_branches, records: &records, removing: &removing, edits: &edits, names: &names, asks: &asks, checked: &checked, used: &used, shown_on: &shown_on, tap_allowed: &tap_allowed };
+        let mut after: IndexMap<String, S> = IndexMap::new();
+        for s in &changes {
+            let label = cond_of(s);
+            if after.contains_key(&label) {
+                return Err(fail(format!("When someone changes \"{}\" is written twice: keep one.", label), s));
+            }
+            after.insert(label, s.clone());
+        }
+        let saving = RefCell::new(Saving::default());
+        let ctx = Ctx { after: &after, saving: &saving, screens: &screens, keyed: &keyed, inline_parent: &inline_parent, inline_bodies: &inline_bodies, live_choices: &live_choices, live_branches: &live_branches, records: &records, removing: &removing, edits: &edits, names: &names, asks: &asks, checked: &checked, used: &used, shown_on: &shown_on, tap_allowed: &tap_allowed };
         let rest = convert(self, &ctx, rest, "top", "", &mut buttons, &mut inputs)?;
         let start_body = if let Some(st) = starts.first() { convert(self, &ctx, body_of(st), "start", "", &mut buttons, &mut inputs)? } else { vec![] };
         let (app_name, theme, accent, ink, style, more, component_script) = {
@@ -8429,6 +8565,22 @@ impl<'a> Parser<'a> {
                 made.push(at(St::Handler { cond: builtin("web_is", vec![text("GET"), text(&format!("{}/{{_record}}", path))]), body: RefCell::new(vec![response]) }, s));
                 continue;
             }
+            let saves = saving.borrow().on.contains_key(&name);
+            let full = b.clone();
+            if saves {
+                b = without_saves(&full, &saving.borrow().marks);
+            }
+            let mut save_rule = |p: &mut Parser, address: &str, stmts: Vec<S>| {
+                let answer = p.app_var("__saved", "their saved answer");
+                let mut all = first.clone();
+                all.push(at(St::Assign { target: answer.clone(), expr: text("-") }, s));
+                all.extend(stmts);
+                all.push(at(St::Reply { parts: vec![piece("saved", vec![ex(Ex::Concat(vec![answer]))])], buttons: vec![] }, s));
+                made.push(at(St::Handler { cond: builtin("web_is", vec![text("POST"), text(address)]), body: RefCell::new(all) }, s));
+            };
+            if saves && !records.contains_key(&name) {
+                save_rule(self, &path, full.clone());
+            }
             let Some((rec, items, key)) = records.get(&name).cloned() else {
                 let mut all = first;
                 all.extend(top(self, text(&path)));
@@ -8453,6 +8605,13 @@ impl<'a> Parser<'a> {
             page.push(end.clone());
             page.push(at(St::Break, s));
             let same = cmp("==", ex(Ex::Concat(vec![field(rec.clone(), &key, &self.kinds.display_of(&key))])), builtin("form_value", vec![text("_record")]));
+            if saves {
+                let mut inside = full;
+                inside.push(at(St::Break, s));
+                let find = at(St::If { cond: same.clone(), then: body(inside), else_: RefCell::new(None) }, s);
+                let each = at(St::ForEach { var: rec.clone(), items: items.clone(), body: body(vec![find]), kind: RefCell::new(String::new()) }, s);
+                save_rule(self, &format!("{}/{{_record}}", path), vec![each]);
+            }
             let reply = |kind: &str, parts: Vec<E>| at(St::Reply { parts: vec![piece(kind, parts)], buttons: vec![] }, s);
             let mut missing = top(self, builtin("request_path", vec![]));
             missing.extend([
@@ -8478,6 +8637,13 @@ impl<'a> Parser<'a> {
                     return Err(fail(format!("There is no button \"{}\" on any screen. Did you mean \"{}\"?", label, near), s));
                 }
                 return Err(fail(format!("There is no button \"{}\" on any screen. Show one with: show a button \"{}\".", label, label), s));
+            }
+        }
+        for (label, s) in &after {
+            let saving = saving.borrow();
+            if !saving.changed.contains_key(label) {
+                return Err(fail(format!("There is no choice \"{}\" that saves at once.{} Show one with: show a choice \"{}\" of \"A\" and \"B\" as the state of the task by its code, saving at once.",
+                    label, did_you_mean(label, saving.changed.keys()), label), s));
             }
         }
         let tapped: HashSet<String> = taps.iter().map(|s| cond_of(s)).collect();
@@ -8827,7 +8993,7 @@ impl<'a> Parser<'a> {
                     let sc = &buttons[label][0];
                     if records.contains_key(sc) { names[&home_name].clone() } else { names[sc].clone() }
                 };
-                let back = if method == "GET" { builtin("request_path", vec![]) } else { text(&tap_home(&tap_of_path[&path])) };
+                let back = tap_of_path.get(&path).map_or_else(|| builtin("request_path", vec![]), |label| text(&tap_home(label)));
                 let sign_in = vec![
                     at(St::Assign { target: dest, expr: back }, h),
                     at(St::Eval(builtin("redirect", vec![text(&names["Sign in"])])), h),
@@ -8843,6 +9009,14 @@ impl<'a> Parser<'a> {
                             vec![at(St::If { cond: ok, then: body(b), else_: RefCell::new(Some(denied[&name].clone())) }, h)]
                         };
                         b = vec![at(St::If { cond: email_is_empty(self), then: body(sign_in), else_: RefCell::new(Some(then)) }, h)];
+                    }
+                } else if !tap_of_path.contains_key(&path) {
+                    // a choice that saves at once, on its screen's own address
+                    let name = screen_of_path.get(path.strip_suffix("/{_record}").unwrap_or(&path)).cloned().unwrap_or_default();
+                    if let Some(roles) = guards.get(&("screen".to_string(), name)).cloned() {
+                        let ok = allowed(self, &roles);
+                        let no = at(St::Reply { parts: vec![piece("saved", vec![text("-")])], buttons: vec![] }, h);
+                        b = vec![at(St::If { cond: ok, then: body(b), else_: RefCell::new(Some(vec![no])) }, h)];
                     }
                 } else {
                     let label = tap_of_path.get(&path).cloned().unwrap_or_default();

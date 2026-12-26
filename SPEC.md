@@ -1366,14 +1366,18 @@ Screens and taps:
     those who may tap it. Every rule checks again in the program, whatever a browser sends.
   - The compiler checks: who can open a screen said once, for a screen and a button that exist and roles the app has,
     outside screens and taps, and only in an app with accounts.
-- Opt in with `the app has accounts with email links.` to add the **Email links** screen, email confirmation,
-  and password recovery. Ordinary `the app has accounts.` is unchanged. Optional roles can follow the opt-in, for example `the app has accounts with email links with the roles "admin" and "member".`
-  Set `PLAIN_PUBLIC_ORIGIN` to the app's trusted HTTPS origin; the app never uses a request Host header to make a link.
-  It uses `SMTP_URL` and `SMTP_FROM` as usual. Registration only reserves an email; the confirmation
-  form chooses its first password. Until confirmation, nobody can sign in to that account. The first
-  confirmed account gets the first configured role. This opt-in is for an in-memory app with no stored
-  lists or memory persistence. It cannot be combined with `signing in with …`, owner-bound or workspace record routes, or WebSocket rooms.
-  Reserve account/identity state for the built-in rules; use the ordinary sign-in/role guards.
+- `the app has accounts with email links.` adds email confirmation and password recovery: the **Email links** screen, a link
+  after signing up, and one for a forgotten password. Roles, `, signing in with "Google"` and `in the database "app.db"` go
+  after it: `the app has accounts with email links with the roles "admin" and "member", signing in with "Google".`
+  Set `PLAIN_PUBLIC_ORIGIN` to the app's public HTTPS origin: links start with it, never with the Host header of a request
+  (without it they lead to `http://localhost:…`, for trying it out). It uses `SMTP_URL` and `SMTP_FROM` as usual.
+  Signing up only reserves an email; the form behind the link chooses the first password. Until then nobody can sign in to
+  that account, and it has no role. The first confirmed account gets the first role.
+  An app that had accounts before keeps them with their roles; each owner confirms their email once (signing in with the
+  right password leads there). A provider that confirmed an address confirms it here too, and a password someone chose for it
+  before is dropped; an address that is confirmed already is never opened by a provider, only connected (above).
+  `their email`, `their role` and `the accounts` can be read as usual, and an account's role changed; who is signed in is
+  set by signing in only. Email links can't be combined with owned or workspace records or with WebSocket rooms.
   - **Send confirmation** issues a confirmation link for an unconfirmed address (valid 24 hours).
     **Send reset** issues a reset link for a confirmed address (valid 15 minutes). Both use the same generic
     response, and repeat requests for one purpose are limited to one per minute per account. The response text
@@ -1438,13 +1442,39 @@ that's all.
   has."). It is shown on a screen or in another part of your own, never in a tap or a command; a popup and `go to`
   are not in it.
 - Outside an app, `to show …` is still not allowed.
-- The opt-in [keyed choice preview](docs/keyed-picker.md) adds a reusable
-  typed selection with an independent draft, stable key and authored event.
-- An app may enhance those choices via one explicitly local component script.
-  See [local calendar components](examples/apps/calendar/README.md) for the
-  property, event, update and disposal contract.
-- An opt-in [optimistic picker](docs/optimistic-picker.md) shows the submitted choice while waiting
-  and reconciles the same instance with the server's accepted value or refusal.
+
+A choice can save at once, without a button:
+
+```plain
+the app keeps deliveries.
+a delivery has a reference, a courier and a state.
+
+on the "Home" screen
+  for every delivery in the deliveries
+    show a choice "Courier" of "Nobody", "Eli" and "Sam" as the courier of delivery by its reference, saving at once.
+  that's all.
+that's all.
+
+when someone changes "Courier"
+  if the state of delivery is "Delivered", fail with "This delivery is already done.".
+  set the state of delivery to "On its way".
+that's all.
+```
+
+- `by its reference` names the field that is different for each one, so the right one is changed. On the screen for one
+  thing (`on the "Delivery" screen for a delivery … by its reference`) it can be left out. `as their view, saving at
+  once` changes a value of the visitor.
+- `when someone changes "Courier"` is optional. It runs after the field has its new value and can use the same names as
+  the choice (`delivery`). It and the change are one change: if it fails, or a unique index refuses the value,
+  everything is as it was.
+- The new choice shows right away with "Saving…" next to it, then "Saved", and the rest of the screen follows (the focus
+  stays). A refusal puts the old choice back and shows the text of the error. Without a connection it says so.
+- Only what the visitor is shown can be changed: the program works the screen out again for them, with its guards and
+  conditions, before it saves. A value that isn't one of the choices is refused.
+- It goes right on a screen (also in `for every`), not in a part of your own, a repeater or a live fragment. It needs
+  JavaScript, like tables that sort; use a choice with a button for a page that has to work without it.
+- One script of the app's own can draw such a choice its own way, for example as a calendar:
+  `the app uses the component script "calendar.js".`, see [local calendar](examples/apps/calendar/README.md).
 
 Ready parts: the package `parts` (`use the package "parts".`) has `show a page top with "Shards" and "A note."`,
 `show a number summary of numbers` (count, total, average, lowest, highest; an empty state for none),

@@ -84,5 +84,7 @@ def send(recipient, subject, body):
                     client.starttls(context=tls)
                 client.login(unquote(url.username), unquote(url.password or ""))
             client.sendmail(sender, [recipient], data)
-    except (OSError, smtplib.SMTPException, ValueError):
+    except (OSError, smtplib.SMTPException, ValueError) as err:
+        # the reason is for the one who runs the program, also when it goes on
+        print(f"An email was not delivered: {type(err).__name__}.", file=sys.stderr, flush=True)
         raise EngError("The program couldn't deliver the email. Check SMTP_URL and the mail server.", kind="email") from None

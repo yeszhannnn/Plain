@@ -36,14 +36,11 @@ CHECKS = {
     "dependency_audit_cli.py": "{rust}",
     "dispatch_map_browser.py": "{playwright} {chromium} {py:examples/dispatch-map/route.eng} "
                                "{rs:examples/dispatch-map/route.eng}",
-    "dispatch_optimistic_browser.py": "PLAIN_TEST_CHROMIUM={chromium} {playwright} --rust {rust}",
     "distributed_trace_native.py": "--rust {rust}",
     "durable_queue_native.py": "{rust}",
     "editor_neovim.py": "{nvim} {rust}",
     "editor_tree_sitter.py": "{tree-sitter} --plain {rust}",
     "field_quickfix_neovim.py": "{nvim} {rust} lsp",
-    "keyed_picker_browser.py": "PLAIN_EXPERIMENTAL_KEYED_PICKER=1 PLAIN_TEST_CHROMIUM={chromium} {playwright} "
-                               "{py:examples/web/keyed-couriers.eng} {rs:examples/web/keyed-couriers.eng}",
     "live_fragments_browser.py": "CHROMIUM={chromium} {playwright} {rs:examples/apps/live-fragments.eng}",
     "mfa_browser.py": "PLAIN_PRIVATE_MFA_REFRESH=1 PLAIN_TEST_CHROMIUM={chromium} {playwright} {mfa} {chromium} "
                       "{py:examples/web/account-mfa.eng} {rs:examples/web/account-mfa.eng}",
@@ -61,6 +58,8 @@ CHECKS = {
     "rest_api_native.py": "{rust}",
     "s3_upload_native.py": "{rust} {garage}",
     "slow_query_native.py": "{postgres} --rust {rust}",
+    "saving_choice_browser.py": "PLAIN_TEST_CHROMIUM={chromium} {playwright} {py:examples/apps/assignments.eng} "
+                                "{rs:examples/apps/assignments.eng}",
     "socket_loopback_native.py": "{rust}",
     "status_motion_browser.py": "{playwright} {chromium} {py:examples/status-motion/order.eng} "
                                 "{rs:examples/status-motion/order.eng}",

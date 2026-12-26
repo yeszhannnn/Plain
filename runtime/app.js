@@ -106,34 +106,30 @@
   };
   // What each screen needs once it is shown: on the first page and again after every screen that comes without loading.
   // An authored board supplies lanes, unique card keys, a revision and a CSRF-protected move rule.
-  // A declared local bundle may enhance keyed pickers, never replace their event transport.
+  // A local script of the app's own may draw a choice that saves at once its own way; saving stays here.
   var adapters = new Map(), mounted = new Map();
   var componentSlug = /^[a-z][a-z0-9-]{0,47}$/;
-  var componentProps = function (picker, select) {
-    var label = select.closest("label");
+  var componentProps = function (box, select) {
     return Object.freeze({
-      key: picker.dataset.keyedPicker,
-      label: label?.firstChild?.textContent.trim() || "",
-      value: picker.dataset.pickerCommitted ?? select.value,
-      options: Object.freeze(Array.from(select.options, function (v) { return v.value; }))
+      key: box.dataset.key,
+      label: select.closest("label").firstChild.textContent.trim(),
+      value: box.dataset.kept ?? select.value,
+      options: Object.freeze(Array.from(select.querySelectorAll("option:not([disabled])"), function (v) { return v.value; }))
     });
   };
   var mountComponents = function () {
     if (!adapters.size) return;
-    document.querySelectorAll("main [data-keyed-picker]").forEach(function (picker) {
-      var adapter = adapters.get(picker.dataset.pickerEvent);
-      var select = picker.querySelector("select"), button = picker.querySelector("button[data-picker-save]");
-      if (!adapter || mounted.has(picker) || !select || !button) return;
+    document.querySelectorAll("main [data-save]").forEach(function (picker) {
+      var adapter = adapters.get(picker.dataset.name), select = picker.querySelector("select");
+      if (!adapter || mounted.has(picker)) return;
       var host = document.createElement("div");
       host.className = "plain-component";
       picker.prepend(host);
       var active = true, hooks;
       var choose = function (value) {
-        if (!active || !host.isConnected || button.getAttribute("aria-disabled") == "true"
-            || !componentProps(picker, select).options.includes(value)) return false;
+        if (!active || !host.isConnected || !componentProps(picker, select).options.includes(value)) return false;
         select.value = value;
         select.dispatchEvent(new Event("change", {bubbles: true}));
-        button.click();
         return true;
       };
       try {
@@ -147,6 +143,11 @@
       }
       mounted.set(picker, {
         update: function () { hooks.update(componentProps(picker, select)); },
+        focus: function () {
+          if (typeof hooks.focus === "function") return hooks.focus();
+          var first = host.querySelector("a[href], button, input, [tabindex]");
+          if (first) first.focus({preventScroll: true});
+        },
         dispose: function () {
           active = false;
           try { hooks.dispose(); } finally { host.remove(); }
@@ -161,11 +162,11 @@
     mounted.clear();
   };
   if (document.head.querySelector("script[data-plain-components]")) {
-    window.PlainKeyedComponents = Object.freeze({
-      register: function (event, adapter) {
-        if (typeof event !== "string" || !componentSlug.test(event) || typeof adapter !== "function" || adapters.has(event))
-          throw new Error("Register one component per keyed event.");
-        adapters.set(event, adapter);
+    window.PlainComponents = Object.freeze({
+      register: function (name, adapter) {
+        if (typeof name !== "string" || !componentSlug.test(name) || typeof adapter !== "function" || adapters.has(name))
+          throw new Error("Register one component for each choice.");
+        adapters.set(name, adapter);
         mountComponents();
       }
     });
@@ -862,6 +863,9 @@
       for (var i = 0; i < styles.length && i < sent.length; i++) {
         if (styles[i].textContent != sent[i].textContent) styles[i].textContent = sent[i].textContent;
       }
+      var savedBox = same && how == "saved" && document.activeElement.closest("[data-save]");
+      var savedNote = savedBox && savedBox.querySelector("output").textContent;
+      var savedPart = savedBox && document.activeElement.matches("select");
       var focusedCard = same && how == "live" && reorderCard(document.activeElement);
       var oldAnnouncement = focusedCard && reorderBoard.announce.textContent;
       unmountComponents();
@@ -883,6 +887,13 @@
         var h = main.querySelector("h1") || main;
         h.tabIndex = -1;
         h.focus({preventScroll: true});
+      } else if (savedBox) {
+        var box = Array.from(main.querySelectorAll("[data-save]")).find(function (b) { return sameSave(b, savedBox); });
+        if (box) {
+          box.querySelector("output").textContent = savedNote;
+          if (!savedPart && mounted.has(box)) mounted.get(box).focus();
+          else box.querySelector("select").focus({preventScroll: true});
+        }
       } else if (focusedCard && reorderBoard) {
         var restored = reorderBoard.cards.find(function (card) { return card.key === focusedCard.key; });
         if (restored) restored.handle.focus({preventScroll: true});
@@ -913,7 +924,7 @@
       }
     }
     if (how != "pop") keep();
-    if (how != "live") loading(true);
+    if (how != "live" && how != "saved") loading(true);
     document.body.setAttribute("aria-busy", "true");
     if (button) button.disabled = true;
     var done = function () {
@@ -926,6 +937,7 @@
     fetch(url, ask).then(function (r) {
       return r.text().then(function (html) {
         if (!done()) return;
+        if (how == "saved" && (document.querySelector("[data-saving], dialog[open]") || typed || (showLater = inOtherBox()))) return;
         if (how == "live" && busy()) {
           behind = behind || liveVersion;
           fullNeeded = true;
@@ -933,7 +945,7 @@
         }
         var type = r.headers.get("Content-Type") || "";
         if (r.ok && type.indexOf("text/html") == 0 && show(html, r.url, how, button && button.getAttribute("formaction"))) return;
-        if (how == "live") return;
+        if (how == "live" || how == "saved") return;
         if (!form) return location.assign(r.url);
         unmountComponents();
         document.open();
@@ -941,7 +953,7 @@
         document.close();
       });
     }).catch(function () {
-      if (!done() || how == "live") return;
+      if (!done() || how == "live" || how == "saved") return;
       if (!form) return location.assign(url);
       form.action = url;
       HTMLFormElement.prototype.submit.call(form);
@@ -955,84 +967,61 @@
     e.preventDefault();
     go(a.href, "push");
   });
-  function pickerDraft(picker, select) {
-    var original = select.querySelector("option[selected]") || select.options[0];
-    var committed = picker.dataset.pickerCommitted ?? original.value;
-    picker.toggleAttribute("data-picker-dirty", select.value != committed);
-  }
-  document.addEventListener("change", function (event) {
-    var picker = event.target.closest && event.target.closest("[data-keyed-picker]");
-    if (picker && event.target.matches("select")) pickerDraft(picker, event.target);
-  });
-  document.addEventListener("click", function (event) {
-    var button = event.target.closest && event.target.closest("button[data-picker-save]");
-    if (!button || button.getAttribute("aria-disabled") == "true") return;
-    var picker = button.closest("[data-keyed-picker]");
-    if (!picker || !/^[a-z][a-z0-9-]{0,47}$/.test(picker.dataset.pickerEvent || "")) return;
-    var select = picker.querySelector("select"), out = picker.querySelector("output");
-    var form = picker.closest("form"), token = form && form.querySelector('input[name="_csrf"]');
-    if (!token || !select || !out) return;
-    button.setAttribute("aria-disabled", "true");
-    var selected = select.value, key = picker.dataset.keyedPicker;
-    var display = picker.querySelector("[data-picker-display]");
-    var confirmed = display ? display.textContent : "";
-    if (display) {
-      picker.setAttribute("data-picker-pending", "");
-      display.textContent = selected;
-      out.textContent = "Saving\u2026";
-    }
-    var data = new URLSearchParams({key: key, value: selected});
-    var restore = function (reason) {
-      if (!picker.isConnected) return;
-      if (display) {
-        display.textContent = confirmed;
-        if (select.value == selected) select.value = confirmed;
-        pickerDraft(picker, select);
-      }
-      out.textContent = reason;
+  // A choice that saves at once: the new one shows right away, and goes back if the program says no.
+  var sameSave = function (a, b) {
+    return a.dataset.save == b.dataset.save && a.dataset.place == b.dataset.place && a.dataset.key == b.dataset.key;
+  };
+  var saveChoice = function (box, select) {
+    var out = box.querySelector("output"), token = document.querySelector('main input[name="_csrf"]'), sent = select.value;
+    box.setAttribute("data-saving", "");
+    out.textContent = "Saving\u2026";
+    var refused = function (why) {
+      if (select.value == sent) select.value = box.dataset.kept;
+      out.textContent = why;
     };
-    fetch("/__plain_picker/" + picker.dataset.pickerEvent, {method: "POST", credentials: "same-origin", redirect: "error",
-      headers: {"X-Plain-CSRF": token.value}, body: data}).then(async function (reply) {
-      if (!picker.isConnected) return;
-      if (!display) {
-        if (reply.ok) {
-          picker.dataset.pickerCommitted = selected;
-          pickerDraft(picker, select);
-        var component = mounted.get(picker);
-        if (component) {
-          try { component.update(); } catch (error) { console.error(error); }
-        }
-        }
-        out.textContent = reply.ok ? "Choice saved." : "Choice not saved.";
-        return;
-      }
-      var answer = (reply.headers.get("Content-Type") || "").startsWith("application/json") ? await reply.json() : null;
-      if (!picker.isConnected) return;
-      var valid = answer && answer.reference === key && typeof answer.confirmed === "string" &&
-        Array.from(select.options).some(function (option) { return option.value === answer.confirmed; });
-      if (!reply.ok) {
-        if (reply.status == 409 && valid) {
-          confirmed = answer.confirmed;
-          picker.dataset.pickerCommitted = confirmed;
-        }
-        var reason = answer && answer.reference === key && typeof answer.reason === "string" ? answer.reason.trim().slice(0, 240) : "";
-        restore(reason || "Choice not saved.");
-        return;
-      }
-      if (!valid) {
-        throw new Error("Cannot reconcile picker.");
-      }
-      picker.dataset.pickerCommitted = answer.confirmed;
-      display.textContent = answer.confirmed;
-      if (select.value == selected) select.value = answer.confirmed;
-      pickerDraft(picker, select);
-      out.textContent = "Choice saved.";
+    fetch(box.dataset.save, {method: "POST", credentials: "same-origin", redirect: "error",
+      headers: {"X-Plain-CSRF": token ? token.value : ""},
+      body: new URLSearchParams({place: box.dataset.place, key: box.dataset.key, value: sent})
+    }).then(function (reply) {
+      return reply.json().then(function (answer) {
+        if (reply.ok && answer.saved) {
+          box.dataset.kept = sent;
+          out.textContent = "Saved";
+          var part = mounted.get(box);
+          if (part) try { part.update(); } catch (error) { console.error(error); }
+        } else refused(answer.why || "Not saved. Load the page again to see what changed.");
+      });
     }).catch(function () {
-      restore(display ? "Could not confirm the choice. Reload to check the server." : "Choice not saved.");
+      refused("Not saved. Check the connection and try again.");
     }).finally(function () {
-      button.removeAttribute("aria-disabled");
-      picker.removeAttribute("data-picker-pending");
+      box.removeAttribute("data-saving");
+      if (!box.isConnected) return;
+      if (select.value != box.dataset.kept) saveChoice(box, select);        // changed again meanwhile
+      else if (out.textContent == "Saved") afterSave();
     });
+  };
+  // The rest of the screen may show what was changed: it comes again, unless the visitor is already busy with it.
+  var showLater = false;
+  var inOtherBox = function () {
+    var a = document.activeElement;
+    return a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.closest("main") && !a.closest("[data-kept]");
+  };
+  var afterSave = function () {
+    if (document.querySelector("[data-saving], dialog[open]") || typed || document.body.hasAttribute("aria-busy")) return;
+    showLater = inOtherBox();
+    if (!showLater) go(location.href, "saved");
+  };
+  document.addEventListener("focusout", function () {
+    if (showLater) setTimeout(function () { if (showLater) afterSave(); });
+  });
+  document.addEventListener("change", function (e) {
+    var box = e.target.matches("[data-save] select") && e.target.closest("[data-save]");
+    if (!box) return;
+    if (!("kept" in box.dataset)) {
+      var shown = e.target.querySelector("option[selected]") || e.target.options[0];
+      box.dataset.kept = shown.value;
+    }
+    if (!box.hasAttribute("data-saving")) saveChoice(box, e.target);
   });
   var pressed = null;
   document.addEventListener("click", function (e) {
@@ -1072,8 +1061,8 @@
   var behind = false, typed = false;
   var busy = function () {
     var a = document.activeElement;
-    return reorderDraft || reorderPending || typed || document.body.hasAttribute("aria-busy") || document.querySelector("dialog[open], [data-picker-dirty], [data-picker-pending]") ||
-      (a && a.closest && a.closest("[data-keyed-picker]")) ||
+    return reorderDraft || reorderPending || typed || document.body.hasAttribute("aria-busy") || document.querySelector("dialog[open], [data-saving]") ||
+      (a && a.closest && a.closest("[data-save]")) ||
       (a && a.closest && a.closest("main") && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
   };
   var pending = false, fullNeeded = false;
@@ -1139,7 +1128,7 @@
     go(location.href, "live", null, null, version);
   };
   document.addEventListener("input", function (e) {
-    if (e.target.closest && !e.target.closest("[data-keyed-picker]") &&
+    if (e.target.closest && !e.target.closest("[data-save]") &&
         e.target.closest("main form") && e.target.type != "search") typed = true;
   });
   document.addEventListener("submit", function () { typed = false; }, true);

@@ -21,8 +21,8 @@ import unittest
 from urllib.parse import urlsplit, urlencode
 
 ROOT=Path(__file__).resolve().parents[1]
-RUST=os.getenv("PLAIN_ACCOUNT_TEST_RUST")
-USE_NATIVE=os.getenv("PLAIN_ACCOUNT_TEST_NATIVE","1")!="0"
+RUST=os.getenv("PLAIN_TRANSPORT_BIN") or str(ROOT/"compiler-rs/target/release/plain")
+USE_NATIVE=os.path.isfile(RUST) and shutil.which("clang") is not None
 PY=[sys.executable, ROOT/"engc.py"]
 
 class MailHandler(socketserver.StreamRequestHandler):
@@ -94,8 +94,8 @@ def port():
         s.bind(("127.0.0.1",0))
         return s.getsockname()[1]
 
-@unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("openssl") and shutil.which("gcc")
-                     and (RUST or not USE_NATIVE),"needs Linux, OpenSSL, GCC and Rust release")
+@unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("openssl") and shutil.which("gcc"),
+                     "needs Linux, OpenSSL and GCC")
 class AccountLinks(unittest.TestCase):
     def ok(self,args,**kwargs):
         p=subprocess.run(args,capture_output=True,text=True,timeout=90,**kwargs)
@@ -112,7 +112,7 @@ class AccountLinks(unittest.TestCase):
             src=root/"app.eng"
             src.write_text('the app uses HTTPS with the certificate "cert.pem" and the key "key.pem".\n'
                            +(ROOT/"examples/auth-links/app.eng").read_text().replace(
-                              "accounts with email links.",'accounts with email links with the roles "admin" and "member".',1)
+                              "accounts with email links.",'accounts with email links with the roles "admin" and "member" in the database "accounts.db".',1)
                            +'\nonly someone whose role is "admin" can open the "Admin" screen.\n'
                             'on the "Admin" screen\n  show a heading "Owner access".\nthat\'s all.\n')
             if USE_NATIVE:
@@ -129,17 +129,15 @@ class AccountLinks(unittest.TestCase):
                 self.ok([*PY,"build",stock,"-o",ordinary],cwd=root)
                 commands += [("Python native",[native],[ordinary]),("Rust CLI native",[RUST,"run",src],[RUST,"run",stock])]
                 conditions=[
-                    (src.read_text().replace('with the roles "admin" and "member".','with the roles "admin" and "member" in the database "accounts.db".',1),
-                     "require an in-memory app",{}),
-                    (src.read_text()+'remember everything in "postgresql://127.0.0.1/auth_fixture".\n',
-                     "require an in-memory app",{}),
                     (src.read_text()+'the app serves "/api/orders" as owned "orders" keyed by "code" owned by "courier" editing "status".\n',
                      "cannot be combined with owned or workspace records.",{}),
                     (src.read_text()+'the app opens a WebSocket room at "/ws/updates".\n',
                      "cannot be combined with WebSocket rooms.",{}),
                     (src.read_text()+'set their authversion to 0.\n',
-                     "reserve account and session identity state.",{}),
-                    (src.read_text().replace("with email links.","with email links, signing in with \"Google\"."),"can't have other ways to sign in yet",{}),
+                     "Who is signed in is set by signing in only",{}),
+                    (src.read_text()+'when someone opens the app, set their role to "admin".\n',
+                     "Who is signed in is set by signing in only",{}),
+                    (src.read_text().replace(' in the database',', signing in only with "Google" in the database'),"Email links are for people with a password",{}),
                 ]
                 for text, reason, variant in conditions:
                     bad=root/"negative.eng"
@@ -155,9 +153,10 @@ class AccountLinks(unittest.TestCase):
                     thread=threading.Thread(target=smtp.serve_forever,daemon=True)
                     thread.start()
                     http_port=port()
+                    (root/"accounts.db").unlink(missing_ok=True)
                     mark=root/"offset"
                     mark.write_text("0")
-                    env={**os.environ,"PORT":str(http_port),"PLAIN_NO_UPDATE_CHECK":"1","PLAIN_WEB_EXIT_AFTER":"1000",
+                    env={**os.environ,"PORT":str(http_port),"PLAIN_NO_UPDATE_CHECK":"1","PLAIN_WEB_EXIT_AFTER":"1000","PLAIN_RATE_LIMIT":"0",
                          "TMPDIR":d,"PLAIN_PUBLIC_ORIGIN":f"https://127.0.0.1:{http_port}",
                          "SMTP_URL":f"smtp://127.0.0.1:{smtp.server_address[1]}",
                          "SMTP_FROM":"accounts@local.invalid","PLAIN_TEST_AUTH_CLOCK":str(mark),
@@ -220,10 +219,14 @@ class AccountLinks(unittest.TestCase):
         def mail(label,subject,recipient):
             result=tap(b,label,"/email-links",{"f-linkemail":recipient})
             self.assertIn("If the address is eligible",result)
+            return link(subject,recipient)
+        def link(subject,recipient):
             msg=inbox.get(timeout=4)
             self.assertEqual(str(msg["Subject"]),subject)
             self.assertEqual(str(msg["To"]),recipient)
-            url=msg.get_body(preferencelist=("plain",)).get_content().strip()
+            said=msg.get_body(preferencelist=("plain",)).get_content().replace("\r\n","\n")
+            self.assertRegex(said,r"^Open this link within (a day|15 minutes) to [^\n]+:\n\nhttps://[^\n]+\n\nIf you didn't ask for it")
+            url=said.split("\n")[2]
             self.assertRegex(url,r"^https://127\.0\.0\.1:\d+/receive-(confirmation|reset)\?token=[a-f0-9]{64}$")
             return url
         def use(browser,url,stage,action,fields=None):
@@ -240,13 +243,16 @@ class AccountLinks(unittest.TestCase):
             nextfile.write_text(str(seconds))
             nextfile.replace(mark)
         def signup(addr):
-            self.assertIn("Account created",tap(b,"create-account","/sign-up",{"f-newemail":addr,"f-newpassword":"old-pass-123"}))
+            self.assertIn("Look in your mail",tap(b,"create-account","/sign-up",{"f-newemail":addr,"f-newpassword":"old-pass-123"}))
         def signin(browser,passw):
             return tap(browser,"sign-in","/sign-in",{"f-login":address,"f-password":passw})
         signup("unconfirmed-first@local.invalid")
+        link("Confirm your email","unconfirmed-first@local.invalid")
         signup(address)
+        confirm=link("Confirm your email",address)
+        signup(address)                                           # again at once: the same answer and no second email
+        self.assertTrue(inbox.empty())
         self.assertIn("The email or the password is wrong",signin(b,"old-pass-123"))
-        confirm=mail("send-confirmation","Confirm your email",address)
         advance(86401)
         self.assertIn("invalid, used, or expired",use(Browser(port),confirm,"/confirm-email","confirm-address"))
         confirm=mail("send-confirmation","Confirm your email",address)
@@ -260,6 +266,8 @@ class AccountLinks(unittest.TestCase):
         signin(b,"mailbox-pass-321")
         self.assertIn("Protected notes",b.page("/private"))
         self.assertIn("Owner access",b.page("/admin"))
+        signup(address)                                           # it has an account now: the same answer
+        self.assertTrue(inbox.empty())
         reset=mail("send-reset","Reset your password",address)
         advance(87302)
         self.assertIn("invalid, used, or expired",use(Browser(port),reset,"/reset-password","change-password",{"f-replacement":"not-authorized"}))

@@ -771,7 +771,7 @@ class Gen:
             return self.call("i64", "pl_db_keep_all", f"ptr {lists}")
         vs = [self.expr(a, n != "length") for a in e.args]
         a, at = (vs[0], ts[0]) if vs else (None, None)
-        if n in ("link_nonce", "link_digest", "link_stage", "account_link_origin", "site_origin", "signin_address", "signin_person"):
+        if n in ("link_nonce", "link_digest", "link_stage", "site_origin", "signin_address", "signin_person"):
             name = "pl_" + n
             arg = "ptr" if n in ("link_digest", "link_stage", "signin_address", "signin_person") else ""
             self.cdecls[name] = f"declare ptr @{name}({arg})"

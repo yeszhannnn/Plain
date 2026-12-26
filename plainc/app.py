@@ -16,6 +16,7 @@ sent to its own address. So an app runs the same way in the interpreter and in n
 thing at run time is how the parts are drawn (values.app_piece, runtime/web.c: pl_app_piece).
 The app section of compiler-rs/src/parser.rs does exactly the same."""
 
+from copy import copy
 import difflib
 import os
 import re
@@ -230,6 +231,7 @@ def app_sentence(p, toks):
             by = next((i for i in range(len(rest) - 1) if is_word(rest[i], "signing") and is_word(rest[i + 1], "in")), None)
             if by is not None:                 # , signing in with "Google" and "Acme" at "https://login.acme.com"
                 app["providers"] = providers(p, rest[by + 2:])
+                only = len(rest) > by + 2 and is_word(rest[by + 2], "only")
                 rest = rest[:by - 1] if rest[by - 1].kind == "COMMA" else rest[:by]
             email_links = len(rest) >= 4 and all(is_word(t, word) for t, word in zip(rest[1:4], ("with", "email", "links")))
             if email_links:
@@ -248,8 +250,8 @@ def app_sentence(p, toks):
                 p.err("The app has accounts once: keep one of these sentences.")
             app["accounts"] = roles or ["member"]
             app["email links"] = email_links
-            if email_links and app["providers"]:
-                p.err("An app with email links can't have other ways to sign in yet.")
+            if email_links and by is not None and only:
+                p.err("Email links are for people with a password: leave them out, or let people sign in with a password too.")
             rest = rest[:1]
         for part in split_top(rest, ("COMMA", "AND")):
             if not part or any(t.kind != "WORD" or t.value.startswith(USER) for t in part):
@@ -369,6 +371,13 @@ def app_sentence(p, toks):
         if k[4] != "COMMA":
             p.err('Write it like: when someone taps "Save", go to the "Dashboard" screen.')
         return p.at(Handler(cond, [p.sentence(strip_commas(toks[5:]))]))
+    if k[0] == "IF" and len(toks) >= 4 and is_word(toks[1], "someone") and is_word(toks[2], "changes") and k[3] == "STR":
+        cond = Builtin("app_change", [Text(toks[3].value)])         # after a choice that saves at once has a new value
+        if len(toks) == 4:
+            return p.at(Handler(cond))
+        if k[4] != "COMMA":
+            p.err('Write it like: when someone changes "State", add 1 to the changes.')
+        return p.at(Handler(cond, [p.sentence(strip_commas(toks[5:]))]))
     if len(toks) >= 4 and is_word(toks[0], "in") and is_word(toks[1], "live") and is_word(toks[2], "fragment"):
         message = 'Write it like: in live fragment "order-status". Use 1-24 lowercase letters, digits or hyphens, starting with a letter.'
         if len(toks) != 4 or k[3] != "STR" or not re.fullmatch(r"[a-z][a-z0-9-]{0,23}", toks[3].value):
@@ -440,8 +449,7 @@ def app_sentence(p, toks):
             is_word(toks[2], "chart"):
         return chart_piece(p, toks[1].value, toks[3:])
     if k[0] == "PRINT" and len(toks) >= 2 and toks[0].value == "show" and toks[1].kind == "WORD" and \
-            (toks[1].value in PIECES or (toks[1].value == "keyedpicker" and
-                os.environ.get("PLAIN_EXPERIMENTAL_KEYED_PICKER") == "1")):
+            toks[1].value in PIECES:
         return app_piece(p, toks[1:])
     if k[0] == "PRINT" and toks[0].value == "show" and as_badge(toks)[1]:      # show the state of shard as a badge
         return p.at(Eval(Builtin("app_show", [Text("badge"), text_of(p, toks[1:-2], "the badge")])))
@@ -935,11 +943,6 @@ def app_piece(p, toks):
         if len(rest) != 1 or rest[0].kind != "STR":
             p.err('Write a repeater with the name of a record screen: show a repeater "Address".')
         return show(w, Text(rest[0].value))
-    if w == "keyedpicker":
-        fields = split_top(rest, ("COMMA",))
-        if not 6 <= len(fields) <= 20:
-            p.err('Write: show a keyedpicker key, value, label, event, and two or more Text options.')
-        return show("keyedpicker", *[p.one_expr(prop, "the picker property") for prop in fields])
     if w in ("heading", "title"):
         return show(w, text_of(p, rest, f"the {w}"))
     if w == "popup":
@@ -1043,6 +1046,9 @@ def app_piece(p, toks):
         opts = [t for t in rest[2:at] if t.kind not in ("COMMA", "AND", "OR")]
         if not opts or any(t.kind != "STR" for t in opts):
             p.err(bad)
+        if len(rest) > at + 5 and rest[-5].kind == "COMMA" and is_word(rest[-4], "saving") and is_word(rest[-3], "at") and \
+                rest[-2].text.lower() == "once":  # ..., saving at once: each new choice is kept without a button
+            return saving_choice(p, rest[0].value, rest[at + 1:-5], opts)
         if at + 2 == len(rest):
             v = their_var(p, rest[-1], "choice")
         else:                                     # as the state of the shard: it changes the shard
@@ -1054,10 +1060,34 @@ def app_piece(p, toks):
     p.err(f"I don't know how to show that. The parts of a screen are: {PIECE_LIST}.")
 
 
+def saving_choice(p, label, toks, opts):
+    """as the courier of delivery by its reference, saving at once (or: as their theme, saving at once): the marker keeps
+    the label, what is changed, the field that tells its things apart ("" for a visitor's value) and the choices."""
+    from .parser import USER
+    from .syntax import show as show_toks
+    by = next((i for i in range(1, len(toks) - 1) if toks[i].kind == "BY" and is_word_tok(toks[i + 1], "its")), None)
+    key = Text("")
+    if by is not None:
+        field = toks[by + 2:]
+        names = p.kinds.match_field(field, 0) if field else []
+        if not names or names[0][1] != len(field):
+            p.err(f'There is no field "{show_toks(field)}". Write it like: as the courier of delivery by its reference, saving '
+                  f'at once (the field that is different for each one).')
+        key = Text(names[0][0])
+        toks = toks[:by]
+    v = p.one_expr(toks, "what the choice changes")
+    if isinstance(v, Var) and v.name.startswith(USER) and by is None:
+        pass
+    elif not isinstance(v, Field) or not isinstance(v.obj, Var):
+        p.err('A choice that saves at once changes a field of one thing or a value of the visitor: show a choice "Courier" of '
+              '"Eli" and "Sam" as the courier of delivery by its reference, saving at once.')
+    return p.at(Eval(Builtin("app_show", [Text("saving choice"), Text(label), v, key] + [Text(t.value) for t in opts])))
+
+
 # ── turning an app into the rules of a site ──
 
 WORDED = ("heading", "title", "button", "link", "stat", "text box", "number box", "decimal box", "password box", "file box", "choice",
-          "popup")
+          "saving choice", "popup")
 VAGUE_LINKS = {"here", "click here", "click", "more", "read more", "learn more", "link", "this", "this link", "go",
                "details", "more details", "see more"}
 
@@ -1107,22 +1137,19 @@ def lower(root, p):
 
     owned_declarations = [s for s in root if isinstance(s, Eval) and is_app_marker(s.expr, "app_owned")]
     if app["email links"]:
-        from .core import Persist
-        marker = next((s for s in root if isinstance(s, Eval) and is_app_marker(s.expr,"app_keeps")), root[0])
+        LINK_STATE = {USER + name for name in ("authversion", "stagedconfirmation", "stagedreset")}
         if owned_declarations:
             fail("Email links cannot be combined with owned or workspace records.",owned_declarations[0])
         room = next((s for s in root if isinstance(s, Eval) and is_app_marker(s.expr, "app_socket")), None)
         if room is not None:
             fail("Email links cannot be combined with WebSocket rooms.", room)
-        if app["stored"] or any(isinstance(s,Persist) for s in walk_stmts(root)):
-            fail("Email links currently require an in-memory app without stored lists.",marker)
-        identity = {USER+name for name in ("email","role","authversion","stagedconfirmation","stagedreset")}
         for st in walk_stmts(root):
-            if getattr(st,"file","") == "accounts.eng" or isinstance(st,Eval) and is_app_marker(st.expr,"app_keeps"):
+            if getattr(st, "file", "") == "accounts.eng":
                 continue
-            if any(isinstance(x,Var) and (x.scope=="global" and x.name=="accounts" or x.name in identity)
-                   for e in stmt_exprs(st) for x in walk_expr(e)):
-                fail("Use account guards; email links reserve account and session identity state.",st)
+            if isinstance(st, Assign) and isinstance(st.target, Var) and st.target.name in (USER + "email", USER + "role") or any(
+                    isinstance(x, Var) and x.name in LINK_STATE for e in stmt_exprs(st) for x in walk_expr(e)):
+                fail("Who is signed in is set by signing in only: with email links their email, their role and the names "
+                     "their authversion, their stagedconfirmation and their stagedreset can't be changed here.", st)
     if len(owned_declarations) > 1:
         fail("Declare at most one owned record collection per app.", owned_declarations[1])
     if owned_declarations:
@@ -1315,15 +1342,16 @@ def lower(root, p):
                          f'{said}.', st)
     screens = [s for s in root if isinstance(s, Handler) and is_app_marker(s.cond, "app_screen")]
     taps = [s for s in root if isinstance(s, Handler) and is_app_marker(s.cond, "app_tap")]
+    changes = [s for s in root if isinstance(s, Handler) and is_app_marker(s.cond, "app_change")]
     starts = [s for s in root if isinstance(s, Handler) and is_app_marker(s.cond, "app_start")]
     rest = [s for s in root if not (isinstance(s, Handler) and isinstance(s.cond, Builtin) and
-                                    s.cond.name in ("app_screen", "app_tap", "app_start"))]
+                                    s.cond.name in ("app_screen", "app_tap", "app_change", "app_start"))]
 
     if not screens:
         typed = next((s for s in apis if s.expr.name == "app_typed"), None)
         if typed:
             fail("A checked API needs a Home screen.", typed)
-        node = (taps + starts)[0] if taps or starts else None
+        node = next(iter(taps + changes + starts), None)
         if node is not None:
             fail('An app needs at least one screen: on the "Home" screen ... that\'s all.', node)
         return keep_stored(root)
@@ -1605,6 +1633,62 @@ def lower(root, p):
     def draft_value(screen, rec, slot):
         return Lookup(draft_table(screen, slot), draft_key(screen, rec))
 
+    saving_on = {}     # screen -> how many of its choices save at once
+    after = {}         # label -> what the program does after such a choice changed: when someone changes "State"
+    for s in changes:
+        label = s.cond.args[0].value
+        if label in after:
+            fail(f'When someone changes "{label}" is written twice: keep one.', s)
+        after[label] = s
+    changed, done_after = {}, {}
+    asked = lambda what: Builtin("form_value", [Text(what)])
+    answer = lambda: var("__saved", "their saved answer")
+
+    def saving(s, args, where, screen):
+        """A choice that saves at once: how it is shown, and before that a mark where the rule that saves it changes the
+        value. That rule draws the screen again for the same visitor, so only what they are shown can be changed."""
+        label, v, key, opts = args[0].value, args[1], args[2].value, args[3:]
+        if where != "screen" or screen in inline_parent:
+            fail(f'A choice that saves at once is shown right on a screen: put "{label}" in on the "..." screen (in for every, too), '
+                 f'not in a part of your own.', s)
+        rec = records.get(screen)
+        if isinstance(v, Field) and not key:
+            if rec is None or v.obj.name != rec[0].name:
+                thing = v.obj.display
+                fail(f'Say which field is different for each {thing}, so the choice finds its {thing} again: as the '
+                     f'{p.kinds.display_of(v.field)} of {thing} by its code, saving at once.', s)
+            key = rec[2]
+        n = saving_on[screen] = saving_on.get(screen, 0) + 1
+        changed[label] = 1
+        which = Concat([Field(v.obj, key, p.kinds.display_of(key))]) if key else Text("")
+        here = href(screen, rec[0]) if rec is not None else Text(names[screen])
+        picked = [Cmp("==", asked("value"), Text(o.value)) for o in opts]
+        test = Logic("and", [Cmp("==", asked("place"), Text(str(n))), Cmp("==", asked("key"), which),
+                             picked[0] if len(picked) == 1 else Logic("or", picked)])
+        undo = at(Eval(Builtin("as_one_undo", [])), s)
+        if label not in done_after:
+            done_after[label] = convert(after[label].body, "change", None) if label in after else []
+        change = at(Try([at(Assign(v, asked("value")), s)] + done_after[label], [undo]), s)
+        refused = at(If(Cmp("==", Builtin("error_kind", []), Text("database")), [at(Eval(Builtin("fail_on", [])), s)],
+                        [at(Assign(answer(), Concat([Text("-"), ErrorText()])), s)]), s)
+        mark = at(If(test, [at(Try([change, at(Assign(answer(), Text("+")), s)], [refused]), s)]), s)
+        mark.saves = True
+        shown = [args[0], here, Text(str(n)), which, Text(slug(label)), Concat([v])] + list(opts)
+        return [mark, at(Reply([piece("saving choice", shown)]), s)]
+
+    def without_saves(stmts):          # the screen as it is shown: nothing in it changes a value
+        out = []
+        for st in stmts:
+            if getattr(st, "saves", False):
+                continue
+            st = copy(st)
+            for attr in ("then", "else_", "body", "handler"):
+                sub = getattr(st, attr, None)
+                if isinstance(sub, list):
+                    setattr(st, attr, without_saves(sub))
+            out.append(st)
+        return out
+
     def convert(stmts, where, screen):
         out = []
         for i, s in enumerate(stmts):
@@ -1653,6 +1737,9 @@ def lower(root, p):
                     out.append(at(Reply([piece(prefix + " start", heads.items)]), s))
                     out.append(at(ForEach(row, items, [at(Reply([line]), s)]), s))
                     out.append(at(Reply([piece(prefix + " end", [])]), s))
+                    continue
+                if kind == "saving choice":
+                    out += saving(s, args, where, screen)
                     continue
                 if kind == "repeater":
                     target = args[0].value
@@ -1776,7 +1863,7 @@ def lower(root, p):
                 name = s.expr.args[0].value
                 if name not in names:
                     fail(f'There is no "{name}" screen.{did_you_mean(name, names)} The screens are: {", ".join(names)}.', s)
-                if where in ("top", "part"):
+                if where in ("top", "part", "change"):
                     fail(f'Going to a screen works after a tap: put go to the "{name}" screen in when someone taps "...".', s)
                 out.append(at(Eval(Builtin("redirect", [resolve(Builtin("app_href", s.expr.args), s)])), s))
                 continue
@@ -1890,6 +1977,13 @@ def lower(root, p):
             made.append(at(Handler(Builtin("web_is", [Text("GET"), Text(path + "/{_record}")]),
                                    [at(Eval(Builtin("redirect", [Text(names[inline_parent[name]])])), s)]), s))
             continue
+        def save_rule(address, stmts):
+            result = at(Reply([piece("saved", [Concat([answer()])])]), s)
+            made.append(at(Handler(Builtin("web_is", [Text("POST"), Text(address)]),
+                                   first + [at(Assign(answer(), Text("-")), s)] + stmts + [result]), s))
+        if name in saving_on and name not in records:
+            save_rule(path, body)
+        full, body = body, without_saves(body) if name in saving_on else body
         if name not in records:
             made.append(at(Handler(Builtin("web_is", [Text("GET"), Text(path)]), first + top(Text(path)) + body + [end]), s))
             continue
@@ -1902,6 +1996,8 @@ def lower(root, p):
         found = var("__found", "their found")
         page = [at(Assign(found, Num(1)), s)] + top(href(name, rec)) + body + [end, at(Break(), s)]
         same = Cmp("==", Concat([Field(rec, key, p.kinds.display_of(key))]), Builtin("form_value", [Text("_record")]))
+        if name in saving_on:
+            save_rule(path + "/{_record}", [at(ForEach(rec, items, [at(If(same, full + [at(Break(), s)]), s)]), s)])
         home = names[home_name]
         missing = top(Builtin("request_path", [])) + [
             at(Reply([piece("group start", [Text("empty")])]), s),
@@ -1919,6 +2015,10 @@ def lower(root, p):
             if near:
                 fail(f'There is no button "{label}" on any screen. Did you mean "{near}"?', s)
             fail(f'There is no button "{label}" on any screen. Show one with: show a button "{label}".', s)
+    for label, s in after.items():
+        if label not in changed:
+            fail(f'There is no choice "{label}" that saves at once.{did_you_mean(label, changed)} Show one with: show a choice '
+                 f'"{label}" of "A" and "B" as the state of the task by its code, saving at once.', s)
     tapped = {s.cond.args[0].value for s in taps}
     for label, where in buttons.items():
         if label not in tapped:
@@ -1944,8 +2044,8 @@ def lower(root, p):
         403 page, or for a tap its screen again with a popup. A password typed in a tap is forgotten when it ends."""
         method, path = h.cond.args[0].value, h.cond.args[1].value
         body, s = h.body, h
-        sign_in = [at(Assign(var("destination", "their destination"),
-                             Builtin("request_path", []) if method == "GET" else Text(tap_home(tap_of_path[path]))), s),
+        sign_in = [at(Assign(var("destination", "their destination"), Text(tap_home(tap_of_path[path]))
+                             if path in tap_of_path else Builtin("request_path", [])), s),
                    at(Eval(Builtin("redirect", [Text(names["Sign in"])])), s)]
         if method == "GET":
             name = screen_of_path.get(path[:-len("/{_record}")] if path.endswith("/{_record}") else path)
@@ -1953,6 +2053,10 @@ def lower(root, p):
             if roles is not None:
                 body = [at(If(Cmp("==", email(), Text("")), sign_in,
                               [at(If(allowed(roles), body, denied[name]), s)] if roles else body), s)]
+        elif path not in tap_of_path:      # a choice that saves at once, on its screen's own address
+            roles = guards.get(("screen", screen_of_path.get(path[:-len("/{_record}")] if path.endswith("/{_record}") else path)))
+            if roles is not None:
+                body = [at(If(allowed(roles), body, [at(Reply([piece("saved", [Text("-")])]), s)]), s)]
         else:
             label = tap_of_path.get(path)
             roles = guards.get(("tap", label))

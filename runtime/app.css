@@ -94,6 +94,10 @@ button {
 }
 button:hover { filter: brightness(1.06) }
 button:active { transform: scale(.99) }
+/* a choice that saves at once: its word about saving next to it */
+.saving { display: flex; align-items: flex-end; gap: var(--space-3); margin: 0 0 var(--space-3) }
+.saving > label { flex: 0 1 var(--field); margin: 0 }
+.saving > output { flex: 1; padding-bottom: 14px; font-size: var(--text-s); color: var(--muted) }
 /* another way to sign in: as wide as the button above it, quieter */
 a.link[href^="/sign-in/"] {
   display: block; width: 100%; margin: 12px 0 0; padding: 13px 18px; text-align: center; text-decoration: none;

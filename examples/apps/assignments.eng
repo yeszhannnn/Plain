@@ -1,0 +1,33 @@
+Note: a list where each choice is saved at once, without a button.
+the app is called "Assignments".
+the app keeps deliveries.
+the navigation bar has "Home" and "Look".
+
+a delivery has a reference, a courier and a state.
+
+add a new delivery with reference "DLV-1048", courier "Nobody" and state "Waiting" to the deliveries.
+add a new delivery with reference "DLV-2056", courier "Nobody" and state "Waiting" to the deliveries.
+add a new delivery with reference "DLV-3010", courier "Sam" and state "Delivered" to the deliveries.
+
+when someone opens the app
+  set their view to "All".
+that's all.
+
+on the "Home" screen
+  show a heading "Assignments".
+  show a stat "Waiting" with the number of items in (every delivery in the deliveries where the state of delivery is "Waiting").
+  for every delivery in the deliveries where their view is "All" or the state of delivery is "Waiting"
+    show a card with the reference of delivery and the state of delivery.
+    show a choice "Courier" of "Nobody", "Eli" and "Sam" as the courier of delivery by its reference, saving at once.
+  that's all.
+that's all.
+
+when someone changes "Courier"
+  if the state of delivery is "Delivered", fail with "This delivery is already done.".
+  set the state of delivery to "On its way".
+  if the courier of delivery is "Nobody", set the state of delivery to "Waiting".
+that's all.
+
+on the "Look" screen
+  show a choice "Show" of "All" and "Waiting" as their view, saving at once.
+that's all.

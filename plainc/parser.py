@@ -1126,8 +1126,8 @@ class Parser:
                     res += [(Builtin(op, [x]), j) for x, j in self.tight(toks, end)]
                     break
         if self.file == "accounts.eng" and not res:
-            if t.value in ("linknonce", "accountlinkorigin"):
-                return [(Builtin("link_nonce" if t.value == "linknonce" else "account_link_origin", []), i + 1)]
+            if t.value == "linknonce":
+                return [(Builtin("link_nonce", []), i + 1)]
             if t.value == "siteorigin":
                 return [(Builtin("site_origin", []), i + 1)]
             if t.value in ("signinaddress", "signinperson"):
@@ -2756,12 +2756,12 @@ def accounts_source(text):
     template = os.path.join(os.path.dirname(ACCOUNTS_FILE), "account_email_links.eng") if linked else ACCOUNTS_FILE
     with open(template, encoding="utf-8") as f:
         src = f.read()
-    if by < len(words) and not linked:
-        src = with_providers(src, words[by + 2:])
+    if by < len(words):
+        src = with_providers(src, words[by + 2:], linked)
     return src.replace("{first role}", roles[0]).replace("{role}", roles[-1]).replace("{unknown}", UNKNOWN_HASH)
 
 
-def with_providers(src, words):
+def with_providers(src, words, linked):
     """accounts.eng for an app whose accounts sign in with Google, GitHub or others too (runtime/account_providers.eng);
     words: what follows "signing in". A wrong sentence is refused where it is read (app.py)."""
     from .signin import KNOWN, slug
@@ -2771,14 +2771,20 @@ def with_providers(src, words):
             at = words[i + 2][1:-1] if words[i + 1:i + 2] and words[i + 1].lower() == "at" and len(words) > i + 2 else None
             found.append((w[1:-1], slug(w[1:-1]), at or KNOWN.get(slug(w[1:-1]), "")))
     with open(os.path.join(os.path.dirname(ACCOUNTS_FILE), "account_providers.eng"), encoding="utf-8") as f:
-        each, done = f.read().split('when someone opens "/sign-in/done"')
+        added = f.read()
+    added = "".join(line[7:] if line[:7] == "{links}" else line for line in added.splitlines(True) if linked or line[:7] != "{links}")
+    added = added.replace("{confirmed}", ", email verified 1" if linked else "")
+    added = added.replace("{nobody yet}", '(every other in the accounts where the role of other is not "") is empty' if linked else
+                          "the accounts are empty")
+    each, done = added.split('when someone opens "/sign-in/done"')
     links = "".join(f'    show a link "Continue with {name}" to "/sign-in/{key}".\n' for name, key, _ in found)
     connect = "".join(f'    show a link "Connect {name}" to "/sign-in/{key}".\n' for name, key, _ in found)
-    if words and words[0].lower() == "only":        # no passwords: their boxes, their screen and their taps go
+    if words and words[0].lower() == "only" and not linked:        # no passwords: their boxes, their screen and their taps go
         a, b = src.index('    show a text box "Email" as their login'), src.index("  that's all.\nthat's all.\n\non the \"Sign up\"")
         c, d = src.index('on the "Sign up" screen'), src.index('when someone taps "Sign out"')
         src = src[:a] + src[b:c] + src[d:]
     src = src.replace("a password hash and a role.", "a password hash, a role and an identity.")
+    src = src.replace("a password hash, a role, an email", "a password hash, a role, an identity, an email")
     src = src.replace('  show a heading "Sign in".\n', '  show a heading "Sign in".\n  if their signnote is not ""\n'
                       '    say their signnote.\n    set their signnote to "".\n  that\'s all.\n')
     src = src.replace('    show a button "Sign out".\n', connect + '    show a button "Sign out".\n')
@@ -3041,7 +3047,7 @@ def parse_program(src, file="", lx=None, as_written=False, strict=False, *, auth
             if node is None:
                 continue
             if isinstance(node, Handler) and isinstance(node.cond, Builtin) and \
-                    node.cond.name in ("app_screen", "app_tap", "app_start"):
+                    node.cond.name in ("app_screen", "app_tap", "app_change", "app_start"):
                 close_all()
             if isinstance(node, End):
                 if not stack:

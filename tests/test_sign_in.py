@@ -1,6 +1,7 @@
 """Accounts that sign in with a provider: two loopback providers (OpenID Connect and GitHub's own protocol), the app
 in the reference interpreter and built by each compiler."""
 import base64
+from email import message_from_bytes, policy
 import hashlib
 from http.cookiejar import CookieJar
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -144,7 +145,7 @@ class SignIn(unittest.TestCase):
     def start(self, folder, compiler, source, **settings):
         path = Path(folder) / "team.eng"
         path.write_text(source, encoding="utf-8")
-        env = dict(os.environ, PORT="0", PLAIN_WEB_REQUESTS="100000", PLAIN_NO_UPDATE_CHECK="1", NO_PROXY="*", no_proxy="*",
+        env = dict(os.environ, PORT="0", PLAIN_RATE_LIMIT="0", PLAIN_NO_UPDATE_CHECK="1", NO_PROXY="*", no_proxy="*",
                    ACME_CLIENT_ID=CLIENT, ACME_CLIENT_SECRET=SECRET, GITHUB_CLIENT_ID=CLIENT, GITHUB_CLIENT_SECRET=SECRET)
         env.update(settings)
         if compiler == "interpreter":
@@ -291,6 +292,94 @@ class SignIn(unittest.TestCase):
                 self.assertIn("You are bob@example.com as member", bob.open("/private")[1])
                 ana.open("/sign-in/acme")
                 self.assertIn("You are ana@example.com as admin", ana.open("/private")[1])
+
+    def test_with_email_links(self):
+        for way in self.ways():
+            with self.subTest(way=way), tempfile.TemporaryDirectory() as folder:
+                self.email_links(folder, way)
+
+    def email_links(self, folder, way):
+        """An app that gets email links and providers later: its stored accounts stay, and their owners confirm them once."""
+        acme, hub = self.providers()
+        source = APP.format(only="", acme=acme.url, hub=hub.url, where=', in the database "team.db"')
+        ordinary = source.split(", signing in", 1)[0] + ' in the database "team.db"' + source.split('in the database "team.db"', 1)[1]
+        site, proc, log = self.start(folder, way, ordinary, SMTP_URL="")
+        for who in ("boss", "bob", "eve"):
+            Visitor(site).tap("/sign-up", "create-account", newemail=who + "@example.com", newpassword=who + " long enough")
+        proc.terminate()
+        proc.wait(timeout=20)
+        log.unlink()
+        source = source.replace("has accounts with", "has accounts with email links with")
+        source += """on the "People" screen
+  for every account in the accounts, show a card with the email of account and the role of account.
+that's all.
+"""
+        site, proc, _ = self.start(folder, way, source, SMTP_URL="")
+        outbox = Path(folder) / ".plain-outbox"
+
+        def link():
+            files = sorted(outbox.glob("*.eml")) if outbox.exists() else []
+            self.assertEqual(len(files), 1)
+            said = message_from_bytes(files[0].read_bytes(), policy=policy.default)
+            files[0].unlink()
+            found = re.search(re.escape(site) + r"(/receive-\S+)", said.get_content())
+            return said["To"], found[1]
+
+        # A new person can't become the admin of an app that has one, and the old password alone opens nothing yet.
+        ana, boss, bob, eve = (Visitor(site) for _ in range(4))
+        ana.tap("/sign-up", "create-account", newemail="ana@example.com")
+        to, address = link()
+        self.assertEqual(to, "ana@example.com")
+        ana.open(address)
+        ana.tap("/confirm-email", "confirm-address", confirmationpassword="ana long enough")
+        ana.tap("/sign-in", "sign-in", login="ana@example.com", password="ana long enough")
+        self.assertIn("You are ana@example.com as member", ana.open("/private")[1])
+
+        where, page = boss.tap("/sign-in", "sign-in", login="boss@example.com", password="boss long enough")
+        self.assertEqual(where, "/email-links")
+        self.assertIn("Confirm your email first", page)
+        self.assertIn('value="boss@example.com"', page)
+        self.assertEqual(boss.open("/private")[0], "/sign-in")
+        boss.tap("/email-links", "send-confirmation", linkemail="boss@example.com")
+        boss.open(link()[1])
+        boss.tap("/confirm-email", "confirm-address", confirmationpassword="another long one")
+        boss.tap("/sign-in", "sign-in", login="boss@example.com", password="another long one")
+        self.assertIn("You are boss@example.com as admin", boss.open("/private")[1])
+
+        # A provider confirms an address too: its owner gets the account, and the password someone chose for it is gone.
+        acme.person = {"id": "b", "email": "bob@example.com", "sure": True}
+        self.assertEqual(bob.open("/sign-in/acme")[0], "/home")
+        self.assertIn("You are bob@example.com as member", bob.open("/private")[1])
+        self.assertIn("The email or the password is wrong.",
+                      eve.tap("/sign-in", "sign-in", login="bob@example.com", password="bob long enough")[1])
+        hub.person = {"number": 7, "email": "new@example.com", "sure": True}
+        eve.open("/sign-in/github")
+        self.assertIn("You are new@example.com as member", eve.open("/private")[1])
+
+        # A confirmed address is not opened by a provider, only connected by the one who is signed in.
+        hub.person = {"number": 8, "email": "boss@example.com", "sure": True}
+        thief = Visitor(site)
+        self.assertIn("There is already an account", thief.open("/sign-in/github")[1])
+        self.assertEqual(thief.open("/private")[0], "/sign-in")
+        self.assertIn("Now you can also sign in with GitHub.", boss.open("/sign-in/github")[1])
+
+        # A provider's account gets a password by a reset link, which signs its other visits out; all of it is stored.
+        other = Visitor(site)
+        other.tap("/email-links", "send-reset", linkemail="bob@example.com")
+        self.assertFalse(sorted(outbox.glob("*.eml"))[1:])
+        other.open(link()[1])
+        other.tap("/reset-password", "change-password", replacement="bob has one now")
+        self.assertEqual(bob.open("/private")[0], "/sign-in")
+        proc.terminate()
+        proc.wait(timeout=20)
+        (Path(folder) / "log").unlink()
+        site, proc, _ = self.start(folder, way, source, SMTP_URL="")
+        bob = Visitor(site)
+        bob.tap("/sign-in", "sign-in", login="bob@example.com", password="bob has one now")
+        self.assertIn("You are bob@example.com as member", bob.open("/private")[1])
+        page = bob.open("/people")[1]
+        for who, role in (("boss", "admin"), ("bob", "member"), ("eve", "member"), ("ana", "member"), ("new", "member")):
+            self.assertRegex(page, rf"{who}@example\.com</b><small>{role}|{who}@example\.com.{{0,60}}{role}")
 
     def test_without_settings_the_visitor_hears_no_details(self):
         for way in self.ways():

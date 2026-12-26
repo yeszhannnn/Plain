@@ -53,11 +53,11 @@ def verify(browser, origin, width):
         # An unavailable day is not interactive, and the actual inline calendar fits its viewport.
         expect(day(18)).to_have_count(0)
         assert host.locator(".ui-datepicker").bounding_box()["width"] <= width
-        with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/book-date")) as saved:
+        with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/booking")) as saved:
             day(16).focus()
             page.keyboard.press("Enter")
         assert saved.value.status == 200
-        expect(page.locator("[data-picker-event] output")).to_have_text("Choice saved.")
+        expect(page.locator("[data-save] output")).to_have_text("Saved")
         assert page.evaluate("componentUpdates") == ["2030-06-16"]
         expect(day(16)).to_be_focused()
         page.evaluate("""() => {
@@ -82,16 +82,16 @@ def verify(browser, origin, width):
             jQuery.datepicker.formatDate("yy-mm-dd", jQuery(node).datepicker("getDate")) === "2030-06-16";
         }""")
         page.evaluate("oldCalendar[1]('2030-06-15')")
-        with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/book-date")) as saved:
+        with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/booking")) as saved:
             day(17).click()
         assert saved.value.status == 200
-        expect(page.locator("[data-picker-event] output")).to_have_text("Choice saved.")
+        expect(page.locator("[data-save] output")).to_have_text("Saved")
         page.get_by_role("link", name="Summary").click()
         expect(page.locator("main")).to_contain_text("2030-06-17")
         expect(page.locator(".stat b")).to_have_text("2")
         assert page.evaluate("componentUpdates") == ["2030-06-16", "2030-06-17"]
-        assert requests == [(origin + "/__plain_picker/book-date", "key=booking&value=2030-06-16"),
-                            (origin + "/__plain_picker/book-date", "key=booking&value=2030-06-17")], requests
+        assert requests == [(origin + "/booking", "place=1&key=&value=2030-06-16"),
+                            (origin + "/booking", "place=1&key=&value=2030-06-17")], requests
         assert script_requests == [origin + "/components/calendar.js"], script_requests
         assert not errors, errors
         print(f"{width}px: genuine datepicker, keyboard focus, stale callback refused, "
@@ -104,7 +104,7 @@ def main():
     p.add_argument("--chromium", required=True)
     p.add_argument("--rust", type=Path, default=ROOT / "compiler-rs/target/release/plain")
     opt = p.parse_args()
-    env = dict(os.environ, PORT="0", PLAIN_EXPERIMENTAL_KEYED_PICKER="1", NO_PROXY="127.0.0.1,localhost",
+    env = dict(os.environ, PORT="0", NO_PROXY="127.0.0.1,localhost",
                no_proxy="127.0.0.1,localhost")
     with tempfile.TemporaryDirectory() as temp, sync_playwright() as playwright:
         work = Path(temp)

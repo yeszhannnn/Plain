@@ -251,19 +251,3 @@ char *pl_link_digest(const char *token) {
     pl_hmac_sha256_hex(domain, sizeof domain - 1, token, 64, digest);
     return digest;
 }
-
-const char *pl_account_link_origin(void) {
-    const char *s = getenv("PLAIN_PUBLIC_ORIGIN");
-    if (s && !strncmp(s, "https://", 8)) {
-        const char *p = s + 8;
-        size_t host = strspn(p, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-");
-        p += host;
-        if (*p == ':') {
-            size_t digits = strspn(++p, "0123456789");
-            if (!digits || digits > 5) host = 0;
-            p += digits;
-        }
-        if (host && !*p) return s;
-    }
-    pl_fail_kind("email", "PLAIN_PUBLIC_ORIGIN must be an HTTPS origin for account links.");
-}

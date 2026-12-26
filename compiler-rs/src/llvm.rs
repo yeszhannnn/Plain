@@ -1231,7 +1231,7 @@ impl<'a> Gen<'a> {
         let fl = float();
         let n = if n == "chart_value" { "thousands" } else { n }; // a chart's value is written with thousands separators
         Ok(match n {
-            "link_nonce" | "link_digest" | "link_stage" | "account_link_origin" | "site_origin" | "signin_address" | "signin_person" => {
+            "link_nonce" | "link_digest" | "link_stage" | "site_origin" | "signin_address" | "signin_person" => {
                 let name = format!("pl_{n}");
                 let arg = if matches!(n, "link_digest" | "link_stage" | "signin_address" | "signin_person") { "ptr" } else { "" };
                 self.cdecls.insert(name.clone(), format!("declare ptr @{name}({arg})"));
