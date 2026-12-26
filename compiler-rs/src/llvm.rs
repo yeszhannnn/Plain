@@ -207,6 +207,7 @@ struct Gen<'a> {
     links: Vec<String>,               // their libraries
     one_file: bool,
     sig: Option<Sig>,
+    keeper: Option<E>,                // how rules write what the app keeps in a database (core::kept_together)
     kinds: Vec<i32>,                  // what each rule of a site may change (core::rule_kinds)
     temps: Vec<(String, String, Ty)>, // each request's own names: locals of the rules
     temp_names: HashSet<String>,
@@ -241,6 +242,7 @@ impl<'a> Gen<'a> {
         let web = is_web(prog);
         let temp_list = if web { rule_temporaries(prog) } else { vec![] };
         let kinds = if web { rule_kinds(prog, &temp_list) } else { vec![] };
+        let keeper = if web { kept_together(prog) } else { None };
         let temp_names: HashSet<String> = temp_list.into_iter().collect();
         let temps: Vec<(String, String, Ty)> = globals.iter().filter(|g| temp_names.contains(&g.0)).cloned().collect();
         globals.retain(|g| !temp_names.contains(&g.0));
@@ -276,6 +278,7 @@ impl<'a> Gen<'a> {
             one_file: files.len() <= 1, // then the file name is set once, at start-up
             sig: None,
             kinds,
+            keeper,
             temps,
             temp_names,
             profile_line: None,
@@ -1224,6 +1227,28 @@ impl<'a> Gen<'a> {
             self.start(&same);
             return Ok("0".to_string());
         }
+        if n == "db_keep_all" {
+            let slot = self.t().replace("%t", "%keep");
+            self.alloca(&slot, "ptr");
+            self.emit(format!("store ptr null, ptr {slot}"));
+            for list in args.chunks(3) {
+                let place = format!("ptr {}, ptr {}", self.expr_s(&list[0], true)?, self.expr_s(&list[1], true)?);
+                let due = self.truthy("pl_db_due", &place);
+                let (changed, same) = (self.label("keep"), self.label("kept"));
+                self.term(format!("br i1 {due}, label %{changed}, label %{same}"));
+                self.start(&changed);
+                let rows = self.expr_s(&list[2], true)?;
+                let before = self.t();
+                self.emit(format!("{before} = load ptr, ptr {slot}"));
+                let lists = self.call("ptr", "pl_db_keep_add", &format!("ptr {before}, {place}, ptr {rows}"));
+                self.emit(format!("store ptr {lists}, ptr {slot}"));
+                self.term(format!("br label %{same}"));
+                self.start(&same);
+            }
+            let lists = self.t();
+            self.emit(format!("{lists} = load ptr, ptr {slot}"));
+            return Ok(self.call("i64", "pl_db_keep_all", &format!("ptr {lists}")));
+        }
         let mut vs = Vec::new();
         for a in args {
             vs.push(self.expr_s(a, n != "length")?);
@@ -1581,10 +1606,6 @@ impl<'a> Gen<'a> {
                 else { self.call("i64","pl_test_notes_keep",&format!("ptr {}",vs[2])) }
             }
             "db_rows" => self.call("ptr", "pl_db_rows", &format!("ptr {}, ptr {}", vs[0], vs[1])),
-            "db_keep_pair" => {
-                self.cdecls.insert("pl_db_keep_pair".into(),"declare void @pl_db_keep_pair(ptr, ptr, ptr, ptr, ptr)".into());
-                self.call("void","pl_db_keep_pair",&vs.iter().map(|v|format!("ptr {v}")).collect::<Vec<_>>().join(", "))
-            }
             "redis_get" | "redis_set" | "redis_delete" => {
                 let symbol = format!("pl_{n}");
                 let sig = ts.iter().map(llt).collect::<Vec<_>>().join(", ");
@@ -2297,7 +2318,10 @@ impl<'a> Gen<'a> {
                     self.call("void", "pl_snap_add", &format!("ptr {}, i64 {}, ptr {}", snap, slot, d));
                     kept.push((v, val, t));
                 }
-                let jb = self.call("ptr", "pl_try_push", "");
+                let saves = self.keeper.is_some() && matches!(&s.k, St::Try { handler, .. }
+                    if matches!(&handler.borrow().as_ref().unwrap()[0].k, St::Eval(e)
+                        if matches!(&e.k, Ex::Builtin(n, _) if n == "as_one_undo")));
+                let jb = self.call("ptr", if saves { "pl_try_push_change" } else { "pl_try_push" }, "");
                 let (r, c) = (self.t(), self.t());
                 self.emit(format!("{} = call i32 @_setjmp(ptr {}) returns_twice", r, jb));
                 self.emit(format!("{} = icmp eq i32 {}, 0", c, r));
@@ -2307,6 +2331,17 @@ impl<'a> Gen<'a> {
                 self.f.tries += 1;
                 self.block(&bd)?;
                 self.f.tries -= 1;
+                if saves {
+                    let (save, saved) = (self.label("one.save"), self.label("one.saved"));
+                    let now = self.truthy("pl_change_saves", "");
+                    self.term(format!("br i1 {now}, label %{save}, label %{saved}"));
+                    self.start(&save);
+                    self.emit(format!("store i32 {}, ptr @pl_line", s.line));
+                    self.emit("call void @pl.keep()".to_string());
+                    self.call("void", "pl_change_saved", "");
+                    self.term(format!("br label %{saved}"));
+                    self.start(&saved);
+                }
                 self.call("void", "pl_try_pop", "");
                 self.term(format!("br label %{}", done));
                 self.start(&failed);
@@ -2880,6 +2915,16 @@ impl<'a> Gen<'a> {
         Ok(self.f.text())
     }
 
+    /// What the app keeps in its databases, written before a change made as one ends.
+    fn keep_function(&mut self) -> Res<String> {
+        self.f = Fn::new("define internal void @pl.keep()".into());
+        self.sig = None;
+        let keeper = self.keeper.clone().unwrap();
+        self.expr(&keeper)?;
+        self.term("ret void");
+        Ok(self.f.text())
+    }
+
     /// A site's rules, as each rule thread calls them for its request: the first rule that matches runs, after taking
     /// the lock for what it may change (core::rule_kinds). A failing rule gives 500 (runtime/web.c).
     fn rules_function(&mut self, handlers: &[S]) -> Res<String> {
@@ -3072,6 +3117,9 @@ impl<'a> Gen<'a> {
             let jobs: Vec<S> = self.prog.iter().filter(|s| is_job(s)).cloned().collect();
             for (k, job) in jobs.iter().enumerate() {
                 fns.push(self.every_function(k, job)?);
+            }
+            if self.keeper.is_some() && fns.iter().any(|f| f.contains("call void @pl.keep()")) {
+                fns.push(self.keep_function()?);
             }
         }
         let mut out = vec!["; generated by engc from Plain source; link with runtime/*.c and -lgc".to_string()];
@@ -3450,7 +3498,7 @@ fn shared_database(prog: &[S]) -> Res<Option<String>> {
                     if name == "workspace_acl" {
                         return Err(EngError::new("Shared PostgreSQL memory does not support workspaces.", s.line, &s.file));
                     }
-                    if matches!(name.as_str(), "db_query" | "db_keep_pair" | "enable_uploads") {
+                    if matches!(name.as_str(), "db_query" | "enable_uploads") {
                         return Err(EngError::new("Shared PostgreSQL memory does not support raw SQL, paired SQLite writes or uploads.",
                                                 s.line, &s.file));
                     }
@@ -3713,7 +3761,7 @@ const PLATFORM_LIMITS: &[(&str, &str)] = &[
 const WASI_LIMITS: &[(&str, &str)] = &[
     ("call i64 @pl_db_indexes(", "use a database"),
     ("call i64 @pl_db_keep(", "use a database"),
-    ("call void @pl_db_keep_pair(", "use a database"),
+    ("call i64 @pl_db_keep_all(", "use a database"),
 ];
 const WASM_SOURCES: [&str; 11] = ["core.c", "text.c", "list.c", "map.c", "files.c", "json.c", "crypto.c", "pattern.c", "time.c", "jsonpath.c", "wasm/sjlj.c"];
 

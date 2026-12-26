@@ -45,7 +45,7 @@ int main(int argc, char **argv) {
     assert(!pl_db_keep(file, "journal", pl_db_rows(file, "journal")));
     pl_db_query(file, "CREATE TRIGGER stopper BEFORE UPDATE ON journal BEGIN SELECT RAISE(IGNORE); END", NULL, "");
     if (!setjmp(*(jmp_buf *)pl_try_push())) {
-        pl_db_keep_pair(file, "items", "[{\"name\": \"paired\"}]", "journal", "[{\"name\": \"paired\"}]");
+        pl_db_keep_all(pl_db_keep_add(pl_db_keep_add(NULL, file, "items", "[{\"name\": \"paired\"}]"), file, "journal", "[{\"name\": \"paired\"}]"));
         fprintf(stderr, "ignored paired write reported as success\n");
         return 1;
     }
@@ -53,7 +53,7 @@ int main(int argc, char **argv) {
     assert(!strcmp(pl_db_query(file, "SELECT name FROM items", NULL, ""), "[{\"name\": \"new\"}]"));
     assert(!strcmp(pl_db_query(file, "SELECT name FROM journal", NULL, ""), "[{\"name\": \"old\"}]"));
     pl_db_query(file, "DROP TRIGGER stopper", NULL, "");
-    pl_db_keep_pair(file, "items", "[{\"name\": \"paired\"}]", "journal", "[{\"name\": \"paired\"}]");
+    pl_db_keep_all(pl_db_keep_add(pl_db_keep_add(NULL, file, "items", "[{\"name\": \"paired\"}]"), file, "journal", "[{\"name\": \"paired\"}]"));
     assert(!strcmp(pl_db_query(file, "SELECT _id,name FROM items", NULL, ""), "[{\"_id\": 41, \"name\": \"paired\"}]"));
     assert(!strcmp(pl_db_query(file, "SELECT _id,name FROM journal", NULL, ""), "[{\"_id\": 71, \"name\": \"paired\"}]"));
     puts("ignored writes roll back and retry preserves identity");

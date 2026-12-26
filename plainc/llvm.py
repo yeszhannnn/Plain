@@ -16,7 +16,7 @@ from .core import (AddTo, Ask, Assign, Bin, Break, Builtin, Call, CallStmt, Cmp,
                    RemoveValue, Repeat, Reply, Return, Reverse, Slice, Sort, Text, BoolLit, Truth, Var, While, WriteFile,
                    english, is_bot, walk_stmts, New, Field, Nothing, Try, Fail, ErrorText, Comprehension, BestBy,
                    FromJson, Eval, Lambda, Apply, lambdas_in, IsKind, Parallel, walk_expr, stmt_exprs, ToMoney,
-                   Foreign, foreign_in, spec_phrase, Background, Await, english, stored_lists, is_as_one, as_one_names, rule_temporaries, rule_kinds, rule_body, is_job, job_timing)
+                   Foreign, foreign_in, spec_phrase, Background, Await, english, stored_lists, is_as_one, as_one_names, rule_temporaries, rule_kinds, rule_body, kept_together, is_job, job_timing)
 from fractions import Fraction
 from decimal import Decimal
 from .errors import EngError
@@ -52,7 +52,7 @@ def shared_database(prog):
             for e in walk_expr(root):
                 if isinstance(e, Builtin) and e.name == "workspace_acl":
                     raise EngError("Shared PostgreSQL memory does not support workspaces.", s.line, s.file)
-                if isinstance(e, Builtin) and e.name in ("db_query", "db_keep_pair", "enable_uploads"):
+                if isinstance(e, Builtin) and e.name in ("db_query", "enable_uploads"):
                     raise EngError("Shared PostgreSQL memory does not support raw SQL, paired SQLite writes or uploads.",
                                    s.line, s.file)
                 if isinstance(e, Builtin) and e.name in ("db_rows", "db_keep"):
@@ -325,6 +325,7 @@ class Gen:
         web = is_web(prog)
         temps = rule_temporaries(prog) if web else []
         self.kinds = rule_kinds(prog, temps) if web else []
+        self.keeper = kept_together(prog) if web else None
         self.temps = [g for g in self.globals_ if g[0] in temps]     # each request's own: locals of the rules
         self.globals_ = [g for g in self.globals_ if g[0] not in temps]
         self.temp_names = set(temps)
@@ -870,6 +871,25 @@ class Gen:
             f.term(f"br label %{same}")
             f.start(same)
             return "0"
+        if n == "db_keep_all":
+            slot = f.t().replace("%t", "%keep")
+            f.alloca(slot, "ptr")
+            f.emit(f"store ptr null, ptr {slot}")
+            for i in range(0, len(e.args), 3):
+                where = ", ".join(f"ptr {self.expr(a, True)}" for a in e.args[i:i + 2])
+                due = self.truthy("pl_db_due", where)
+                changed, same = f.label("keep"), f.label("kept")
+                f.term(f"br i1 {due}, label %{changed}, label %{same}")
+                f.start(changed)
+                rows, before = self.expr(e.args[i + 2], True), f.t()
+                f.emit(f"{before} = load ptr, ptr {slot}")
+                lists = self.call("ptr", "pl_db_keep_add", f"ptr {before}, {where}, ptr {rows}")
+                f.emit(f"store ptr {lists}, ptr {slot}")
+                f.term(f"br label %{same}")
+                f.start(same)
+            lists = f.t()
+            f.emit(f"{lists} = load ptr, ptr {slot}")
+            return self.call("i64", "pl_db_keep_all", f"ptr {lists}")
         vs = [self.expr(a, n != "length") for a in e.args]
         a, at = (vs[0], ts[0]) if vs else (None, None)
         if n in ("link_nonce", "link_digest", "link_stage", "account_link_origin"):
@@ -1167,9 +1187,6 @@ class Gen:
             if not all(type(a) is Text for a in e.args[:2]) or [a.value for a in e.args[:2]] != ["notes.db", "notes"]:
                 raise ValueError("unattested notes fixture")
             return self.call("i64", "pl_test_notes_keep", f"ptr {vs[2]}")
-        if n == "db_keep_pair":
-            self.cdecls["pl_db_keep_pair"] = "declare void @pl_db_keep_pair(ptr, ptr, ptr, ptr, ptr)"
-            return self.call("void", "pl_db_keep_pair", ", ".join(f"ptr {v}" for v in vs))
         if n in ("redis_get", "redis_set", "redis_delete"):
             symbol = "pl_" + n
             sig = ", ".join(llt(tp) for tp in ts)
@@ -1595,7 +1612,8 @@ class Gen:
                 val = self.expr(v)
                 self.call("void", "pl_snap_add", f"ptr {snap}, i64 {self.to_slot(val, t)}, ptr {self.desc(t)}")
                 kept.append((v, val, t))
-            jb = self.call("ptr", "pl_try_push")
+            saves = self.keeper is not None and s.handler[0].expr.name == "as_one_undo"
+            jb = self.call("ptr", "pl_try_push_change" if saves else "pl_try_push")
             r, c = f.t(), f.t()
             f.emit(f"{r} = call i32 @_setjmp(ptr {jb}) returns_twice")
             f.emit(f"{c} = icmp eq i32 {r}, 0")
@@ -1605,6 +1623,15 @@ class Gen:
             f.tries += 1
             self.block(s.body)
             f.tries -= 1
+            if saves:
+                save, saved = f.label("one.save"), f.label("one.saved")
+                f.term(f"br i1 {self.truthy('pl_change_saves', '')}, label %{save}, label %{saved}")
+                f.start(save)
+                f.emit(f"store i32 {s.line}, ptr @pl_line")
+                f.emit("call void @pl.keep()")
+                self.call("void", "pl_change_saved")
+                f.term(f"br label %{saved}")
+                f.start(saved)
             self.call("void", "pl_try_pop")
             f.term(f"br label %{done}")
             f.start(failed)
@@ -1985,6 +2012,14 @@ class Gen:
         f.term("ret void")
         return f.text()
 
+    def keep_function(self):
+        """What the app keeps in its databases, written before a change made as one ends."""
+        f = self.f = Fn(self, "define internal void @pl.keep()")
+        self.sig = None
+        self.expr(self.keeper)
+        f.term("ret void")
+        return f.text()
+
     def rules_function(self, handlers):
         """A site's rules, as each rule thread calls them for its request: the first rule that matches runs, after
         taking the lock for what it may change (core.rule_kinds). A failing rule gives 500 (runtime/web.c)."""
@@ -2114,6 +2149,8 @@ class Gen:
         if is_web(self.prog):
             fns.append(self.rules_function([s for s in self.prog if isinstance(s, Handler) and not is_job(s)]))
             fns += [self.every_function(k, s) for k, s in enumerate(s for s in self.prog if is_job(s))]
+            if self.keeper is not None and any("call void @pl.keep()" in fn for fn in fns):
+                fns.append(self.keep_function())
         out = ["; generated by engc from Plain source; link with runtime/*.c and -lgc"]
         out += [f"; plain-link: {lib}" for lib in self.links] + [""]
         for name, _, t in self.globals_:
@@ -2416,7 +2453,7 @@ PLATFORM_LIMITS = [("call i64 @pl_sock_", "use loopback sockets"), ("call ptr @p
                    ("; plain-link: ", "call C libraries")]
 WASI_LIMITS = [("call i64 @pl_db_indexes(", "use a database"),
                ("call i64 @pl_db_keep(", "use a database"),
-               ("call void @pl_db_keep_pair(", "use a database")]
+               ("call i64 @pl_db_keep_all(", "use a database")]
 WASM_SOURCES = ["core.c", "text.c", "list.c", "map.c", "files.c", "json.c", "crypto.c", "pattern.c", "time.c", "jsonpath.c", "wasm/sjlj.c"]
 WASM_FLAGS = ["--target=wasm32-wasi", "-nostdlibinc", "-isystem", "/usr/include/wasm32-wasi",
               "-mllvm", "-wasm-enable-sjlj", "-mexception-handling"]

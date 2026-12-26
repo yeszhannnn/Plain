@@ -450,7 +450,17 @@ typedef struct {
     WriteGroup *group;
 } Writing;
 
-struct WriteGroup { sqlite3 *h; Writing *writes; int n; };
+struct WriteGroup { Writing *writes; int n; };
+
+/* Closing a connection rolls back what was not committed on it. */
+static void group_close(WriteGroup *g) {
+    for (int i = 0; i < g->n; i++) {
+        sqlite3 *h = g->writes[i].h;
+        if (!h) continue;
+        for (int j = i; j < g->n; j++) if (g->writes[j].h == h) g->writes[j].h = NULL;
+        sqlite3_close(h);
+    }
+}
 
 static void writing_discard(Writing *w) {
     if (w->index_plan) jfree(w->index_plan);
@@ -486,14 +496,16 @@ static int refused_unique(const char *message, char *text, size_t size) {
 
 static _Noreturn void writing_error(Writing *w, const char *message) {
     char err[1024], refusal[1100];
-    snprintf(err, sizeof err, "%s", message);
+    snprintf(err, sizeof err, "%s", message ? message : "");
     int refused = w->rows && refused_unique(err, refusal, sizeof refusal);
     if (w->st) sqlite3_finalize(w->st);
     if (w->group) {
         WriteGroup *g = w->group;
-        if (g->h) sqlite3_close(g->h);
-        for (int i=0;i<g->n;i++) writing_discard(&g->writes[i]);
+        group_close(g);
+        for (int i = 0; i < g->n; i++) writing_discard(&g->writes[i]);
+        free(g->writes);
         pthread_mutex_unlock(&kept_lock);
+        if (!message) pl_fail_kind("database", PL_NO_SQLITE);
         if (refused) pl_fail_kind("unique", "%s", refusal);
         pl_fail_kind("database", "The database said: %s.", err);
     }
@@ -1008,53 +1020,71 @@ int32_t pl_db_due(const char *file, const char *table) {
     return due;
 }
 
-/* Explicit authored pair: one database path, two already-initialized kept tables.
- * Prepared connection, rows, and failure handler stay private until COMMIT. */
-static void db_keep_pair(const char *file, const char *first, const char *first_json,
-                     const char *second, const char *second_json) {
-    if (pg_app_target) pl_fail_kind("database", "Shared PostgreSQL memory cannot use paired SQLite writes.");
-    file=nz(file); first=nz(first); second=nz(second);
-    if (pg_selected(file) || my_selected(file)) pl_fail_kind("database", "Paired kept writes require SQLite.");
-    if (active_cap || !*file || !strcmp(file,":memory:") || same_column(first,second))
-        pl_fail_kind("database","One SQLite change needs a persistent database and two distinct kept tables.");
+/* Lists to compare with their rows, all in one change of the database: a rule changes several of them, and either
+ * every row is written or none. */
+typedef struct Keep {
+    const char *file, *table, *json;
+    struct Keep *next;
+} Keep;
+
+void *pl_db_keep_add(void *rest, const char *file, const char *table, const char *json) {
+    Keep *k = pl_alloc(sizeof *k), *last = rest;
+    *k = (Keep){nz(file), nz(table), json, NULL};
+    if (!last) return k;
+    while (last->next) last = last->next;
+    last->next = k;
+    return rest;
+}
+
+static int64_t db_keep_all(Keep *lists) {
+    int n = 0;
+    for (Keep *k = lists; k; k = k->next)
+        if (active_cap || pg_app_target || pg_selected(k->file) || my_selected(k->file)) db_keep(k->file, k->table, k->json);
+        else n++;
+    if (!n) return 0;
     pthread_mutex_lock(&kept_lock);
-    Kept *a=NULL,*b=NULL;
-    for (int i=0;i<nkept;i++) if (!strcmp(file,kept[i].file)) {
-        if (!strcmp(first,kept[i].table)) a=&kept[i];
-        if (!strcmp(second,kept[i].table)) b=&kept[i];
+    for (Keep *k = lists; k; k = k->next)       /* they are all there before anything points at them */
+        if (!pg_selected(k->file) && !my_selected(k->file)) kept_of(k->file, k->table);
+    Writing *w = calloc((size_t)n, sizeof *w);
+    WriteGroup g = {.writes = w, .n = n};
+    int i = 0, changed = 0;
+    for (Keep *k = lists; k; k = k->next) {
+        if (pg_selected(k->file) || my_selected(k->file)) continue;
+        w[i].k = kept_of(k->file, k->table);
+        w[i].group = &g;
+        w[i].items = split_items(k->json, &w[i].nitems);
+        writing_plan(&w[i]);
+        changed |= w[i].fresh || w[i].old_middle || w[i].new_middle;
+        i++;
     }
-    if (!a || !b) {
-        pthread_mutex_unlock(&kept_lock);
-        pl_fail_kind("database","The SQLite change needs initialized kept tables.");
+    if (changed) {
+        pthread_once(&db_once, db_start);
+        if (!have_sqlite) writing_error(&w[0], NULL);
+        for (i = 0; i < n; i++) {
+            if (!w[i].old_middle && !w[i].new_middle) continue;
+            for (int j = 0; j < i && !w[i].h; j++)
+                if (w[j].h && !strcmp(w[j].k->file, w[i].k->file)) w[i].h = w[j].h;
+            if (w[i].h) continue;
+            if (sqlite3_open(w[i].k->file, &w[i].h) != SQLITE_OK) writing_fail(&w[i]);
+            track_database(w[i].k->file);
+            sqlite3_busy_timeout(w[i].h, 10000);
+            writing_run(&w[i], "BEGIN IMMEDIATE");
+        }
+        for (i = 0; i < n; i++) writing_stage(&w[i]);
+        for (i = 0; i < n; i++) {               /* a database file each, once */
+            int first = w[i].h != NULL;
+            for (int j = 0; j < i; j++) first &= w[j].h != w[i].h;
+            if (first) writing_run(&w[i], "COMMIT");
+        }
     }
-    Writing w[2]={{.k=a},{.k=b}};
-    w[0].items=split_items(first_json,&w[0].nitems);
-    w[1].items=split_items(second_json,&w[1].nitems);
-    for (int i=0;i<2;i++) writing_plan(&w[i]);
-    if (!w[0].fresh && !w[1].fresh && !w[0].old_middle && !w[0].new_middle &&
-        !w[1].old_middle && !w[1].new_middle) {
-        for (int i=0;i<2;i++) writing_discard(&w[i]);
-        pthread_mutex_unlock(&kept_lock);
-        return;
+    group_close(&g);
+    for (i = 0; i < n; i++) {
+        writing_publish(&w[i]);
+        w[i].k->checked = pl_shared_changes;
     }
-    pthread_once(&db_once, db_start);
-    if (!have_sqlite) {
-        for (int i=0;i<2;i++) writing_discard(&w[i]);
-        pthread_mutex_unlock(&kept_lock);
-        pl_fail_kind("database",PL_NO_SQLITE);
-    }
-    WriteGroup g={.writes=w,.n=2};
-    int rc=sqlite3_open(file,&g.h);
-    for (int i=0;i<2;i++) { w[i].h=g.h; w[i].group=&g; }
-    if (rc != SQLITE_OK) writing_fail(&w[0]);
-    track_database(file);
-    sqlite3_busy_timeout(g.h,10000);
-    writing_run(&w[0],"BEGIN IMMEDIATE");
-    writing_stage(&w[0]); writing_stage(&w[1]);
-    writing_run(&w[0],"COMMIT");
-    sqlite3_close(g.h);
-    writing_publish(&w[0]); writing_publish(&w[1]);
+    free(w);
     pthread_mutex_unlock(&kept_lock);
+    return 0;
 }
 
 void *pl_try_push(void);
@@ -1100,26 +1130,10 @@ char *pl_db_rows(const char *file, const char *table) {
 int64_t pl_db_keep(const char *file, const char *table, const char *json) {
     TRACE_DB(PL_TRACE_KEEP, db_keep(file, table, json), int64_t);
 }
-#undef TRACE_DB
-
-/* A paired write has one final outcome, including the outer commit. */
-void pl_db_keep_pair(const char *file, const char *first, const char *first_json,
-                     const char *second, const char *second_json) {
-    PlTrace trace = {0};
-    db_trace_begin(&trace, PL_TRACE_KEEP, NULL);
-    if (!trace.op) {
-        db_keep_pair(file, first, first_json, second, second_json);
-        return;
-    }
-    jmp_buf *trap = (jmp_buf *)pl_try_push();
-    if (setjmp(*trap) != 0) {
-        pl_trace_end(&trace, 1);
-        pl_fail_again();
-    }
-    db_keep_pair(file, first, first_json, second, second_json);
-    pl_try_pop();
-    pl_trace_end(&trace, 0);
+int64_t pl_db_keep_all(void *lists) {
+    TRACE_DB(PL_TRACE_KEEP, db_keep_all(lists), int64_t);
 }
+#undef TRACE_DB
 
 #ifdef PL_INTERNAL_MIXED_FIXTURES
 char *pl_test_notes_rows(void) {

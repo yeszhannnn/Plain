@@ -1688,6 +1688,12 @@ void pl_rules_lock(int32_t kind) {
     if (kind == 2) ws_revoke(0,1); /* refresh account authority before any shared write */
 }
 
+/* A change made as one saves what the app keeps when it ends, if it is the outermost one of a rule or a job that may
+ * change what visitors share: the database can still refuse it, and then all of it is undone. */
+int pl_outer_change(void);
+int32_t pl_change_saves(void) { return rq && rq->lock == 2 && !shared_mode() && pl_outer_change(); }
+void pl_change_saved(void) { pl_shared_changes++; }     /* the rule goes on: its end has to look again */
+
 static void (*rules)(void);
 
 static int may_read_metrics(void) {
@@ -2328,6 +2334,7 @@ static void *job_thread(void *arg) {
             return NULL;
         }
         pl_shared_changes++;
+        rq->lock = 2;
         __atomic_add_fetch(&live_version, 1, __ATOMIC_SEQ_CST);
         jmp_buf *jb = (jmp_buf *)pl_try_push();
         if (setjmp(*jb) == 0) {

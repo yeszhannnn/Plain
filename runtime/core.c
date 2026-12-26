@@ -81,6 +81,7 @@ typedef struct Trap {
     jmp_buf jb;
     struct Trap *prev;
     int debug_depth;
+    int change;         /* around "do the following as one change" */
 } Trap;
 
 static _Thread_local const char *error_kind = "failure";   /* what sort of thing went wrong; always a constant */
@@ -110,8 +111,21 @@ void *pl_try_push(void) {
     return t->jb;
 }
 
+void *pl_try_push_change(void) {
+    void *jb = pl_try_push();
+    traps->change = 1;
+    return jb;
+}
+
 void pl_try_pop(void) {
     if (traps) traps = traps->prev;
+}
+
+/* Whether the change made as one that ends here is in no other one. */
+int pl_outer_change(void) {
+    for (Trap *t = traps ? traps->prev : NULL; t; t = t->prev)
+        if (t->change) return 0;
+    return 1;
 }
 
 char *pl_error_text(void) { return last_error; }
@@ -2077,7 +2091,8 @@ typedef struct {
 typedef struct {
     Kept *items;
     int64_t n, cap;
-    Seen seen;          /* lists, tables and things already kept */
+    int64_t *seen;      /* lists, tables and things already kept: a hash table of their addresses */
+    int64_t nseen, slots;
 } Snap;
 
 void *pl_map_save(Map *m);
@@ -2085,16 +2100,25 @@ void pl_map_restore(Map *m, void *saved);
 
 void *pl_snap_new(void) { return pl_alloc(sizeof(Snap)); }
 
+static int64_t snap_slot(const Snap *s, int64_t v) {
+    uint64_t at = ((uint64_t)v >> 4) * 0x9E3779B97F4A7C15u;
+    for (int64_t i = (int64_t)(at >> 32) & (s->slots - 1);; i = (i + 1) & (s->slots - 1))
+        if (!s->seen[i] || s->seen[i] == v) return i;
+}
+
 static int snap_seen(Snap *s, int64_t v) {
-    for (int64_t i = 0; i < s->seen.n; i++)
-        if (s->seen.from[i] == v) return 1;
-    if (s->seen.n == s->seen.cap) {
-        s->seen.cap = s->seen.cap ? s->seen.cap * 2 : 16;
-        int64_t *f = GC_MALLOC(s->seen.cap * sizeof(int64_t));
-        if (s->seen.n) memcpy(f, s->seen.from, s->seen.n * sizeof(int64_t));
-        s->seen.from = f;
+    if (s->nseen * 2 >= s->slots) {
+        Snap wider = {.slots = s->slots ? s->slots * 2 : 64};
+        wider.seen = GC_MALLOC(wider.slots * sizeof(int64_t));
+        for (int64_t i = 0; i < s->slots; i++)
+            if (s->seen[i]) wider.seen[snap_slot(&wider, s->seen[i])] = s->seen[i];
+        s->seen = wider.seen;
+        s->slots = wider.slots;
     }
-    s->seen.from[s->seen.n++] = v;
+    int64_t i = snap_slot(s, v);
+    if (s->seen[i]) return 1;
+    s->seen[i] = v;
+    s->nseen++;
     return 0;
 }
 

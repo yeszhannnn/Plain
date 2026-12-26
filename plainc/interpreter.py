@@ -24,7 +24,7 @@ from .core import (AddTo, Ask, Assign, Bin, Break, Builtin, Call, CallStmt, Cmp,
                    english, New, Field, Nothing, Try, Fail, ErrorText, Comprehension, BestBy, FromJson, Eval,
                    Lambda, Apply, IsKind, Parallel, ToMoney, Foreign, PY_RUNNER, spec_phrase, Background,
                    Await, stored_lists, is_as_one, as_one_names, rule_temporaries, is_job, job_timing, job_first_run,
-                   rule_kinds, rule_body)
+                   rule_kinds, rule_body, kept_together)
 from .local_trace import current_trace, trace_span
 from .errors import EngError
 from . import values
@@ -244,6 +244,9 @@ class Interpreter:
         self.globals = {name: zero(t) for name, _, t in types.variables("global")}
         self.kept = {}
         self.kept_unique = {}
+        self.keeper = kept_together(prog)
+        self.changes = 0          # how many changes made as one are open
+        self.alone = False        # in a rule or a job that may change what visitors share
         self.stored = stored_lists(prog)
         if any(isinstance(s, Handler) and isinstance(s.cond, Builtin) and s.cond.name == "web_is" for s in prog):
             self.stored = set(self.stored) | set(rule_temporaries(prog))     # each request's own: not kept between runs
@@ -1050,8 +1053,8 @@ class Interpreter:
             return self.db_rows(a, args[1])
         if n == "db_keep":
             return self.db_keep(a, args[1], args[2])
-        if n == "db_keep_pair":
-            return self.db_keep_pair(a, *args[1:])
+        if n == "db_keep_all":
+            return self.db_keep_all([args[i:i + 3] for i in range(0, len(args), 3)])
         if n == "kind_name":
             return "nothing" if a is None else a.kind
         if n == "now":
@@ -1507,8 +1510,13 @@ class Interpreter:
             else:
                 kept.append((x, dict(x.fields)))
                 todo.extend(x.fields.values())
+        saves = s.handler[0].expr.name == "as_one_undo"
+        self.changes += saves
         try:
             self.run_block(s.body)
+            if saves and self.changes == 1 and self.alone and self.keeper is not None:
+                self.line, self.file = s.line, s.file
+                self.ev(self.keeper)          # the database can still refuse it, and then all of it is undone
         except EngError:
             for x, old in kept:
                 if isinstance(x, list):
@@ -1521,6 +1529,8 @@ class Interpreter:
             for sc, name, value in values:
                 sc[name] = value
             raise
+        finally:
+            self.changes -= saves
 
     def keys(self, var, items, key):
         out = []
@@ -1864,34 +1874,30 @@ class Interpreter:
         rows[:] = out
         return 0
 
-
-    def db_keep_pair(self, file, first, first_json, second, second_json):
-        with trace_span("db.keep"):
-            return self._db_keep_pair(file, first, first_json, second, second_json)
-
-    def _db_keep_pair(self, file, first, first_json, second, second_json):
-        if file[:8].lower() == "mysql://":
-            self.fail_as("database", "MySQL kept collections are not supported.")
-        if file.startswith(("postgresql://", "postgres://")):
-            self.fail_as("database", "Paired kept writes require SQLite.")
+    def db_keep_all(self, lists):
+        """Several lists, all in one change of the database: either every row is written or none."""
         import sqlite3
-        fold = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
-        if (not file or file == ":memory:" or first.translate(fold) == second.translate(fold)
-                or (file,first) not in self.kept or (file,second) not in self.kept):
-            self.fail_as("database", "One SQLite change needs two initialized kept tables.")
-        con = self.kept_open(file)
-        staged = {}
-        try:
-            con.execute("BEGIN IMMEDIATE")
-            self._db_keep(file,first,first_json,con=con,staged=staged)
-            self._db_keep(file,second,second_json,con=con,staged=staged)
-            con.execute("COMMIT")
-        except sqlite3.Error as err:
-            self.fail_as("database", f"The database said: {err}.")
-        finally:
-            con.close()                         # rolls back if either write or commit failed
-        for key, rows in staged.items():
-            self.kept[key][:] = rows
+        remote = lambda file: file[:8].lower() == "mysql://" or file.startswith(("postgresql://", "postgres://"))
+        with trace_span("db.keep"):
+            opened, staged = {}, {}
+            try:
+                for file, table, text in lists:
+                    if remote(file):
+                        self._db_keep(file, table, text)
+                        continue
+                    if file not in opened:
+                        opened[file] = self.kept_open(file)
+                        opened[file].execute("BEGIN IMMEDIATE")
+                    self._db_keep(file, table, text, con=opened[file], staged=staged)
+                for con in opened.values():
+                    con.execute("COMMIT")
+            except sqlite3.Error as err:
+                self.fail_as("database", f"The database said: {err}.")
+            finally:
+                for con in opened.values():
+                    con.close()                     # rolls back what was not committed
+            for key, rows in staged.items():
+                self.kept[key][:] = rows
         return 0
 
     def serve_web(self, handlers):
@@ -2139,6 +2145,7 @@ class Interpreter:
                 values.LIVE[0] += 1
                 self.ctx = {"chat": None, "method": "", "path": "", "form": {}, "reply": [], "redirect": None,
                             "text": "", "name": ""}
+                self.alone = True
                 try:
                     self.run_block(job.body)
                 except ExitSignal:
@@ -2231,6 +2238,7 @@ class Interpreter:
                 if self.ev(h.cond):
                     self.ctx["rule_line"] = h.line
                     self.ctx["shared_post"] = kind == 2 and method == "POST"
+                    self.alone = kind == 2
                     self.run_block(rule_body(h, kind))
                     break
             else:

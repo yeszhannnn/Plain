@@ -124,10 +124,6 @@ def stock_controls(compiler,root):
     workspace=(ROOT/"examples"/"workspaces"/"dispatch.eng").read_text()
     reject(workspace+'\nwhen someone opens "/pages"\n  '+page+'\n  reply rows.\nthat\'s all.\n',
            "outside scoped storage")
-    atomic=(ROOT/"tests"/"atomic_dispatch_preview.eng").read_text().replace(
-       'add a new journal with entry "bad" to the journals.',
-       'add a new journal with entry "bad" to the journals.\n      '+page,1)
-    reject(atomic,"in-memory mutations without calls",{"PLAIN_EXPERIMENTAL_ATOMIC_KEPT":"1"})
     path.write_text('run the query "SELECT 1" on "postgresql://localhost/synthetic" and remember the rows as rows.\nsay rows.\n')
     ir=cmd(compiler,"ir",str(path),cwd=root)
     assert "call ptr @pl_db_query_at(" in ir and "call ptr @pl_db_page(" not in ir

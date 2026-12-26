@@ -61,8 +61,8 @@ def serve(exe, cwd):
 def tap(port, organization):
     v = Visitor(port)
     v.open("/orders")
-    page = v.open("/tap/add-" + organization.lower(), {"_back": "/orders"})
-    return "rejected" if "This organization and number are already in use together." in page else "accepted"
+    v.open("/tap/add-" + organization.lower(), {"_back": "/orders"})
+    return "rejected" if "This organization and number are already in use together." in v.page else "accepted"
 
 
 def read(port):
@@ -105,7 +105,7 @@ def check_fixture(clis, work):
         a, b = (command(cli, "check", source, work, "--json") for cli in clis)
         assert (a.returncode, a.stdout, a.stderr) == (b.returncode, b.stdout, b.stderr), (label, a, b)
         assert a.returncode != 0 and json.loads(a.stdout)["line"] == 4, (label, a)
-    for switch in ("PLAIN_EXPERIMENTAL_ATOMIC_KEPT", "PLAIN_EXPERIMENTAL_OIDC"):
+    for switch in ("PLAIN_EXPERIMENTAL_OIDC",):
         # OIDC admits only the native IR/build front door; `check` would reject
         # the OIDC flag independently of the index declaration.
         data = [command(cli, "ir", SOURCE, work, env=dict(ENV, **{switch: "1"})) for cli in clis]

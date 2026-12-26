@@ -608,6 +608,7 @@ BUILTIN_FORMS = {
     "db_indexes": "the declared indexes of the table {1} in the database {0}",
     "db_rows": "the rows of the table {1} in the database {0}",
     "db_keep": "{2} kept in the table {1} of the database {0}",
+    "db_keep_all": "what the app keeps in its databases, as one change",
     "thousands": "{0} with thousands separators",
     "chart_value": "{0}",
     "bytes": "{0} as bytes",
@@ -1248,6 +1249,16 @@ def rule_body(rule, kind):
     if kind < 2 and len(body) == 1 and is_as_one(body[0]) and body[0].handler[0].expr.name == "indexed_undo":
         return body[0].body
     return body
+
+
+def kept_together(prog):
+    """How an app's rules write the lists kept in a database (the end of any rule: app.keep_stored), or None."""
+    for rule in prog:
+        if isinstance(rule, Handler):
+            for s in walk_stmts(rule.body):
+                if isinstance(s, Eval) and isinstance(s.expr, Builtin) and s.expr.name in ("db_keep", "db_keep_all"):
+                    return s.expr
+    return None
 
 
 def foreign_in(prog):

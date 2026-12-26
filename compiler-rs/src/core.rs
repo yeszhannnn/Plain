@@ -647,6 +647,7 @@ const BUILTIN_FORMS: &[(&str, &str)] = &[
     ("db_indexes", "the declared indexes of the table {1} in the database {0}"),
     ("db_rows", "the rows of the table {1} in the database {0}"),
     ("db_keep", "{2} kept in the table {1} of the database {0}"),
+    ("db_keep_all", "what the app keeps in its databases, as one change"),
     ("thousands", "{0} with thousands separators"),
     ("chart_value", "{0}"),
     ("bytes", "{0} as bytes"),
@@ -1235,6 +1236,17 @@ pub fn stmt_exprs(s: &Stmt) -> Vec<E> {
         St::Ask { prompt, target } => vec![prompt.clone(), target.clone()],
         _ => vec![],
     }
+}
+
+/// How an app's rules write the lists kept in a database (the end of any rule: Parser::keep_stored), or None.
+pub fn kept_together(prog: &[S]) -> Option<E> {
+    prog.iter().filter_map(|rule| match &rule.k {
+        St::Handler { body, .. } => Some(walk(&body.borrow())),
+        _ => None,
+    }).flatten().find_map(|s| match &s.k {
+        St::Eval(e) if matches!(&e.k, Ex::Builtin(n, _) if n == "db_keep" || n == "db_keep_all") => Some(e.clone()),
+        _ => None,
+    })
 }
 
 /// A rule's sentences without the undoing around them (a unique index of a kept list), when the rule changes

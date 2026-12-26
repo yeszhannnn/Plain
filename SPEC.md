@@ -2063,7 +2063,10 @@ the app declares a unique index for "orders" on "organization" and "number".
   (for example, `"order_number"` for `order number`). Unknown fields, repeated fields, and duplicate
   declarations are errors. Both forms accept one field or several.
 - An ordinary index does not restrict values. A unique index rejects a duplicate of the **whole** key
-  with a runtime error of kind `database`: organization A can have order 7 once, and B can also have order 7.
+  with a runtime error of kind `unique`: organization A can have order 7 once, and B can also have order 7.
+  After a tap the visitor sees the screen they were on, with what they typed and a popup that names the fields:
+  `This organization and number are already in use together.`, or `This code is already in use.` for one field.
+  Elsewhere the answer has status 409 and the same text. Two things can exchange their values in one tap.
   SQLite's value comparison and NULL rules apply. In particular, missing fields in legacy rows remain NULL
   until the app writes those fields; the compiler does not fill existing rows with default values.
 - Use an ordinary SQLite filename, not a database URI or temporary path. On startup, Plain prepares all
@@ -2072,11 +2075,11 @@ the app declares a unique index for "orders" on "organization" and "number".
   rewriting, or silently accepting data. New indexed columns use the managed SQLite migration journal
   in the same transaction. Existing managed renames retain SQLite's indexes; a new declaration that
   uses a renamed key may install its own new index. Removing a declaration does not remove an index.
-- An app declaring uniqueness currently needs exactly one automatically kept database list. A failed
-  kept write restores the rule's live in-memory changes before another rule can see them; the database
-  error is still reported. Other effects, including authored SQL, files, and network calls, are **not**
-  rolled back by this rule. The index declaration is not combined with owned record routes (including
-  workspaces and their caches), mutable generated resources, checked POST rules, schedules, or the paired-write and OIDC previews.
+- An app can declare unique indexes for several lists. When a rule or a job ends, every list it changed is written
+  in one transaction (one for each database file). If the database refuses, the rule's changes in memory are taken
+  back before another rule can see them. Other effects, including authored SQL, files, and network calls, are **not**
+  undone. Indexes are not combined with owned record routes (including workspaces and their caches), mutable
+  generated resources, checked POST rules, or the OIDC preview.
   Declaring an index does not share SQLite app memory across processes.
 
 See [the orders app](examples/database_indexes/orders.eng) for a complete example.
@@ -2176,7 +2179,7 @@ fail with "Age must be positive".
 - `try to <action>` catches the error of one action; `, and if that fails, <action>` adds what to do in the same sentence. Without it the error is simply skipped.
 - `the error` (also `what went wrong`) is the text of the last caught error.
 - `fail with "…"` stops the program with your own error. Inside `try` it is caught like any other. `fail with "Card declined" as "payment"` gives it a kind.
-- `the error kind` (also `the kind of error`) is the kind of the last caught error: `math` (division by zero, roots, logarithms, exact numbers too large), `list`, `table`, `buffer`, `text`, `number` (text that is not a number), `file`, `network`, `json`, `input`, `nothing`, `kind` (`as a dog` did not fit), `function`, `pattern`, `date`, `money`, `python`, `database`, `library`, a kind given in `fail with … as …`, or `failure` for the rest.
+- `the error kind` (also `the kind of error`) is the kind of the last caught error: `math` (division by zero, roots, logarithms, exact numbers too large), `list`, `table`, `buffer`, `text`, `number` (text that is not a number), `file`, `network`, `json`, `input`, `nothing`, `kind` (`as a dog` did not fit), `function`, `pattern`, `date`, `money`, `python`, `database`, `unique` (a value that a unique index has already), `library`, a kind given in `fail with … as …`, or `failure` for the rest.
 A failure can also carry a snapshot of a declared record:
 
 ```text
@@ -2220,7 +2223,9 @@ that's all.
   not stop half-way.
 - `give back`, `stop the loop` and `skip to the next one` leave it as usual and keep its changes. It has no `if
   something goes wrong`: put it inside `try the following` to do something when it fails.
-- The off-by-default [SQLite kept pair preview](ATOMIC-KEPT-PREVIEW.md) can also commit two admitted same-database collections inside one group, before its in-memory rollback boundary closes.
+- In an app that keeps lists in a database (section 9.7), the outermost group of a tap or a job also writes them
+  when it ends, all in one transaction. If the database refuses (a unique index, for example), everything is undone
+  and the error goes on, so `try the following` around the group can tell the visitor.
 - In a site or an app no other rule sees a change half-made (section 9.7): rules that change what visitors share run
   one at a time.
 

@@ -95,10 +95,10 @@ class KeptSQLiteIdentifiers(unittest.TestCase):
                 db.execute("CREATE TRIGGER stopper BEFORE UPDATE ON journal BEGIN SELECT RAISE(IGNORE); END")
                 requested = '[{"name":"paired"}]'
                 with self.assertRaises(EngError):
-                    vm.db_keep_pair(file, "items", requested, "journal", requested)
+                    vm.db_keep_all([(file, "items", requested), (file, "journal", requested)])
                 self.assertEqual(db.execute("SELECT _id,name FROM items").fetchall(), [(41,"new")])
                 self.assertEqual(db.execute("SELECT _id,name FROM journal").fetchall(), [(71,"old")])
                 db.execute("DROP TRIGGER stopper")
-                vm.db_keep_pair(file, "items", requested, "journal", requested)
+                vm.db_keep_all([(file, "items", requested), (file, "journal", requested)])
                 self.assertEqual(db.execute("SELECT _id,name FROM items").fetchall(), [(41,"paired")])
                 self.assertEqual(db.execute("SELECT _id,name FROM journal").fetchall(), [(71,"paired")])

@@ -7189,11 +7189,9 @@ impl<'a> Parser<'a> {
         if let Some(node) = index_nodes.first() {
             let mutable_api = apis.iter().any(|s| matches!(&s.k, St::Eval(e)
                 if app_marker(e, "app_owned").is_some() || app_marker(e, "app_rest").is_some() || app_marker(e, "app_typed").is_some()));
-            if mutable_api || kept_root.iter().any(|s| is_job(s))
-                || std::env::var("PLAIN_EXPERIMENTAL_ATOMIC_KEPT").as_deref() == Ok("1")
-                || std::env::var("PLAIN_EXPERIMENTAL_OIDC").as_deref() == Ok("1") {
-                return Err(fail(concat!("Model indexes are not combined with owned routes, mutable resources, schedules, ",
-                                        "or the paired-write and OIDC previews.").into(), node));
+            if mutable_api || std::env::var("PLAIN_EXPERIMENTAL_OIDC").as_deref() == Ok("1") {
+                return Err(fail(concat!("Model indexes are not combined with owned routes, mutable resources, ",
+                                        "or the OIDC preview.").into(), node));
             }
         }
         for node in index_nodes {
@@ -7206,9 +7204,6 @@ impl<'a> Parser<'a> {
                 matches!(&v.k, Ex::Var(r) if r.name == *name)) else {
                 return Err(fail(format!("The indexed list \"{}\" must be kept in a database by the app.", name), &node));
             };
-            if unique && stored.len() != 1 {
-                return Err(fail("A unique index currently requires one kept database list in the app.".into(), &node));
-            }
             if filename.is_empty() || filename == ":memory:" || filename.contains('\0')
                 || filename.contains("://") || filename.to_ascii_lowercase().starts_with("file:") {
                 return Err(fail("A model index needs an ordinary SQLite database filename, not a URI or temporary database.".into(), &node));
@@ -9077,50 +9072,12 @@ impl<'a> Parser<'a> {
     /// The lists kept in a database: read back once the program's own first sentences have run, and written (only
     /// the rows that changed) when each rule ends.
     // Match the Python app lowering, stitching the SQL commit into the existing memory snapshot.
-    fn lower_atomic_kept(out: &[S], stored: &[(E,String,Kind,S)]) -> Res<()> {
-        if std::env::var("PLAIN_EXPERIMENTAL_ATOMIC_KEPT").as_deref()!=Ok("1") { return Ok(()) }
-        for handler in out {
-            let St::Handler { body: handler_body, .. } = &handler.k else { continue };
-            let groups=walk(&handler_body.borrow());
-            for group in groups {
-                let St::Try {body: group_body,..}= &group.k else { continue };
-                if !is_as_one(&group) { continue }
-                let stmts=walk(&group_body.borrow());
-                let mut nodes=Vec::new();
-                for s in &stmts { for e in stmt_exprs(s) { walk_expr(&e,&mut nodes); } }
-                let used: std::collections::HashSet<_> = nodes.iter().filter_map(|e|e.var())
-                    .filter(|v|v.scope=="global").map(|v|v.name.as_str()).collect();
-                let selected: Vec<_> = stored.iter().filter(|(e,_,_,_)|used.contains(e.var().unwrap().name.as_str())).collect();
-                let err=|text|EngError::new(text,group.line,&group.file);
-                if selected.len()!=2 || selected[0].1!=selected[1].1 || selected[0].1.is_empty() || selected[0].1==":memory:" {
-                    return Err(err("One SQLite change needs exactly two kept tables in the same persistent database."));
-                }
-                if stmts.iter().any(|s|!matches!(&s.k, St::Assign{..}|St::AddTo{..}|St::If{..}))
-                    || nodes.iter().any(|e|!matches!(&e.k,
-                        Ex::Var(_)|Ex::Text(_)|Ex::Num(_)|Ex::Dec(_)|Ex::BoolLit(_)|Ex::Truth|Ex::New(..)
-                        |Ex::Field{..}|Ex::Index{..}|Ex::Lookup{..}|Ex::ListLit(_)|Ex::Concat(_)|Ex::Bin(..)
-                        |Ex::Cmp{..}|Ex::Logic(..)|Ex::Nothing)) {
-                    return Err(err("A kept SQLite change preview accepts only in-memory mutations without calls or early exit."));
-                }
-                let mut args=vec![text(&selected[0].1)];
-                for (var,_,_,_) in selected {
-                    args.push(text(&var.var().unwrap().name.replace(' ', "_")));
-                    args.push(builtin("to_json",vec![var.clone()]));
-                }
-                group_body.borrow_mut().push(Rc::new(Stmt { line: group.line,file:group.file.clone(),
-                    authored_if: None,k:St::Eval(builtin("db_keep_pair",args)) }));
-            }
-        }
-        Ok(())
-    }
-
     fn keep_stored(&mut self, out: Vec<S>, stored: &[(E, String, Kind, S)],
                    indexes: &IndexMap<String, IndexMap<(bool, Vec<String>), S>>,
                    refused: &HashMap<*const Stmt, Vec<S>>) -> Res<Vec<S>> {
         if stored.is_empty() {
             return Ok(out);
         }
-        Self::lower_atomic_kept(&out,stored)?;
         let mut loads = Vec::new();
         let mut keeps = Vec::new();
         let protect_unique = unique_indexes(indexes);
@@ -9179,6 +9136,16 @@ impl<'a> Parser<'a> {
             }
             loads.push(at(keep()));
             keeps.push(at(keep()));
+        }
+        if keeps.len() > 1 {
+            // several lists are written together: every row or none
+            let s = &stored[0].3;
+            let args = keeps.iter().flat_map(|keep: &S| match &keep.k {
+                St::Eval(e) => match &e.k { Ex::Builtin(_, args) => args.clone(), _ => unreachable!() },
+                _ => unreachable!(),
+            }).collect();
+            keeps = vec![Rc::new(Stmt { line: s.line, file: s.file.clone(), authored_if: None,
+                k: St::Eval(builtin("db_keep_all", args)) })];
         }
         let last = out.iter().rposition(|s| !matches!(s.k, St::Handler { .. }));
         let split = last.map(|i| i + 1).unwrap_or(0);

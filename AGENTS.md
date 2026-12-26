@@ -76,8 +76,9 @@ Do not rely on a separate `PRAGMA foreign_keys=ON` to enforce later raw queries.
 Use `the app declares an index for "orders" on "number".` for a lookup index, or
 `the app declares a unique index for "orders" on "organization" and "number".`
 to enforce a complete key. Name the kept list and stored field keys in quotes.
-A unique declaration currently requires exactly one automatically kept database list.
-Treat an invalid write as a database error; don't use a precheck as a substitute for uniqueness.
+A repeated value brings the visitor back to the screen with what they typed and a popup like "This code is already
+in use."; nothing to write for it. To say something else, put `do the following as one change` inside
+`try the following` and check that the error kind is "unique". Don't check for a repeated value by hand first.
 See [the orders app](examples/database_indexes/orders.eng) and SPEC 9.8.2.
 
 For an explicit native loopback live text room, see WEBSOCKET-PREVIEW.md.
@@ -455,7 +456,8 @@ The opt-in [task deadline preview](TASK-DEADLINE-PREVIEW.md) charges queue time 
 
 The [native background HTTP preview](HTTP-GET-PREVIEW.md) applies only to eligible loopback GET tasks. Foreground fetches and ordinary builds keep their existing behavior.
 
-An opted-in [SQLite kept pair](ATOMIC-KEPT-PREVIEW.md) uses the same explicit change block for two directly referenced kept tables in one file. Keep raw SQL and other irreversible operations outside it.
+`do the following as one change` also writes the app's kept lists when it ends, in one transaction: either every row
+is saved or nothing changed. Keep raw SQL, files and network calls outside it: they can't be undone.
 
 ## Files, JSON, the network
 

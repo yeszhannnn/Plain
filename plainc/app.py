@@ -1174,19 +1174,14 @@ def lower(root, p):
     indexes = {}
     protect_unique = False
     if index_nodes:
-        from .core import is_job
         if (any(is_app_marker(s.expr, "app_owned") or is_app_marker(s.expr, "app_rest") or is_app_marker(s.expr, "app_typed") for s in apis)
-                or any(is_job(s) for s in kept_root)
-                or os.environ.get("PLAIN_EXPERIMENTAL_ATOMIC_KEPT") == "1"
                 or os.environ.get("PLAIN_EXPERIMENTAL_OIDC") == "1"):
-            fail("Model indexes are not combined with owned routes, mutable resources, schedules, "
-                 "or the paired-write and OIDC previews.", index_nodes[0])
+            fail("Model indexes are not combined with owned routes, mutable resources, "
+                 "or the OIDC preview.", index_nodes[0])
     for node in index_nodes:
         name, unique, *fields = [x.value for x in node.expr.args]
         if name not in stored:
             fail(f'The indexed list "{name}" must be kept in a database by the app.', node)
-        if unique and len(stored) != 1:
-            fail("A unique index currently requires one kept database list in the app.", node)
         protect_unique |= bool(unique)
         _, filename, kind, _ = stored[name]
         if (filename in ("", ":memory:") or "\0" in filename or "://" in filename
@@ -1208,8 +1203,6 @@ def lower(root, p):
         (only the rows that changed) when each rule ends."""
         if not stored:
             return out
-        from .atomic_kept import lower as atomic_kept
-        atomic_kept(out, stored)
         loads, keeps = [], []
         for name, (v, file, kind, s) in stored.items():
             where = [Text(file), Text(name.replace(" ", "_"))]
@@ -1245,6 +1238,10 @@ def lower(root, p):
             for st in walk_stmts(loads[start:] + keeps[-1:]):
                 if not getattr(st, "line", 0):
                     st.line, st.file = s.line, s.file
+        if len(keeps) > 1:                       # several lists are written together: every row or none
+            s = next(iter(stored.values()))[3]
+            keeps = [Eval(Builtin("db_keep_all", [arg for keep in keeps for arg in keep.expr.args]))]
+            keeps[0].line, keeps[0].file = s.line, s.file
         last = max((i for i, st in enumerate(out) if not isinstance(st, Handler)), default=-1)
         out = out[:last + 1] + loads + out[last + 1:]
         for st in out:
