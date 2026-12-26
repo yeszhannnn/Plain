@@ -12,6 +12,7 @@ import tarfile
 import tempfile
 import unittest
 import zipfile
+from test_release_set import gc_archive
 
 ROOT = Path(__file__).resolve().parents[1]
 GENERATOR = ROOT / "tools/release_manifests.py"
@@ -33,6 +34,15 @@ def toolchain_fixture_files(target):
     return {"lib/plain/"+name:b"fixture only: not a toolchain resource\n" for name in relative}
 
 
+def fixture_gc(target):
+    # Optional genuine cross-built COFF archive fixtures. The default is a
+    # structural header fixture, not a functioning GC implementation.
+    real = os.environ.get("PLAIN_MANIFEST_GC_FIXTURES")
+    if real:
+        return (Path(real) / (target + ".a")).read_bytes()
+    return gc_archive(target)
+
+
 def pack_fixture(directory, tag, target, executable_directory, *, omit=None, empty=None, nonexec=None, binaries=None):
     binary, suffix = TARGETS[target]
     folder = f"plain-{tag}-{target}"
@@ -41,7 +51,8 @@ def pack_fixture(directory, tag, target, executable_directory, *, omit=None, emp
     extension = ".exe" if target.endswith("windows") else ""
     files = {f"bin/plain{extension}": binary_bytes,
              f"lib/plain/zig/zig{extension}": binary_bytes,
-             "lib/plain/gc/lib/libgc.a": b"fixture only: not Boehm GC\n",
+             "lib/plain/gc/lib/libgc.a": (fixture_gc(target) if target.endswith("windows")
+                                         else b"fixture only: not Boehm GC\n"),
              **toolchain_fixture_files(target)}
     if binaries:
         files.update(binaries)
@@ -178,6 +189,20 @@ class ReleaseManifests(unittest.TestCase):
         self.assertIn("unexpected Windows executable architecture", self.run_manifest(1)["error"])
         self.assertFalse(self.output.exists())
 
+    def test_misidentified_windows_gc_architecture_fails(self):
+        member = "lib/plain/gc/lib/libgc.a"
+        for target, wrong in (("aarch64-windows", "x86_64-windows"), ("x86_64-windows", "aarch64-windows")):
+            with self.subTest(target=target):
+                self.expected["sha256"][target] = pack_fixture(self.artifacts,TAG,target,self.fixture,
+                    binaries={member:fixture_gc(wrong)})
+                self.save()
+                self.assertIn("wrong Windows GC object format or architecture", self.run_manifest(1)["error"])
+                self.assertFalse(self.output.exists())
+                self.expected["sha256"][target] = pack_fixture(self.artifacts,TAG,target,self.fixture)
+                self.save()
+        self.run_manifest(0, "--dry-run")
+        self.assertFalse(self.output.exists())
+
     def test_misidentified_macos_architecture_fails(self):
         target="aarch64-macos"
         self.expected["sha256"][target] = pack_fixture(self.artifacts,TAG,target,self.fixture,
@@ -312,7 +337,12 @@ class LegacyWindowsPackageLayout(unittest.TestCase):
             sys.path.insert(0,str(ROOT/"tools"))
             try:
                 from release_manifests import check_layout
+                from release_set import check_windows_gc
                 check_layout(stream,path.stem,True)
+                stream.seek(0)
+                with zipfile.ZipFile(stream) as archive:
+                    with archive.open(f"{path.stem}/lib/plain/gc/lib/libgc.a") as library:
+                        check_windows_gc(library, "x86_64-windows")
             finally:
                 sys.path.pop(0)
 

@@ -10,6 +10,7 @@ import tarfile
 from urllib.parse import urlsplit
 import zipfile
 from windows_release_zip import check_zip_directory, check_member_name, check_member_tree
+from release_set import check_windows_gc
 
 MAX_ARCHIVE = 512 * 1024 * 1024
 MAX_CONTENT = 1024 * 1024 * 1024
@@ -141,6 +142,8 @@ def assets(inventory, directory):
                         # Verify local headers and CRCs for every member before
                         # publishing manifest candidates, not just executable headers.
                         demand(win.testzip() is None, "ZIP member CRC or local header mismatch")
+                        with win.open(f"{folder}/lib/plain/gc/lib/libgc.a") as library:
+                            check_windows_gc(library, target)
                         for rel in ("bin/plain.exe", "lib/plain/zig/zig.exe"):
                             with win.open(f"{folder}/{rel}") as binary:
                                 hdr = binary.read(64)
