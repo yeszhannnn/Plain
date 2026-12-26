@@ -69,7 +69,8 @@ if __name__ == "__main__":
         parent(sys.argv[2], sys.argv[3])
     else:
         assert len(sys.argv) == 2
-        assert len(encode(source)) <= 30000
+        encoded_len = len(encode(source))
+        assert encoded_len <= 30000, f"Windows update command length: {encoded_len}"
         # Only invoke the full helper on non-Windows: its real platform
         # guard must reject before any download or installation.
         modes = ["yes", "wrong", "eof"]

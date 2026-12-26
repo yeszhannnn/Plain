@@ -119,6 +119,13 @@ fn powershell_utf16_encoding() {
 
 #[cfg(any(windows, test))]
 fn windows_update_source(installer: &str, helper: &str) -> String {
+    // The helper writes only the readiness line to stdout; diagnostics stay
+    // available after the initiating process exits. It pins the parent handle
+    // while the parent is alive, then requires a second acknowledgement before
+    // allowing the static installer block to run. EOF or a missing reply never
+    // authorizes an install, even after PID reuse.
+    // Keep this documentation here rather than in the encoded script to
+    // preserve the safe Windows command-line budget.
     // Git may check out PowerShell files with CRLF on Windows. Normalize line
     // endings before UTF-16 encoding to preserve the command-line size budget.
     format!("$script:PlainUpdateInstaller = {{\n{}\n}}\n{}",
@@ -133,7 +140,8 @@ fn windows_update_command_budget() {
     let lf = windows_update_source(&installer.replace("\r\n", "\n"), &helper.replace("\r\n", "\n"));
     let crlf = windows_update_source(&with_crlf(installer), &with_crlf(helper));
     assert_eq!(lf, crlf);
-    assert!(encode_powershell(&lf).len() <= 30000);
+    let encoded_len = encode_powershell(&lf).len();
+    assert!(encoded_len <= 30000, "Windows update command length: {encoded_len}");
 }
 
 #[cfg(test)]
