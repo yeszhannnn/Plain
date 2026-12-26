@@ -102,6 +102,30 @@ class DesktopQt(unittest.TestCase):
                 self.assertEqual(sorted(x.name for x in directory.iterdir()), ["notebook.json", "qt-unit-runtime"])
                 print(reply, flush=True)
 
+    def test_literal_buddy_label_and_keyboard_navigation(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            runtime = directory / "qt-unit-runtime"
+            runtime.mkdir(mode=0o700)
+            env = {**os.environ, "QT_QPA_PLATFORM": "offscreen", "XDG_RUNTIME_DIR": str(runtime),
+                   "PLAIN_NO_UPDATE_CHECK": "1", "XDG_CACHE_HOME": str(runtime / "cache")}
+            file = directory / "notebook.eng"
+            source = EXAMPLE.read_text(encoding="utf-8")
+            source = (source.replace('text box "Note"', 'text box "R&D"')
+                      .replace('button "Save note"', 'button "Save & close"')
+                      .replace('taps "Save note"', 'taps "Save & close"'))
+            file.write_text(source, encoding="utf-8")
+            result = subprocess.run([sys.executable, str(EXAMPLE.with_name("probe.py")),
+                                     "literal-label", file, directory], cwd=directory, env=env,
+                                    capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            reply = json.loads(result.stdout)
+            self.assertEqual((reply["screen"], reply["platform"], reply["text"]),
+                             ("Saved", "offscreen", "Keyboard draft"))
+            self.assertEqual(json.loads((directory / "notebook.json").read_text(encoding="utf-8")),
+                             {"format": 1, "value": "Keyboard draft"})
+            print(reply, flush=True)
+
     def test_external_restore_refuses_stale_draft_and_reopens(self):
         with tempfile.TemporaryDirectory() as root:
             directory = Path(root)

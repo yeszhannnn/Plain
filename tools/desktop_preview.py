@@ -130,7 +130,9 @@ class DesktopWindow(QMainWindow):
                 elif kind == "entry":
                     self.editor = QLineEdit()
                     self.editor.setAccessibleName(model.entry.label)
-                    label = plain_label(model.entry.label)
+                    # A QLabel buddy treats "&" as a mnemonic even with
+                    # PlainText. The authored label is literal, like buttons.
+                    label = plain_label(model.entry.label.replace("&", "&&"))
                     label.setBuddy(self.editor)
                     rows.addWidget(label)
                     rows.addWidget(self.editor)

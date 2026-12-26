@@ -6,8 +6,9 @@ import sys
 
 from PySide6 import __version__ as PYSIDE_VERSION
 from PySide6.QtCore import qVersion, Qt
+from PySide6.QtGui import QAccessible
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel
 
 def no_python_network(event, _args):
     if event in {"socket.socket", "socket.bind", "socket.connect", "urllib.Request"}:
@@ -34,7 +35,30 @@ def main():
         app.processEvents()
         assert win.windowTitle() == model.title
         assert win.stack.currentWidget() is win.pages["Edit"]
-        if phase == "write":
+        if phase == "literal-label":
+            # A buddy label must keep literal punctuation and must not create
+            # an implicit keyboard mnemonic that the authored screen omitted.
+            label = next(w for w in win.findChildren(QLabel) if w.buddy() is win.editor)
+            accessible = lambda widget, attribute: QAccessible.queryAccessibleInterface(widget).text(attribute)
+            assert accessible(label, QAccessible.Text.Name) == "R&D"
+            assert accessible(win.editor, QAccessible.Text.Name) == "R&D"
+            assert accessible(win.editor, QAccessible.Text.Accelerator) == ""
+            assert accessible(win.save_button, QAccessible.Text.Name) == "Save & close"
+            win.save_button.setFocus()
+            app.processEvents()
+            QTest.keyClick(win.save_button, Qt.Key.Key_D, Qt.KeyboardModifier.AltModifier)
+            app.processEvents()
+            assert win.save_button.hasFocus()
+            QTest.keyClick(win.save_button, Qt.Key.Key_Tab, Qt.KeyboardModifier.ShiftModifier)
+            assert win.editor.hasFocus()
+            text = "Keyboard draft"
+            QTest.keyClicks(win.editor, text)
+            QTest.keyClick(win.editor, Qt.Key.Key_Tab)
+            assert win.save_button.hasFocus()
+            QTest.keyClick(win.save_button, Qt.Key.Key_Space)
+            assert win.screen == "Saved" and record.value == text
+            assert json.loads(path.read_text(encoding="utf-8")) == {"format": 1, "value": text}
+        elif phase == "write":
             assert record.value == ""
             QTest.mouseClick(win.save_button, Qt.MouseButton.LeftButton)
             assert not path.exists()
