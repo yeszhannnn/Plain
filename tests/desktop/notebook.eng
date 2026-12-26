@@ -1,0 +1,20 @@
+The app is called "Notebook".
+Remember everything in "notebook.json".
+
+On the "Edit" screen
+  Show a heading "Edit note".
+  Show a text box "Note" as their draft, required, from 1 to 80 letters.
+  Show a button "Save note".
+  Show a link "View saved note" to the "Saved" screen.
+That's all.
+
+On the "Saved" screen
+  Show a heading "Saved note".
+  Say their memo.
+  Show a link "Back to edit" to the "Edit" screen.
+That's all.
+
+When someone taps "Save note"
+  Set their memo to their draft.
+  Go to the "Saved" screen.
+That's all.

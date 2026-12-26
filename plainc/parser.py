@@ -2848,7 +2848,7 @@ def opens_group(text):
     return "," not in outside and ":" not in outside
 
 
-def parse_program(src, file="", lx=None, as_written=False, strict=False, *, authored_through=None, test_mock=None, _record_sources=False, _navigation=False, _navigation_docs=None):
+def parse_program(src, file="", lx=None, as_written=False, strict=False, *, authored_through=None, test_mock=None, _record_sources=False, _navigation=False, _navigation_docs=None, _app_metadata=None):
     """The sentences read into a tree. as_written keeps an app's screens and taps as they are written (for fmt)
     instead of turning them into the rules of a site."""
     lx = lx or Lexicon()
@@ -3057,6 +3057,8 @@ def parse_program(src, file="", lx=None, as_written=False, strict=False, *, auth
     close_all()
     if p.app is not None:
         if as_written:
+            if _app_metadata is not None:
+                _app_metadata.update(p.app)
             return root, p.funcs
         root = lower_app(root, p)
     for rule in root:
