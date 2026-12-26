@@ -233,20 +233,21 @@ jobs:
         run: |
           printf '%s\n' 'ziglang==0.14.1 --hash=sha256:${{ matrix.sha }}' > zig-requirements.txt
           python -m pip install --platform ${{ matrix.wheel }} --only-binary=:all: --no-deps --require-hashes --target zig-wheel -r zig-requirements.txt
-          mv zig-wheel/ziglang zig
-          rm -rf zig/lib/libcxx zig/lib/libcxxabi zig/lib/tsan
+          # Place the toolchain before executing Zig; Windows can keep its directory open.
+          payload="plain-$VERSION-${{ matrix.arch }}-windows/lib/plain"
+          mkdir -p "$payload"
+          mv zig-wheel/ziglang "$payload/zig"
+          rm -rf "$payload/zig/lib/libcxx" "$payload/zig/lib/libcxxabi" "$payload/zig/lib/tsan"
           curl -fsSL "https://github.com/ivmai/bdwgc/releases/download/v$GC_VERSION/gc-$GC_VERSION.tar.gz" -o gc.tar.gz
           echo "$GC_SHA256  gc.tar.gz" | sha256sum -c -
           tar xzf gc.tar.gz
-          sh tools/build_gc.sh --windows "gc-$GC_VERSION" gc ./zig/zig.exe cc -target ${{ matrix.arch }}-windows-gnu
+          sh tools/build_gc.sh --windows "gc-$GC_VERSION" "$payload/gc" "./$payload/zig/zig.exe" cc -target ${{ matrix.arch }}-windows-gnu
 
       - name: Pack the Windows release
         run: |
           name="plain-$VERSION-${{ matrix.arch }}-windows"
           mkdir -p "$name/bin" "$name/lib/plain" "dist/$VERSION"
           cp compiler-rs/target/${{ matrix.arch }}-pc-windows-msvc/release/plain.exe "$name/bin/"
-          mv zig "$name/lib/plain/zig"
-          mv gc "$name/lib/plain/gc"
           cp README.md AGENTS.md SPEC.md COMPATIBILITY.md VERSIONING.md LICENSE-MIT LICENSE-APACHE "$name/"
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             python tools/release_version.py stamp "$GITHUB_REF_NAME" ${{ matrix.arch }}-windows "$name"
