@@ -1,4 +1,4 @@
-/* Included by the native debugger only in the parallel preview.
+/* The debugger of a program with parallel or background work.
  * pool_mu -> task_state, console -> task_state. task_state never acquires
  * either lock. Snapshots contain copied metadata, not local-value addresses.
  */

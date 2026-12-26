@@ -46,73 +46,45 @@ def openapi(prog, types, version=None):
     def response(description, content):
         return {"description": description, "content": {media: {"schema": content}}}
 
-    def resource(access):
-        obj = {"type": "object", "additionalProperties": True}
-        err = {"type": "object", "properties": {"error": {"type": "string"}}, "required": ["error"]}
-        descriptions = {
-            "400": "Invalid JSON object.", "403": "Forbidden.", "404": "The resource is missing.",
-            "409": "The resource already exists.", "413": "The JSON object is too large.", "415": "Expected application/json.",
-        }
-        matrix = {
-            "get": ("200", ["404"] if access == "session" else ["403", "404"]),
-            "post": ("201", ["400", "403", "409", "413", "415"]),
-            "put": ("200", ["400", "403", "404", "413", "415"]),
-            "patch": ("200", ["400", "403", "404", "413", "415"]),
-            "delete": ("204", ["403", "404"]),
-        }
-        ops = {}
-        for method, (code, errors) in matrix.items():
-            good = {"description": "Deleted."} if code == "204" else response("Created." if code == "201" else "The resource.", obj)
-            if code == "201":
-                good["headers"] = {"Location": {"schema": {"type": "string"}}}
-            op = {"responses": {code: good, **{e: response(descriptions[e], err) for e in errors}}, "x-plain-access": access}
-            if method != "get":
-                op["parameters"] = [{"name": "X-Plain-CSRF", "in": "header", "required": True, "schema": {"type": "string"}}]
-            if method in ("post", "put", "patch"):
-                op["requestBody"] = {"required": True, "content": {media: {"schema": obj}}}
-            ops[method] = op
-        return ops
+    def records(t, address, key, reading, writing):
+        """A list the app serves: the list and new things at its address, each thing at its own."""
+        if t.name != "List" or not t.args[0].name.startswith("Kind:"):
+            raise EngError("An app API serves a list of things with fields.", st.line, st.file)
+        thing = schema(t.args[0])["anyOf"][0]
+        kind = t.args[0].name[5:]
+        info = types.kinds.by_name[kind]
+        needed = [info.field_display[f].replace(" ", "_") for f, ft in types.kind_fields(info) if ft.name != "Maybe"]
+        some = {"type": "object", "properties": components[kind]["properties"], "additionalProperties": False}
+        whole = {**some, "required": needed}
+        err = {"type": "object", "properties": {"error": {"type": "string"}, "in": {"type": "string"}, "field": {"type": "string"}},
+               "required": ["error"]}
+        says = {"400": "A field is missing, unknown or of another type.", "403": "Forbidden.", "404": "There is no such thing.",
+                "409": "One with this address already exists.", "413": "The JSON object is too large.",
+                "415": "Expected application/json."}
+        token = {"name": "X-Plain-CSRF", "in": "header", "required": True, "schema": {"type": "string"}}
+        one = {"name": key, "in": "path", "required": True, "schema": {"type": "string"}}
 
-    def owned(paths, address, edit, workspace=False):
-        obj = {"type":"object", "additionalProperties":{"type":"string"}}
-        err = {"type":"object", "properties":{"error":{"type":"string"}}, "required":["error"]}
-        errors = {"400":"Only the editable text field may be written.", "403":"Forbidden.",
-                  "404":"Record not found.", "409":"Workspace changed.", "413":"JSON object too large.", "415":"Expected application/json.",
-                  "503":"The configured workspace database is unavailable."}
-        def operation(description, shape, codes):
-            return {"responses":{"200":response(description,shape), **{c:response(errors[c],err) for c in codes}},
-                    "x-plain-access":"workspace-record-owner" if workspace else "record-owner"}
-        key = {"name":"id","in":"path","required":True,"schema":{"type":"string"}}
-        token = {"name":"X-Plain-CSRF","in":"header","required":True,"schema":{"type":"string"}}
-        view = operation("Your record.",obj,("403","404"))
-        view["parameters"]=[key]
-        change = operation("The updated record.",obj,("400","403","404","413","415"))
-        change["parameters"]=[key,token]
-        if workspace:
-            change["parameters"].append({"name":"X-Plain-Workspace","in":"header","required":True,"schema":{"type":"string"}})
-            change["responses"]["503"]=response(errors["503"],err)
-            change["responses"]["409"]=response(errors["409"],err)
-        change["requestBody"]={"required":True,"content":{media:{"schema":{"type":"object",
-            "properties":{edit:{"type":"string"}},"required":[edit],"additionalProperties":False}}}}
-        paths[address]={"get":operation("Your records.",{"type":"array","items":obj},("403",))}
-        paths[address+"/{id}"]={"get":view,"patch":change}
-        if workspace:
-            for op in (paths[address]["get"],view):
-                op["responses"]["503"]=response(errors["503"],err)
-            access = {"x-plain-access":"authenticated workspace membership"}
-            state = {"type":"object","properties":{k:{"type":"string"} for k in ("active","epoch","role")}}
-            form = {"required":True,"content":{"application/x-www-form-urlencoded":{"schema":{"type":"object",
-                    "properties":{"value":{"type":"string"},"proof":{"type":"string","format":"password"},
-                                  "_csrf":{"type":"string"}},"required":["value","proof","_csrf"]}}}}
-            paths["/workspace"]={
-                "get":{**access,"responses":{"200":response("The active workspace.",state),"403":response(errors["403"],err)}},
-                "post":{**access,"requestBody":form,"responses":{"200":response("The selected workspace.",state),
-                    **{c:response(t,err) for c,t in (("400","Invalid workspace form."),("403",errors["403"]),("415","Expected form data."))}}}}
-            paths["/workspace/events/{epoch}"]={"get":{**access,
-                "parameters":[{"name":"epoch","in":"path","required":True,"schema":{"type":"string"}}],
-                "responses":{"200":{"description":"Current workspace change notification.",
-                             "content":{"text/event-stream":{"schema":{"type":"string"}}}},
-                             **{c:response(errors[c],err) for c in ("403","409","503")}}}}
+        def op(code, good, errors, access, parameters, body=None):
+            out = {"responses": {code: good, **{e: response(says[e], err) for e in errors}}, "x-plain-access": access}
+            if parameters:
+                out["parameters"] = parameters
+            if body:
+                out["requestBody"] = {"required": True, "content": {media: {"schema": body}}}
+            return out
+
+        denied = [] if reading == "session" else ["403"]
+        made = response("Added.", thing)
+        made["headers"] = {"Location": {"schema": {"type": "string"}}}
+        now = response("The thing as it is now.", thing)
+        paths[address] = {
+            "get": op("200", response("The things of the list.", {"type": "array", "items": thing}), denied, reading, []),
+            "post": op("201", made, ["400", "403", "409", "413", "415"], writing, [token], whole)}
+        change = ["400", "403", "404", "409", "413", "415"]
+        paths[address + "/{" + key + "}"] = {
+            "get": op("200", response("One thing.", thing), denied + ["404"], reading, [one]),
+            "put": op("200", now, change, writing, [one, token], whole),
+            "patch": op("200", now, change, writing, [one, token], some),
+            "delete": op("204", {"description": "Removed."}, ["403", "404"], writing, [one, token])}
 
     paths = {}
     checked = {}
@@ -121,20 +93,16 @@ def openapi(prog, types, version=None):
             for e in walk_expr(expr):
                 if not isinstance(e, Builtin):
                     continue
-                if e.name in ("api_owned","api_workspace"):
-                    address, edit = e.args
-                    if included(address.value) and address.value not in paths:
-                        owned(paths, address.value, edit.value, e.name == "api_workspace")
+                if e.name == "api_records":
+                    value, *said = e.args
+                    address, key, reading, writing = (x.value for x in said)
+                    if included(address):
+                        records(types.of(value), address, key, reading, writing)
                     continue
                 if e.name == "api_typed":
                     from .typed_request import operation
                     encoded, address, access = e.args
                     checked[address.value] = operation(access.value, encoded.value)
-                    continue
-                if e.name == "api_resource":
-                    address, access = e.args
-                    if included(address.value) and address.value not in paths:
-                        paths[address.value] = resource(access.value)
                     continue
                 if e.name != "api_data":
                     continue

@@ -1,4 +1,4 @@
-"""05.07 paired public preview and real managed-row SQLite migration."""
+"""The preview command and a real managed-row SQLite migration."""
 from contextlib import closing
 import http.client
 import json

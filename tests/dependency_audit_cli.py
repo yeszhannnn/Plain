@@ -1,4 +1,4 @@
-"""Run the real local-registry 09.10 scenario: python3 tests/dependency_audit_cli.py /path/to/plain."""
+"""Audit packages of a local registry: python3 tests/dependency_audit_cli.py /path/to/plain."""
 from contextlib import contextmanager
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

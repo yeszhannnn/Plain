@@ -3,7 +3,7 @@ Note: run it with "plain run notes.eng" and open http://localhost:8080
 
 set db to "notes.db".
 run the query "create table if not exists notes (id integer primary key, text text)" on db.
-a note has an id and a text (text).
+a note has an id (number) and a text (text).
 
 when someone opens "/"
   run the query "select id, text from notes order by id" on db and remember the rows as rows.

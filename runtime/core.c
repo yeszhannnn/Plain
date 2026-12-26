@@ -991,13 +991,13 @@ List *pl_par_map(List *items, void *venv, SlotFn vfn, void *kenv, SlotFn kfn, co
 
 typedef int64_t (*JobFn)(void *env);
 
-#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+#ifdef PLAIN_PARALLEL_DEBUG
 int pl_dbg_create(const char *, int);
 void pl_dbg_run(int), pl_dbg_complete(int), pl_dbg_cancel(int), pl_dbg_wait(int, int), pl_dbg_inline(int, int);
 #endif
 
 typedef struct BgJob {
-#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+#ifdef PLAIN_PARALLEL_DEBUG
     int debug_id;
 #endif
     JobFn fn;
@@ -1314,7 +1314,7 @@ static void cancel_waiting(BgJob *j) {
     for (BgJob *each = j; each; each = each->inner) {
         if (each->done) continue;
         each->cancelled = each->done = 1;
-#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+#ifdef PLAIN_PARALLEL_DEBUG
         pl_dbg_cancel(each->debug_id);
 #endif
     }
@@ -1379,11 +1379,11 @@ static void *pool_worker(void *unused) {
         pool_running++;
         pool_next();
         pthread_mutex_unlock(&pool_mu);
-#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+#ifdef PLAIN_PARALLEL_DEBUG
         pl_dbg_run(j->debug_id);
 #endif
         do_job(j);
-#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+#ifdef PLAIN_PARALLEL_DEBUG
         if (!j->cancelled) pl_dbg_complete(j->failed);
 #endif
         j = NULL;
@@ -1439,7 +1439,7 @@ void *pl_job_start(JobFn fn, void *env) {
     j->seed = rng_state ^ 0xD1B54A32D192ED03ULL;
     const char *trace = pl_trace_context();
     if (*trace) memcpy(j->traceparent, trace, sizeof j->traceparent);
-#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+#ifdef PLAIN_PARALLEL_DEBUG
     int pooled = 1;
 #else
     int pooled = !pl_debug_depth;
@@ -1456,7 +1456,7 @@ void *pl_job_start(JobFn fn, void *env) {
                 /* A caught failure may immediately try another submission. */
                 pl_fail_kind("overload", "The background queue is full.");
             }
-#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+#ifdef PLAIN_PARALLEL_DEBUG
             j->debug_id = pl_dbg_create(j->file, j->line);
 #endif
             if (working_on) {
@@ -1494,7 +1494,7 @@ static int64_t *copy_record(int64_t *payload);
 static int64_t job_result(BgJob *j, const char *what, double ms) {
     if (!j) pl_fail_kind("function", "\"%s\" holds no background work yet.", what);
     pthread_mutex_lock(&pool_mu);
-#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+#ifdef PLAIN_PARALLEL_DEBUG
     int tracked = !j->done && j->debug_id;
     if (tracked) pl_dbg_wait(j->debug_id, 1);
 #endif
@@ -1508,7 +1508,7 @@ static int64_t job_result(BgJob *j, const char *what, double ms) {
             pool_unlink(j);
             pthread_mutex_unlock(&pool_mu);
             do_job(j);
-#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+#ifdef PLAIN_PARALLEL_DEBUG
             pl_dbg_inline(j->debug_id, j->failed);
 #endif
             pthread_mutex_lock(&pool_mu);
@@ -1536,7 +1536,7 @@ static int64_t job_result(BgJob *j, const char *what, double ms) {
     }
     int done = j->done;
     pthread_mutex_unlock(&pool_mu);
-#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+#ifdef PLAIN_PARALLEL_DEBUG
     if (tracked) pl_dbg_wait(j->debug_id, 0);
 #endif
     if (!done) pl_fail_kind("timeout", "The background work took longer than %.15g seconds.", ms / 1000);

@@ -16,7 +16,7 @@ from .core import (AddTo, Ask, Assign, Bin, Break, Builtin, Call, CallStmt, Cmp,
                    RemoveValue, Repeat, Reply, Return, Reverse, Slice, Sort, Text, BoolLit, Truth, Var, While, WriteFile,
                    english, is_bot, walk_stmts, New, Field, Nothing, Try, Fail, ErrorText, Comprehension, BestBy,
                    FromJson, Eval, Lambda, Apply, lambdas_in, IsKind, Parallel, walk_expr, stmt_exprs, ToMoney,
-                   Foreign, foreign_in, spec_phrase, Background, Await, english, stored_lists, is_as_one, as_one_names, rule_temporaries, rule_kinds, rule_body, kept_together, may_be_missing, is_job, job_timing)
+                   Foreign, foreign_in, spec_phrase, Background, Await, english, remembers_in_postgres, stored_lists, is_as_one, as_one_names, rule_temporaries, rule_kinds, rule_body, kept_together, may_be_missing, is_job, job_timing)
 from fractions import Fraction
 from decimal import Decimal
 from .errors import EngError
@@ -36,30 +36,15 @@ def is_web(prog):
     return any(isinstance(s, Handler) and isinstance(s.cond, Builtin) and s.cond.name == "web_is" for s in prog)
 
 def shared_database(prog):
-    """A literal PostgreSQL memory target enrolls this whole native app."""
-    memories = [s for s in prog if isinstance(s, Persist)]
-    selected = next((s for s in memories if isinstance(s.path, Text)
-                     and s.path.value.startswith(("postgresql://", "postgres://"))), None)
-    if selected is None:
-        return None
-    if (len(memories) != 1 or not is_web(prog) or not sys.platform.startswith("linux")
-            or any(is_job(s) for s in prog) or not stored_lists(prog)):
-        raise EngError("Shared PostgreSQL memory needs one native Linux app with a kept list and no schedules.",
-                       selected.line, selected.file)
-    target = selected.path.value
-    for s in walk_stmts(prog):
-        for root in stmt_exprs(s):
-            for e in walk_expr(root):
-                if isinstance(e, Builtin) and e.name == "workspace_acl":
-                    raise EngError("Shared PostgreSQL memory does not support workspaces.", s.line, s.file)
-                if isinstance(e, Builtin) and e.name in ("db_query", "enable_uploads"):
-                    raise EngError("Shared PostgreSQL memory does not support raw SQL, paired SQLite writes or uploads.",
-                                   s.line, s.file)
-                if isinstance(e, Builtin) and e.name in ("db_rows", "db_keep"):
-                    if not isinstance(e.args[0], Text) or e.args[0].value != target:
-                        raise EngError("Use the same literal PostgreSQL database for shared memory and app queries.",
-                                       s.line, s.file)
-    return target
+    """Where an app remembers everything for all its copies: remember everything in "postgresql://...", or in the
+    setting "DATABASE_URL". None: in a file."""
+    return next((s.path for s in prog if remembers_in_postgres(s)), None)
+
+
+def kept_tables(prog):
+    """The table each kept list is in, by the list's name."""
+    return {s.expr.args[2].args[0].name: s.expr.args[1].value for s in walk_stmts(prog)
+            if isinstance(s, Eval) and isinstance(s.expr, Builtin) and s.expr.name == "db_keep"}
 
 
 LLT = {"ByteBuffer": "ptr", "Maybe": "ptr", "Int": "i64", "Float": "double", "Bool": "i1", "Text": "ptr", "List": "ptr", "Map": "ptr", "Nothing": "void",
@@ -1068,17 +1053,12 @@ class Gen:
             return self.call("ptr", "pl_ratio_decimals", f"ptr {a}, i64 {vs[1]}")
         if n == "decimals":
             return self.call("ptr", "pl_decimals", f"double {self.conv(a, at, FLOAT)}, i64 {vs[1]}")
-        if n == "workspace_acl":
-            self.cdecls["pl_workspace_acl"] = "declare ptr @pl_workspace_acl(" + ", ".join(["ptr"] * 12) + ")"
-            args = ", ".join(f"ptr {v}" for v in [*vs[:-1], self.addr(e.args[-1]), self.desc(ts[0])])
-            return self.call("ptr", "pl_workspace_acl", args)
-        if n == "owned_acl":
-            self.cdecls["pl_owned_acl"] = "declare ptr @pl_owned_acl(ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr)"
-            args = ", ".join(f"ptr {v}" for v in [*vs, self.desc(ts[0])])
-            return self.call("ptr", "pl_owned_acl", args)
-        if n in ("api_resource", "api_typed", "api_owned", "api_workspace"):
+        if n == "api_typed":
             return a
-        if n in ("to_json", "api_data"):
+        if n == "api_read":
+            self.cdecls["pl_api_read"] = "declare ptr @pl_api_read(ptr, ptr, ptr)"
+            return self.call("ptr", "pl_api_read", f"ptr {vs[1]}, ptr {vs[2]}, ptr {self.desc(at.args[0])}")
+        if n in ("to_json", "api_data", "api_records"):
             return self.call("ptr", "pl_to_json", f"i64 {self.to_slot(a, at)}, ptr {self.desc(at)}")
         if n == "api_schema":
             return self.string(self.types.api_versions[e.args[0].value] if e.args else self.types.api_schema)
@@ -1695,9 +1675,9 @@ class Gen:
             if name in self.main_locals:
                 f.alloca(where, llt(t))
             f.emit(f"store {llt(t)} {self.zero(t)}, ptr {where}")
-        if self.shared_db:
+        if self.shared_db is not None:
             self.cdecls["pl_shared_bootstrap"] = "declare void @pl_shared_bootstrap(ptr)"
-            self.call("void", "pl_shared_bootstrap", f"ptr {self.string(self.shared_db)}")
+            self.call("void", "pl_shared_bootstrap", f"ptr {self.expr(self.shared_db)}")
         self.block([s for s in self.prog if not isinstance(s, (Handler, FuncDef))])
         handlers = [s for s in self.prog if isinstance(s, Handler) and not is_job(s)]
         if handlers:
@@ -1763,9 +1743,15 @@ class Gen:
         f.emit(f"call void @pl_{'web' if web else 'bot'}_start(i32 {len(descs)}, ptr @pl.user_names, "
                f"ptr @pl.user_descs)")
         persist = next((s for s in self.prog if isinstance(s, Persist)), None)
+        if self.shared_db is not None:
+            self.cdecls["pl_shared_list"] = "declare void @pl_shared_list(ptr, ptr, ptr)"
+            tables = kept_tables(self.prog)
+            for name, _, t in self.globals_:
+                if name in tables:
+                    self.call("void", "pl_shared_list", f"ptr {self.string(tables[name])}, ptr {self.desc(t)}, ptr @g.{san(name)}")
         if persist is not None:
             rows = [f"{{ptr, ptr, ptr}} {{ptr {self.string(name)}, ptr {self.desc(t)}, ptr @g.{san(name)}}}"
-                    for name, _, t in self.globals_ if self.shared_db or name not in stored_lists(self.prog)]
+                    for name, _, t in self.globals_ if name not in stored_lists(self.prog)]
             self.extra.append(f"@pl.persist = private constant [{len(rows)} x {{ptr, ptr, ptr}}] "
                               f"[{', '.join(rows)}]")
             path = self.expr(persist.path)
@@ -1918,8 +1904,6 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None,
             with open(os.path.join(RUNTIME_DIR, name), "rb") as f:
                 h.update(name.encode() + f.read())
     _, runtime_flags, _ = native_flags(profile)
-    if redis:
-        h.update(b"workspace-redis-runtime-v1\0")
     if web and not bot:
         runtime_flags.append("-DPLAIN_WEB_MEMORY_ONLY")
     h.update((profile or "default").encode() + b"\0" + " ".join(runtime_flags).encode())
@@ -1930,10 +1914,7 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None,
         obj = os.path.join(cache, name[:-2] + ".o")
         if not os.path.exists(obj):
             tmp = obj + f".{os.getpid()}.tmp"
-            private_flags = []
-            if redis and name == "db.c":
-                private_flags.append("-DPLAIN_WORKSPACE_REDIS_RUNTIME")
-            subprocess.run(["clang", *runtime_flags, *private_flags, "-c", "-DPLAIN_TELEGRAM", os.path.join(RUNTIME_DIR, name),
+            subprocess.run(["clang", *runtime_flags, "-c", "-DPLAIN_TELEGRAM", os.path.join(RUNTIME_DIR, name),
                             "-o", tmp], check=True)
             os.replace(tmp, obj)
         objs.append(obj)
@@ -2137,10 +2118,9 @@ def build(prog, funcs, types, file, output, target=None, profile=None):
             f.write(ir)
         net = any(call in ir for call in ("call ptr @pl_fetch", "call ptr @pl_post", "call void @pl_email(", "call ptr @pl_signin_"))
         web = is_web(prog)
-        workspace = "call ptr @pl_workspace_acl(" in ir
-        db = workspace or "call ptr @pl_db_page(" in ir or "call ptr @pl_db_query_at(" in ir or "call ptr @pl_db_rows(" in ir
+        db = "call ptr @pl_db_page(" in ir or "call ptr @pl_db_query_at(" in ir or "call ptr @pl_db_rows(" in ir
         py = "call i64 @pl_py_call(" in ir
-        redis = workspace or " @pl_redis_" in ir
+        redis = " @pl_redis_" in ir
         links = [f"-l{lib[3:] if lib.startswith('lib') else lib}".split(".so")[0]
                  for lib in (line[len("; plain-link: "):] for line in ir.splitlines() if line.startswith("; plain-link: "))]
         # libcurl and SQLite are loaded when first needed (runtime/libs.h)

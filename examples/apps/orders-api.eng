@@ -1,0 +1,25 @@
+the app is called "Orders".
+the app has accounts with the roles "admin" and "courier".
+the app keeps orders.
+
+an order has a code (text), a courier, a parcel count (number), a note (text or nothing) and an urgent (yes/no).
+
+Note: a courier reads and changes only their own orders. An admin has all of them.
+the app serves "/api/orders" for an order in the orders where the courier of the order is their email by its code.
+the app serves "/api/all-orders" for an order in the orders by its code.
+only someone whose role is "admin" can use "/api/all-orders".
+
+on the "Home" screen
+  show a heading "Orders".
+  for every order in the orders where the courier of the order is their email, show a card with the code of order and the note of order defaulting to "No note", opening the "Order" screen for order.
+that's all.
+only someone signed in can open the "Home" screen.
+
+on the "Order" screen for an order in the orders where the courier of the order is their email by its code
+  show a heading the code of the order.
+  show a number box "Parcels" as the parcel count of the order, from 1 to 99.
+  show a button "Save".
+that's all.
+only someone signed in can open the "Order" screen.
+
+when someone taps "Save", show a popup "Saved.".

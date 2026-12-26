@@ -1,7 +1,7 @@
 # Local Dispatch scaling rehearsal
 
 Use this Linux loopback lab to test placement and draining before designing a
-real deployment. It uses the [shared PostgreSQL app preview](shared-postgresql.md),
+real deployment. It runs [several copies of one app](shared-postgresql.md) as
 native binaries and one fresh disposable PostgreSQL cluster. The lab never
 uses an existing database and does not change the normal Plain build or deploy
 commands.
@@ -53,8 +53,8 @@ HTTP errors and unsignaled database changes and exits nonzero when the
 same acceptance invariants do not hold.
 
 This is a short reproducible synthetic workload, not a production proxy
-or a guarantee of increased throughput. Shared PostgreSQL requests are
-serialized, so the database can still limit capacity. The loopback
+or a guarantee of increased throughput. Rules that change what is shared run
+one at a time over all copies, so they limit capacity. The loopback
 helper serves bounded HTTP requests only; it does not proxy browser
 event streams, metrics, TLS, public traffic or external redirects. Probe
 results have a short freshness limit; abrupt failure between probes can

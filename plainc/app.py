@@ -21,10 +21,11 @@ import difflib
 import os
 import re
 
-from .core import (Assign, Bin, Break, Builtin, Call, CallStmt, Cmp, Comprehension, Concat, Dec, Eval, Field, ForEach, FromJson,
-                   ErrorText, ForRange, FuncDef, Handler, If, RemoveKey, RemoveValue, ListLit, Lookup, Logic, Num, Print, Repeat, Reply, Text, Try, Var, While, stmt_exprs, walk_expr,
+from .core import (AddTo, Assign, Bin, Break, Builtin, Call, CallStmt, Cmp, Comprehension, Concat, Dec, Eval, Field, ForEach, FromJson,
+                   ErrorText, Fail, ForRange, FuncDef, Handler, If, RemoveKey, RemoveValue, ListLit, Lookup, Logic, Num, Print, Repeat, Reply, Text, Try, Var, While, stmt_exprs, walk_expr,
                    walk_stmts)
 from .errors import EngError
+from .values import path_match
 
 # The accent colors an app can name, and the color of text on them.
 ACCENTS = {"neon green": ("#39ff14", "#000000"), "green": ("#22c55e", "#000000"), "lime": ("#84cc16", "#000000"),
@@ -154,31 +155,6 @@ def app_sentence(p, toks):
         if len(address) >= 192 or not re.fullmatch(r"/ws(?:/[a-zA-Z0-9_-]+)+", address):
             p.err("A WebSocket room needs a literal /ws/ address shorter than 192 characters.")
         return p.at(Eval(Builtin("app_socket", [Text(address), Text(toks[7].value if len(toks) == 8 else "")])))
-    if len(toks) > 4 and [t.value for t in toks[:2]] == ["app", "serves"] and toks[4].value == "owned":
-        help_text = ('Write it like: the app serves "/api/orders" as owned "orders" keyed by "code" '
-                     'owned by "courier" editing "status".')
-        workspace = (len(toks) in (19, 21) and [t.value for t in toks[-5:-2]] == ["in", "workspace", "field"]
-                     and k[-2:] == ["STR","STR"])
-        tenant, grants = [t.value for t in toks[-2:]] if workspace else ("","")
-        if workspace:
-            toks, k = toks[:-5], k[:-5]
-        if (len(toks) not in (14, 16)
-                or [toks[i].value for i in (3,6,7,9,10,12)] != ["as","keyed","by","owned","by","editing"]
-                or any(k[i] != "STR" for i in (2,5,8,11,13))
-                or (len(toks) == 16 and (toks[14].value != "for" or k[15] != "STR" or not toks[15].value))):
-            p.err(help_text)
-        path, records, key, owner, edit = [toks[i].value for i in (2,5,8,11,13)]
-        if (not re.fullmatch(r"/api/[a-zA-Z0-9_-]+", path)
-                or any(not re.fullmatch(r"[a-z][a-z0-9_]*", x) for x in (records,key,owner,edit))
-                or len({key,owner,edit}) != 3):
-            p.err(help_text)
-        role = toks[15].value if len(toks)==16 else ""
-        args = [path,records,key,owner,edit,role]
-        if workspace:
-            if not role or tenant in (key,owner,edit) or not re.fullmatch(r"[a-z][a-z0-9_]*", tenant):
-                p.err("Workspace records need a distinct text field and a declared edit role.")
-            args.extend((tenant,grants))
-        return p.at(Eval(Builtin("app_owned", [Text(x) for x in args])))
     if len(toks) >= 2 and is_word(toks[0], "app") and is_word(toks[1], "checks"):
         if (len(toks) not in (11, 13) or any(k[i] != "STR" for i in (2, 5, 7, 10))
                 or [toks[i].value for i in (3, 4, 6, 8, 9)] != ["with", "path", "query", "and", "body"]
@@ -192,14 +168,12 @@ def app_sentence(p, toks):
             p.err('Write it like: the app documents API version "v1".')
         return p.at(Eval(Builtin("app_api_version", [Text(toks[4].value)])))
     if len(toks) >= 2 and is_word(toks[0], "app") and is_word(toks[1], "serves"):
-        if (len(toks) not in (5, 7) or k[2] != "STR" or
-                [t.value for t in toks[3:5]] != ["as", "resource"] or
-                (len(toks) == 7 and (toks[5].value != "for" or k[6] != "STR" or not toks[6].value))):
-            p.err('Write it like: the app serves "/api/order" as a resource.')
+        if len(toks) < 5 or k[2] != "STR" or not is_word(toks[3], "for"):
+            p.err('Write it like: the app serves "/api/orders" for an order in the orders by its code.')
         path = toks[2].value
         if not re.fullmatch(r"/api(?:/[a-zA-Z0-9_-]+)+", path):
             p.err('An app API address starts with /api/ and uses letters, digits, dashes and underscores in each part.')
-        return p.at(Eval(Builtin("app_rest", [Text(path), Text(toks[6].value if len(toks) == 7 else "")])))
+        return p.at(Eval(record_api(p, toks, path)))
     if len(toks) >= 2 and is_word(toks[0], "app") and is_word(toks[1], "answers"):
         if len(toks) < 6 or k[2] != "STR" or not is_word(toks[3], "with") or k[-1] != "ASJSON":
             p.err('Write it like: the app answers "/api/shards" with the shards as json.')
@@ -275,12 +249,12 @@ def app_sentence(p, toks):
             p.err('Write it like: the app keeps shards (a list every visitor shares), or: the app keeps shards and alerts.')
         return p.at(Eval(Builtin("app_keeps", kept)))
     if len(toks) >= 2 and is_word(toks[0], "only") and any(
-            is_word(t, "can") and any(is_word(u, w) for w in ("open", "tap", "press", "click"))
+            is_word(t, "can") and (u.kind == "USE" or is_word(u, "open", "tap", "press", "click", "change"))
             for t, u in zip(toks, toks[1:])):
         # only someone signed in can open the "Today" screen / only someone whose role is "admin" can tap "Delete"
         from .parser import split_top
         how = ('Write it like: only someone signed in can open the "Today" screen, or: only someone whose role is '
-               '"admin" can tap "Delete shard".')
+               '"admin" can tap "Delete shard" (or use "/api/shards", or change "/api/shards").')
         can = next((i for i, t in enumerate(toks) if is_word(t, "can")), None)
         if can is None or not is_word(toks[1], "someone"):
             p.err(how)
@@ -299,6 +273,8 @@ def app_sentence(p, toks):
             kind = "screen"
         elif len(what) == 2 and is_word(what[0], "tap", "press", "click") and what[1].kind == "STR":
             kind = "tap"
+        elif len(what) == 2 and (what[0].kind == "USE" or is_word(what[0], "change")) and what[1].kind == "STR":     # an API address
+            kind = "use" if what[0].kind == "USE" else "change"
         else:
             p.err(how)
         return p.at(Eval(Builtin("app_only", [Text(kind), Text(what[1].value)] + [Text(r) for r in roles])))
@@ -433,8 +409,8 @@ def app_sentence(p, toks):
                  for args, j in p.match(sig.pattern, toks, 0, None, False) if j == len(toks)]
         if calls:
             return p.at(p.choose(calls, "this part", toks, render=english_stmt, key=stmt_key))
-    if k[0] == "PRINT" and len(toks) >= 3 and toks[0].value == "show" and is_word(toks[1], "decimal", "password") and \
-            is_word(toks[2], "box"):              # "text" and "number" are dropped before reading
+    if k[0] == "PRINT" and len(toks) >= 3 and toks[0].value == "show" and is_word(toks[2], "box") and \
+            toks[1].value in ("decimal", "password", "text", "number"):    # "text" and "number" stay when a field is named so
         return app_piece(p, toks[2:])
     if k[0] == "PRINT" and len(toks) >= 3 and toks[0].value == "show" and is_word(toks[1], "file") and is_word(toks[2], "box"):
         rest = toks[3:]
@@ -472,33 +448,67 @@ def app_sentence(p, toks):
     return None
 
 
-def record_screen(p, toks):
-    """on the "Shard" screen for a shard in their shards by its code: a screen for one thing of a list, at its own
-    address (/shard/SHD-12). The marker keeps the name, the thing, the list and the field that makes the address."""
-    from .parser import Tok
+def an(word):
+    return "an" if word[:1] in "aeiou" else "a"
+
+
+def one_of_a_list(p, toks, start, bad, no_address):
+    """for a shard in their shards by its code, with words read up to "for": the thing, the list as it is written, what
+    has to be true for the thing (where the owner of the shard is their email), and the field that is different for
+    each one. The list and the condition are read once the thing has its name."""
+    from .parser import Tok, top_positions
     from .syntax import show as show_toks
-    name = toks[1].value
-    bad = (f'Write it like: on the "{name}" screen for a shard in their shards by its code (the field that is '
-           f'different for each one makes its address).')
-    j = next((i for i in range(5, len(toks)) if is_word_tok(toks[i], "in")), None)
-    if j is None or j != 5 or toks[4].kind != "WORD":
+    if len(toks) < start + 3 or toks[start].kind != "WORD" or not is_word_tok(toks[start + 1], "in"):
         p.err(bad)
-    by = next((i for i in range(j + 1, len(toks)) if toks[i].kind == "BY"), None)
-    thing = toks[4].text.lower()
+    thing = toks[start].text.lower()
+    by = next((i for i in range(len(toks) - 1, start + 1, -1) if toks[i].kind == "BY"), None)
     if by is None:
-        p.err(f'A screen for one {thing} needs an address: on the "{name}" screen for a {thing} in '
-              f'{show_toks(toks[j + 1:])} by its code (a field that is different for each {thing}).')
-    if by == j + 1 or by + 2 > len(toks) or not is_word_tok(toks[by + 1], "its"):
+        p.err(no_address(thing, show_toks(toks[start + 2:])))
+    if by == start + 2 or by + 2 > len(toks) or not is_word_tok(toks[by + 1], "its"):
         p.err(bad)
     field = toks[by + 2:]
     names = p.kinds.match_field(field, 0)
     if not names or names[0][1] != len(field):
         near = did_you_mean(field[0].value, [f for f in p.kinds.fields if "_" not in f]) if field else ""
-        p.err(f'There is no field "{show_toks(field)}".{near} The address of a {thing} is made from one of its fields: '
+        p.err(f'There is no field "{show_toks(field)}".{near} The address of {an(thing)} {thing} is made from one of its fields: '
               f'by its code.')
-    items = p.one_expr(toks[j + 1:by], f"the list the {thing} is in")
-    rec = p.define(Tok("WORD", toks[4].value, toks[4].text))
-    return Builtin("app_screen", [Text(name), rec, items, Text(names[0][0])])
+    items = toks[start + 2:by]
+    where = top_positions(items, ("WHERE",))
+    cond = items[where[0] + 1:] if where else None
+    if where and (where[0] == 0 or not cond):
+        p.err(bad)
+    items = p.one_expr(items[:where[0]] if where else items, f"the list the {thing} is in")
+    rec = p.define(Tok("WORD", toks[start].value, toks[start].text))
+    if cond:
+        cond = p.one_cond(cond)
+    return rec, items, cond, names[0][0]
+
+
+def record_screen(p, toks):
+    """on the "Shard" screen for a shard in their shards by its code: a screen for one thing of a list, at its own
+    address (/shard/SHD-12). The marker keeps the name, the thing, the list and the field that makes the address."""
+    name = toks[1].value
+    bad = (f'Write it like: on the "{name}" screen for a shard in their shards by its code (the field that is '
+           f'different for each one makes its address).')
+    rec, items, cond, key = one_of_a_list(p, toks, 4, bad, lambda thing, said: (
+        f'A screen for one {thing} needs an address: on the "{name}" screen for {an(thing)} {thing} in {said} by its code (a field '
+        f'that is different for each {thing}).'))
+    if cond is not None:
+        items = Comprehension(rec, items, None, cond)
+    return Builtin("app_screen", [Text(name), rec, items, Text(key)])
+
+
+def record_api(p, toks, path):
+    """the app serves "/api/orders" for an order in the orders by its code: the list at that address, and each thing of
+    it at /api/orders/A-12, to read, add, change and remove as JSON."""
+    bad = 'Write it like: the app serves "/api/orders" for an order in the orders by its code.'
+    rec, items, cond, key = one_of_a_list(p, toks, 4, bad, lambda thing, said: (
+        f'Each {thing} needs an address of its own: the app serves "{path}" for {an(thing)} {thing} in {said} by its code (a field '
+        f'that is different for each {thing}).'))
+    if not isinstance(items, Var) or items.scope not in ("global", "user"):
+        p.err("The app serves a list it keeps, like the orders or their orders. To serve some of them, say which: for an "
+              "order in the orders where the courier of the order is their email by its code.")
+    return Builtin("app_records", [Text(path), rec, items, Text(key)] + ([cond] if cond is not None else []))
 
 
 def providers(p, toks):
@@ -647,6 +657,18 @@ def accent_css(app):
     return f':root{{{";".join(shades)}}}' if shades else ""
 
 
+def some_items(p, toks, what):
+    """A list, or some of it: the orders where the state of order is "Open" (each one is called by its kind), or: every
+    o in the orders where ..."""
+    from .parser import Tok, is_word, top_positions
+    where = top_positions(toks, ("WHERE",))
+    if where and where[0] and not is_word(toks[0], "every", "each"):
+        kind = kind_of_many(p, toks[where[0] - 1].value)
+        if kind is not None:
+            toks = [Tok("WORD", w, w) for w in ("every", kind.name, "in")] + list(toks)
+    return p.choose(p.expr_full(toks) + p.whole_values(toks), what, toks)
+
+
 def table_piece(p, rest, show, layout="table"):
     """show a table of their shards with the columns name, zone and iops as "IOPS"."""
     from .parser import Tok, is_word, split_top
@@ -660,7 +682,7 @@ def table_piece(p, rest, show, layout="table"):
                None)
     if not cut or cut + 2 >= len(body):
         p.err(bad)
-    items = p.one_expr(body[:cut], "what the table shows")
+    items = some_items(p, body[:cut], "what the table shows")
     heads, cols, kinds, opens = [], [], "", None
     for col in split_top(body[cut + 2:], ("COMMA", "AND")):
         if cols and col and is_word(col[0], "opening"):       # , opening the "Shard" screen: a row opens its screen
@@ -1126,13 +1148,21 @@ def has_heading(stmts):
     return False
 
 
+def kind_of_many(p, word):
+    """The kind that a word for many of its things names: orders -> order, boxes -> box, entries -> entry."""
+    for cand in (word[:-1] if word.endswith("s") else None, word[:-2] if word.endswith("es") else None,
+                 word[:-3] + "y" if word.endswith("ies") else None):
+        if cand and cand in p.kinds.by_name:
+            return p.kinds.by_name[cand]
+    return None
+
+
 def stored_kind(p, name, said, node):
     """The kind of the things in a list kept in a database: shards are shard, boxes box, entries entry."""
     last = name.split()[-1]
-    for cand in (last[:-1] if last.endswith("s") else None, last[:-2] if last.endswith("es") else None,
-                 last[:-3] + "y" if last.endswith("ies") else None):
-        if cand and cand in p.kinds.by_name:
-            return p.kinds.by_name[cand]
+    kind = kind_of_many(p, last)
+    if kind is not None:
+        return kind
     one = last[:-1] if last.endswith("s") else last
     raise EngError(f'The app keeps {said} in a database, a row for each one, so it needs to know what one is: describe '
                    f'it, like: a {one} has a name and a code.', node.line, node.file)
@@ -1155,11 +1185,8 @@ def lower(root, p):
     def fail(msg, node):
         raise EngError(msg, node.line, node.file)
 
-    owned_declarations = [s for s in root if isinstance(s, Eval) and is_app_marker(s.expr, "app_owned")]
     if app["email links"]:
         LINK_STATE = {USER + name for name in ("authversion", "stagedconfirmation", "stagedreset")}
-        if owned_declarations:
-            fail("Email links cannot be combined with owned or workspace records.",owned_declarations[0])
         for st in walk_stmts(root):
             if getattr(st, "file", "") == "accounts.eng":
                 continue
@@ -1175,58 +1202,9 @@ def lower(root, p):
                     isinstance(x, Var) and x.name in STEP_STATE for e in stmt_exprs(st) for x in walk_expr(e)):
                 fail("Who is signed in is set by signing in only: with two-step sign-in their email, their role and names like "
                      "their stepemail can't be changed here.", st)
-    if len(owned_declarations) > 1:
-        fail("Declare at most one owned record collection per app.", owned_declarations[1])
-    if owned_declarations:
-        marker = owned_declarations[0]
-        _, name, key, owner, edit, role, *ws = [a.value for a in marker.expr.args]
-        tenant, grants = ws if ws else ("","")
-        if (app["accounts"] is None or (role and role not in app["accounts"])
-                or name not in app["keeps"] or name in app["stored"]):
-            fail("Owned records need accounts, a declared role if given, and a shared in-memory list.", marker)
-        if tenant:
-            from .owned_records import memberships
-            try:
-                members = memberships(grants, app["accounts"])
-            except ValueError:
-                fail("Workspaces need unique email,workspace,role,credential memberships using declared roles.", marker)
-        from .core import New, AddTo
-        known, first_kind = set(), None
-        def named(v):
-            return isinstance(v, Var) and v.name == name and v.scope == "global"
-        for stmt in root:
-            if stmt is marker or isinstance(stmt, Eval) and is_app_marker(stmt.expr, "app_keeps"):
-                continue
-            if isinstance(stmt, AddTo) and named(stmt.target):
-                rec = stmt.expr
-                if (not isinstance(rec, New) or first_kind is not None and rec.kind.name != first_kind
-                        or not ({key,owner,edit} | ({tenant} if tenant else set())).issubset(rec.kind.fields)
-                        or any(not re.fullmatch(r"[a-z][a-z0-9_]*", f) for f in rec.kind.fields)
-                        or {f for f,_ in rec.inits} != set(rec.kind.fields)
-                        or any(not isinstance(x, Text) for _,x in rec.inits)):
-                    fail("Initialize owned records with the same kind and every field as literal text.", stmt)
-                data = {f:x.value for f,x in rec.inits}
-                identity = (data.get(tenant, ""), data[key])
-                if tenant and (data[owner],data[tenant]) not in members:
-                    fail("A workspace record owner must be a member of its workspace.", stmt)
-                if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", data[key]) or identity in known or not data[owner]:
-                    fail("Each owned record needs a unique address key and a nonempty owner.", stmt)
-                known.add(identity)
-                first_kind = rec.kind.name
-                continue
-            for st in walk_stmts([stmt]):
-                for e in stmt_exprs(st):
-                    for x in walk_expr(e):
-                        if named(x):
-                            fail("An owned list can only be accessed through its generated record routes.", st)
-                        if isinstance(x, Var) and (st.file != "accounts.eng" and x.name in (USER + "email", USER + "role")
-                                                   or tenant and x.name == USER + "__workspace epoch"):
-                            fail("An app with owned records reserves the session identity for built-in accounts.", st)
-        if not known:
-            fail("Initialize at least one owned record before the app starts.", marker)
 
     # the app keeps shards: one list every visitor shares, empty at first
-    kept_root, stored, onlys, apis, index_nodes, sockets = [], {}, [], [], [], []
+    kept_root, stored, onlys, apis, index_nodes, sockets, records_apis = [], {}, [], [], [], [], []
     versions = {}
     for s in root:
         if isinstance(s, Eval) and is_app_marker(s.expr, "app_api_version"):
@@ -1238,7 +1216,9 @@ def lower(root, p):
             onlys.append(s)
         elif isinstance(s, Eval) and is_app_marker(s.expr, "app_socket"):
             sockets.append(s)
-        elif isinstance(s, Eval) and (is_app_marker(s.expr, "app_api") or is_app_marker(s.expr, "app_rest") or is_app_marker(s.expr, "app_owned") or is_app_marker(s.expr, "app_typed")):
+        elif isinstance(s, Eval) and is_app_marker(s.expr, "app_records"):
+            records_apis.append(s)
+        elif isinstance(s, Eval) and (is_app_marker(s.expr, "app_api") or is_app_marker(s.expr, "app_typed")):
             apis.append(s)
         elif isinstance(s, Eval) and is_app_marker(s.expr, "app_index"):
             index_nodes.append(s)
@@ -1255,8 +1235,8 @@ def lower(root, p):
     indexes = {}
     protect_unique = False
     if index_nodes:
-        if (any(is_app_marker(s.expr, "app_owned") or is_app_marker(s.expr, "app_rest") or is_app_marker(s.expr, "app_typed") for s in apis)):
-            fail("Model indexes are not combined with owned routes or mutable resources.", index_nodes[0])
+        if any(is_app_marker(s.expr, "app_typed") for s in apis):
+            fail("Model indexes are not combined with checked API rules.", index_nodes[0])
     for node in index_nodes:
         name, unique, *fields = [x.value for x in node.expr.args]
         if name not in stored:
@@ -1352,7 +1332,7 @@ def lower(root, p):
         if isinstance(st, Eval) and is_app_marker(st.expr, "app_index"):
             fail("An app index is declared outside screens, taps and commands.", st)
         if isinstance(st, Eval) and any(is_app_marker(st.expr, marker)
-                                        for marker in ("app_api", "app_rest", "app_owned", "app_api_version", "app_typed")):
+                                        for marker in ("app_api", "app_records", "app_api_version", "app_typed")):
             fail("An app API is declared outside screens, taps and commands.", st)
         if isinstance(st, Eval) and is_app_marker(st.expr, "app_keeps"):
             fail('What the app keeps is said once for the whole app, outside screens, taps and commands: '
@@ -1377,6 +1357,8 @@ def lower(root, p):
         typed = next((s for s in apis if s.expr.name == "app_typed"), None)
         if typed:
             fail("A checked API needs a Home screen.", typed)
+        if records_apis:
+            fail("An app that serves an API needs a screen too, like on the \"Home\" screen ... that's all.", records_apis[0])
         node = next(iter(taps + changes + starts), None)
         if node is not None:
             fail('An app needs at least one screen: on the "Home" screen ... that\'s all.', node)
@@ -1412,6 +1394,8 @@ def lower(root, p):
 
     # accounts: who can open a screen or tap a button
     guards = {}                        # ("screen" or "tap", its name) -> the roles that may ([] for anyone signed in)
+    served = [s.expr.args[0].value for s in records_apis]
+    addresses = served + [s.expr.args[0].value for s in apis if s.expr.name == "app_api"]
     for s in onlys:
         kind, name, roles = s.expr.args[0].value, s.expr.args[1].value, [a.value for a in s.expr.args[2:]]
         if app["accounts"] is None:
@@ -1419,6 +1403,9 @@ def lower(root, p):
                  'has accounts with the roles "admin" and "member").', s)
         if kind == "screen" and name not in names:
             fail(f'There is no "{name}" screen.{did_you_mean(name, names)} The screens are: {", ".join(names)}.', s)
+        if kind == "use" and name not in addresses or kind == "change" and name not in served:
+            fail(f'The app serves no "{name}".{did_you_mean(name, addresses)} Serve it like: the app serves "/api/orders" for an '
+                 f'order in the orders by its code.', s)
         if kind == "screen" and name in ("Sign in", "Sign up"):
             fail(f'Everyone can open the "{name}" screen: it is how they sign in.', s)
         for r in roles:
@@ -1426,7 +1413,7 @@ def lower(root, p):
                 fail(f'There is no role "{r}": the roles are {quoted_list(app["accounts"])}. Name them like: the app has '
                      f'accounts with the roles "admin" and "member".', s)
         if (kind, name) in guards:
-            fail(f'Who can {"open the" if kind == "screen" else "tap"} "{name}"{" screen" if kind == "screen" else ""} '
+            fail(f'Who can {"open the" if kind == "screen" else kind} "{name}"{" screen" if kind == "screen" else ""} '
                  f'is said twice: keep one.', s)
         guards[(kind, name)] = roles
 
@@ -2196,6 +2183,103 @@ def lower(root, p):
         return [at(Eval(Builtin("redirect", [Text(names[home_name])])), s),     # when the thing is no longer there
                 at(ForEach(rec, items, [at(If(same, [go] + fills + body + [at(Break(), s)]), s)]), s)]
 
+    def reply(status, error, *more):
+        return piece("api reply", [Text(str(status)), Text('{"error":"' + error + '"}'), *more])
+
+    def records_rules(s):
+        """the app serves "/api/orders" for an order in the orders by its code: its rules, written with the sentences of
+        any other rule, so what a list kept in a database, a rule that fails or an open page does is the same here."""
+        address, rec, items, key, *cond = s.expr.args
+        address, key, cond, thing = address.value, key.value, cond[0] if cond else None, rec.display
+        kind = p.kinds.by_name.get(thing)
+        if kind is None:
+            fail(f'There is no kind "{thing}". Say what the things of the list are, like: for an order in the orders, where an '
+                 f'order has a code.', s)
+        if kind.parent or kind.members or any(o.parent == kind.name for o in p.kinds.by_name.values()):
+            fail(f'An app API serves things of one kind, and a {thing} is one of several.', s)
+        if key not in kind.fields:
+            fail(f'The {thing} has no {p.kinds.display_of(key)}, so its address can\'t be made from it.', s)
+        if app["accounts"] is not None and items.name == "accounts":
+            fail("An app API can't publish the accounts list. Make a list with just the public fields first.", s)
+        if items.scope == "user" and items.name[len(USER):] in app["keeps"]:
+            said = app["keeps"][items.name[len(USER):]]
+            fail(f'The app keeps {said} for every visitor, so they are no one\'s own: write the {said}, not their {said}.', s)
+        whole = address + "/{_key}"
+        for route in (address, whole):
+            if any(path_match(r.cond.args[1].value, route) is not None or path_match(route, r.cond.args[1].value) is not None
+                   for r in rest + made if isinstance(r, Handler) and is_app_marker(r.cond, "web_is")):
+                fail(f'The app API address "{route}" already has a rule.', s)
+
+        def own(name, display):                    # each address has its own: another's things may be of another kind
+            p.globals.setdefault(f"__api {name} {address}", display)
+            return p.make_var(f"__api {name} {address}")
+        found, sent, new = own("found", "found"), own("sent", "what was sent"), own("new", "the new one")
+        shown = lambda v: Concat([Field(v, key, p.kinds.display_of(key))])
+        json_of = lambda v: Builtin("to_json", [v])
+        same = Cmp("==", shown(rec), Builtin("form_value", [Text("_key")]))
+        mine = Logic("and", [same, cond]) if cond is not None else same
+        accounts, missing = app["accounts"] is not None, reply(404, "Not found")
+        reading, writing = guards.get(("use", address)), guards.get(("change", address))
+        access = lambda roles: "session" if not accounts else "role: " + ", ".join(roles) if roles else "signed-in"
+        listed = Builtin("api_records", [Comprehension(rec, items, None, cond) if cond is not None else items, Text(address),
+                                         Text(p.kinds.display_of(key).replace(" ", "_")), Text(access(reading)),
+                                         Text(access(writing or reading))])
+        one = lambda status, v, *more: Eval(piece("api reply", [Text(str(status)), json_of(v), *more]))
+
+        def rule(method, path, body, changes=False):
+            if changes:                            # the token first: another site can't make the browser do it
+                body = [If(Cmp("==", piece("api token", []), Text("ok")), body)]
+            if items.scope == "user" and starts:
+                body = [If(Cmp("==", started(), Num(0)), [Assign(started(), Num(1))] + start_body)] + body
+            if accounts:
+                may = allowed(reading or [])
+                if changes and writing is not None:
+                    may = Logic("and", [may, allowed(writing)])
+                body = refresh(s) + [If(may, body, [Eval(reply(403, "Forbidden"))])]
+            for st in walk_stmts(body):
+                if not getattr(st, "line", 0):
+                    at(st, s)
+            h = at(Handler(Builtin("web_is", [Text(method), Text(path), Text("rest-header-token")]), body), s)
+            if changes:
+                h.refused = [at(Eval(reply(409, "Already exists")), s)]
+            return h
+
+        def change():                              # the new fields, unless the thing would no longer be one of these
+            body = [Assign(Field(rec, f, p.kinds.display_of(f)), Field(new, f, p.kinds.display_of(f))) for f in kind.fields if f != key]
+            if cond is not None:
+                body.append(If(Logic("not", [cond]), [Fail([Text("Not allowed")], "not allowed")]))
+            no = [If(Cmp("==", Builtin("error_kind", []), Text("not allowed")), [Eval(reply(403, "Not allowed"))],
+                     [Eval(Builtin("fail_on", []))])]
+            done = one(200, rec)
+            return [Assign(new, FromJson(sent, ("kind", kind))),
+                       If(Cmp("==", shown(new), shown(rec)),
+                          [Try([Try(body, [Eval(Builtin("as_one_undo", []))]), done], no)] if cond is not None else body + [done],
+                          [Eval(piece("api field", [Text(p.kinds.display_of(key).replace(" ", "_"))]))])]
+        def with_one(*body):
+            return [Assign(found, Num(0)),
+                    ForEach(rec, items, [If(mine, [Assign(found, Num(1)), *body, Break()])]),
+                    If(Cmp("==", found, Num(0)), [Eval(missing)])]
+        read = lambda now: Assign(sent, Builtin("api_read", [items, now, Text(p.kinds.display_of(key).replace(" ", "_"))]))
+        ready = Cmp("!=", sent, Text(""))
+        other = own("other", "the other one")
+        href = Builtin("join", [ListLit([Text(address + "/"), Builtin("path_part", [shown(rec)])]), Text("")])
+        add = [AddTo(items, rec), one(201, rec, href)]
+        if cond is not None:
+            add = [If(cond, add, [Eval(reply(403, "Not allowed"))])]
+        create = [read(Text("")),
+                  If(ready, [Assign(rec, FromJson(sent, ("kind", kind))), Assign(found, Num(0)),
+                             ForEach(other, items, [If(Cmp("==", shown(other), shown(rec)), [Assign(found, Num(1)), Break()])]),
+                             If(Cmp("==", found, Num(1)), [Eval(reply(409, "Already exists"))], add)])]
+        not_here = lambda allow: [Eval(reply(405, "Method not allowed", Text(allow)))]
+        return [rule("GET", address, [Reply([piece("api json", [listed])])]),
+                rule("POST", address, create, True),
+                rule("*", address, not_here("GET, POST")),
+                rule("GET", whole, with_one(one(200, rec))),
+                rule("PUT", whole, with_one(read(Text("")), If(ready, change())), True),
+                rule("PATCH", whole, with_one(read(json_of(rec)), If(ready, change())), True),
+                rule("DELETE", whole, with_one(RemoveValue(items, rec), Eval(piece("api reply", [Text("204"), Text("")]))), True),
+                rule("*", whole, not_here("GET, PUT, PATCH, DELETE"))]
+
     for sc in live_choices:
         stage = next(s for s in screens if s.cond.args[0].value == sc)
         fake = at(Handler(Builtin("app_tap", [Text("__stage")]), []), stage)
@@ -2266,15 +2350,14 @@ def lower(root, p):
                       [at(Eval(Builtin("redirect", [start])), homes[0])]), homes[0])
     if any(box[0] == "file box" for boxes in inputs.values() for box in boxes):
         rest.append(at(Eval(Builtin("enable_uploads", [])), homes[0]))
+    for s in records_apis:
+        made += records_rules(s)
     out = keep_stored(rest + made + [home])
     for version, src in versions.items():
         prefix = f"/api/{version}"
-        if not any(s.expr.args[0].value == prefix or s.expr.args[0].value.startswith(prefix + "/") for s in apis):
+        if not any(s.expr.args[0].value == prefix or s.expr.args[0].value.startswith(prefix + "/") for s in apis + records_apis):
             fail(f'The app has no endpoints for API version "{version}".', src)
     if sockets:
-        if any(s.expr.name == "app_owned" for s in apis):
-            fail("WebSocket rooms cannot share an app with owned or workspace record routes.", sockets[0])
-        from .values import path_match
         paths = [s.cond.args[1].value for s in out if isinstance(s, Handler) and
                  is_app_marker(s.cond, "web_is") and s.cond.args[0].value == "GET"]
         for src in sockets:
@@ -2296,21 +2379,17 @@ def lower(root, p):
             for s in out:
                 if isinstance(s, Handler) and not (is_app_marker(s.cond, "web_is") and s.cond.args[0].value == "GET"):
                     s.body = s.body + [at(Eval(piece("websocket accounts", [Builtin("to_json", [p.make_var("accounts")])])), sockets[0])]
-    if not apis:
+    if not apis and not records_apis:
         return out
 
-    from .values import path_match
     routes = [(s.cond.args[0].value, s.cond.args[1].value) for s in out if isinstance(s, Handler) and
               is_app_marker(s.cond, "web_is")]
 
-    def api_route(path, body, src, method="GET", rest=False):
-        if any((m == method or m == "*") and path_match(route, path) is not None for m, route in routes):
-            fail(f'The app API address "{path}" already has a {method} rule.', src)
-        routes.append((method, path))
-        args = [Text(method), Text(path)]
-        if rest:
-            args.append(Text("rest-header-token"))
-        out.append(at(Handler(Builtin("web_is", args), body), src))
+    def api_route(path, body, src):
+        if any(m in ("GET", "*") and path_match(route, path) is not None for m, route in routes):
+            fail(f'The app API address "{path}" already has a GET rule.', src)
+        routes.append(("GET", path))
+        out.append(at(Handler(Builtin("web_is", [Text("GET"), Text(path)]), body), src))
 
     from .typed_request import contract
     links = []
@@ -2336,73 +2415,19 @@ def lower(root, p):
                 [a.value for a in targets[0].cond.args] != ["POST", address]):
             fail("A checked API needs exactly one matching ordinary POST rule and no overlapping POST rule.", s)
         r = targets[0]
-        if any(other.expr.name == "app_rest" and overlaps(other.expr.args[0].value) for other in apis):
-            fail("A checked API cannot overlap a generated resource.", s)
-        for other in apis:
-            if other.expr.name == "app_owned":
-                base = other.expr.args[0].value
-                if overlaps(base) or overlaps(base + "/{_owned_key}"):
-                    fail("A checked API cannot overlap a generated owned record route.", s)
         typed_paths.add(address)
         access = "role: " + access_role if access_role else "signed-in" if app["accounts"] is not None else "session"
         meta = Builtin("api_typed", [Text(encoded), Text(address), Text(access)])
         guarded = [at(If(Cmp("==", piece("typed check", [meta, Text(address)]), Text("ok")), r.body), s)]
         if app["accounts"] is not None:
-            guarded = refresh(s) + [at(If(allowed(role_list), guarded, [at(Eval(piece("rest denied", [])), s)]), s)]
+            guarded = refresh(s) + [at(If(allowed(role_list), guarded, [at(Eval(reply(403, "Forbidden")), s)]), s)]
         r.body = guarded
         r.cond.args.append(Text("rest-header-token"))
         links.append(f'<li>POST <a href="{address}">{address}</a></li>')
     for s in apis:
         if s.expr.name == "app_typed":
             continue
-        if s.expr.name == "app_owned":
-            address, name, key, owner, edit, required_role, *ws = s.expr.args
-            current = p.make_var(name.value)
-            declared = Builtin("api_workspace" if ws else "api_owned", [address, edit])
-            data = Builtin("owned_acl", [current, declared, key, owner, edit, email(), required_role, var("role", "their role")])
-            if ws:
-                active = var("__workspace epoch", "their workspace epoch")
-                data = Builtin("workspace_acl", [*data.args, *ws, active])
-                for route, methods in (("/workspace", ("GET","POST","*")), ("/workspace/events/{_workspace_epoch}", ("GET","*"))):
-                    if any(path_match(existing, route) is not None or path_match(route, existing) is not None
-                           for _, existing in routes):
-                        fail("A workspace address conflicts with an existing route.", s)
-                    for method in methods:
-                        api_route(route, refresh(s) + [at(Eval(data), s)], s, method, rest=True)
-                links.append('<li>GET/POST <a href="/workspace">/workspace</a> (active workspace)</li>')
-            ui = "/owned" + address.value[4:]
-            for base, verb in ((address.value, "PATCH"), (ui, "POST")):
-                leaf = base + "/{_owned_key}"
-                for existing_method, existing in routes:
-                    if any(path_match(existing, probe) is not None or path_match(probe, existing) is not None
-                           for probe in (base, leaf)):
-                        fail("An owned record address conflicts with an existing route.", s)
-                for route, methods in ((base, ("GET", "*")), (leaf, ("GET", verb, "*"))):
-                    for method in methods:
-                        op = Assign(current, data) if method == verb else Eval(data)
-                        api_route(route, refresh(s) + [at(op, s)], s, method, rest=True)
-            links.append(f'<li>GET <a href="{address.value}">{address.value}</a> (owned records)</li>')
-            continue
         address, value = s.expr.args
-        if s.expr.name == "app_rest":
-            roles = [value.value] if value.value else []
-            if roles and app["accounts"] is None:
-                fail("A resource role needs an app with accounts.", s)
-            if roles and roles[0] not in app["accounts"]:
-                fail(f'The resource role "{roles[0]}" is not declared by the app.', s)
-            current = var("__rest " + address.value, "their resource at " + address.value)
-            access = "role: " + roles[0] if roles else "signed-in" if app["accounts"] is not None else "session"
-            for method in ("GET", "POST", "PUT", "PATCH", "DELETE", "*"):
-                data = piece("rest resource", [current, Builtin("api_resource", [address, Text(access)])])
-                action = at(Eval(data) if method in ("GET", "*") else Assign(current, data), s)
-                body = [action]
-                if app["accounts"] is not None:
-                    body = refresh(s) + [at(If(allowed(roles), body,
-                              [at(Eval(piece("rest denied", [])), s)]), s)]
-                api_route(address.value, body, s, method, rest=True)
-                if method != "*":
-                    links.append(f'<li>{method} <a href="{address.value}">{address.value}</a></li>')
-            continue
         if app["accounts"] is not None and value.name == "accounts":
             fail("An app API can't publish the accounts list. Make a list with just the public fields first.", s)
         if value.scope == "user" and value.name[len(USER):] in app["keeps"]:
@@ -2413,12 +2438,18 @@ def lower(root, p):
             first.append(at(If(Cmp("==", started(), Num(0)), [at(Assign(started(), Num(1)), starts[0])] + start_body),
                             starts[0]))
         out_body = first + [at(Reply([piece("api json", [Builtin("api_data", [value, address])])]), s)]
+        if ("use", address.value) in guards:
+            out_body = refresh(s) + [at(If(allowed(guards[("use", address.value)]), out_body, [at(Eval(reply(403, "Forbidden")), s)]), s)]
         api_route(address.value, out_body, s)
         links.append(f'<li>GET <a href="{address.value}">{address.value}</a></li>')
+    for s in records_apis:
+        address = s.expr.args[0].value
+        links.append(f'<li>GET, POST <a href="{address}">{address}</a>; GET, PUT, PATCH, DELETE {address}/{{key}}</li>')
+    said_by = (apis + records_apis)[0]
     docs = '<!DOCTYPE html><html lang="en"><meta charset="utf-8"><title>API</title><h1>API</h1><ul>' + \
         "".join(links) + '</ul><p><a href="/openapi.json">OpenAPI document</a></p></html>'
-    api_route("/api", [at(Reply([Text(docs)]), apis[0])], apis[0])
-    api_route("/openapi.json", [at(Reply([piece("api json", [Builtin("api_schema", [])])]), apis[0])], apis[0])
+    api_route("/api", [at(Reply([Text(docs)]), said_by)], said_by)
+    api_route("/openapi.json", [at(Reply([piece("api json", [Builtin("api_schema", [])])]), said_by)], said_by)
     for version, src in versions.items():
         api_route(f"/api/{version}/openapi.json",
                   [at(Reply([piece("api json", [Builtin("api_schema", [Text(version)])])]), src)], src)

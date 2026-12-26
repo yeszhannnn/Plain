@@ -19,8 +19,6 @@ class WindowsExamplesTest(unittest.TestCase):
         cases = windows.example_goldens()
         self.assertNotIn("python_worker/results", cases)
         self.assertEqual(cases["python_worker/scalar"], cases["python_worker/batch"])
-        self.assertNotIn("workspaces/cache", cases)
-        self.assertNotIn("workspaces/dispatch", cases)
         self.assertNotIn("type-errors/two", cases)
         self.assertIn("type-errors/fixed", cases)
         self.assertIn("hello_plain", cases)

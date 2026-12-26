@@ -27,8 +27,10 @@ static struct {
 
 static pthread_once_t pg_once = PTHREAD_ONCE_INIT;
 static int pg_ready;
-/* Only the opt-in multi-instance transaction borrows a thread's connection. */
+/* An app whose memory is in PostgreSQL (postgres_shared.h): its rule is one transaction, and what the rule asks of the
+ * same database is part of it. */
 static _Thread_local PGconn *pg_app_conn;
+static _Thread_local int pg_app_step;       /* a statement of the program's own is running in it */
 static const char *pg_app_target;
 
 static void pg_release(PGconn *conn) {
@@ -85,6 +87,11 @@ static _Noreturn void pg_error_at(PGconn *conn, PGresult *result, const char *me
     size_t len = strlen(text);
     while (len && text[len - 1] == '.') text[--len] = 0;
     if (result) pg.clear(result);
+    if (conn && conn == pg_app_conn && pg_app_step) {           /* only this statement is undone: the program may catch the error */
+        pg_app_step = 0;
+        PGresult *undone = pg.exec(conn, "ROLLBACK TO SAVEPOINT plain_step", 0, NULL, NULL, NULL, NULL, 0);
+        if (undone) pg.clear(undone);
+    }
     pg_release(conn);
     query_trace_end(trace, 1);
     pl_fail_kind("database", "The database said: %s.", text);
@@ -94,15 +101,8 @@ static _Noreturn void pg_error(PGconn *conn, PGresult *result, const char *messa
     pg_error_at(conn, result, message, NULL);
 }
 
-static PGconn *pg_open_at(const char *db, const QueryTrace *trace) {
-    if (pg_app_target) {
-        if (!pg_app_conn || strcmp(db, pg_app_target))
-            pg_error_at(NULL, NULL, "An app with shared memory uses its one PostgreSQL database inside a request", trace);
-        return pg_app_conn;
-    }
-    pthread_once(&pg_once, pg_load);
-    if (!pg_ready) pg_error_at(NULL, NULL, "This program reaches PostgreSQL, which needs libpq, and this computer doesn't have it. "
-                                      "Install it (on Ubuntu or Debian: sudo apt install libpq5).", trace);
+/* A connection that waited, or a new one; NULL when the server can't be reached. */
+static PGconn *pg_idle(const char *db) {
     int waited;
     PGconn *conn;
     while ((conn = pool_take(db, &waited))) {
@@ -110,7 +110,15 @@ static PGconn *pg_open_at(const char *db, const QueryTrace *trace) {
         if (p.fd >= 0 && poll(&p, 1, 0) == 0) return conn;      /* nothing to read: the server didn't close it */
         pg.finish(conn);
     }
-    conn = pg_connect(db);
+    return pg_connect(db);
+}
+
+static PGconn *pg_open_at(const char *db, const QueryTrace *trace) {
+    if (pg_app_conn && !strcmp(db, pg_app_target)) return pg_app_conn;
+    pthread_once(&pg_once, pg_load);
+    if (!pg_ready) pg_error_at(NULL, NULL, "This program reaches PostgreSQL, which needs libpq, and this computer doesn't have it. "
+                                      "Install it (on Ubuntu or Debian: sudo apt install libpq5).", trace);
+    PGconn *conn = pg_idle(db);
     if (!conn) pg_error_at(NULL, NULL, "Could not connect to PostgreSQL", trace);
     return conn;
 }
@@ -232,9 +240,17 @@ static char *pg_query(const char *db, const char *sql, List *values, const char 
         d = pl_skip_desc(d);
         if (*d == ',') d++;
     }
-    PGresult *res = pg.exec(conn, sql, (int)supplied, oids, args, NULL, NULL, 0);
+    int step = conn == pg_app_conn;
+    PGresult *res = step ? pg.exec(conn, "SAVEPOINT plain_step", 0, NULL, NULL, NULL, NULL, 0) : NULL;
+    if (!step || pg_ok(res)) {
+        if (res) pg.clear(res);
+        pg_app_step = step;
+        res = pg.exec(conn, sql, (int)supplied, oids, args, NULL, NULL, 0);
+    }
     free(oids); free(args); free(formatted);
     pg_require_at(conn, res, trace);
+    pg_app_step = 0;
+    if (step) pg.clear(pg_require_at(conn, pg.exec(conn, "RELEASE SAVEPOINT plain_step", 0, NULL, NULL, NULL, NULL, 0), trace));
     Buf b = {0};
     buf_putc(&b, '[');
     for (int row = 0; row < pg.rows(res); row++) {

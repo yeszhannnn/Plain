@@ -14,7 +14,7 @@ QUERY = '''run the query "select ? as word" on the setting "PLACE" with "yes" an
 say rows.
 '''
 APP = '''a note has a body.
-a pen has a body.
+a pen has a body (text).
 the app has accounts in the database the setting "PLACE".
 the app keeps notes and pens in the database the setting "PLACE".
 on the "Home" screen

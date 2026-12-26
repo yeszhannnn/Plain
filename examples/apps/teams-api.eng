@@ -1,0 +1,28 @@
+Note: several organizations in one app. What belongs to a team is open only to its members, on the screens and in the API.
+the app is called "Teams".
+the app has accounts.
+the app keeps teams and orders.
+
+a team has a code (text), a name and members (a list of text).
+an order has a code (text), a team (text) and a status (text).
+
+add a new team with code "north", name "North", members ("alex@example.com" and "sam@example.com") to the teams.
+add a new team with code "south", name "South", members ("alex@example.com" and "kim@example.com") to the teams.
+add a new order with code "N-1", team "north", status "ready" to the orders.
+add a new order with code "S-1", team "south", status "queued" to the orders.
+
+to find the teams open to an address, give back the code of t for every t in the teams where the members of t contain the address.
+
+only someone signed in can open the "Home" screen.
+on the "Home" screen
+  show a heading "My teams".
+  for every team in the teams where the members of the team contain their email, show a card with the name of team, opening the "Team" screen for team.
+that's all.
+
+only someone signed in can open the "Team" screen.
+on the "Team" screen for a team in the teams where the members of the team contain their email by its code
+  show a heading the name of the team.
+  show a table of the orders where the team of order is the code of the team with the columns code and status.
+that's all.
+
+the app serves "/api/orders" for an order in the orders where the teams open to their email contain the team of the order by its code.

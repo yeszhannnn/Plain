@@ -19,8 +19,8 @@ One read-only SQLite connection and transaction span the tie-key seek and,
 if necessary, the later-sort seek. Each receives only the remaining budget.
 An index on (filter column, sort column, _id) permits efficient deep seeks;
 without it SQLite may scan internally, but the app gets only its page.
-No automatic database or index creation. PostgreSQL and workspace-scoped
-(workspace) storage are not admitted; an atomic kept change still excludes
+No automatic database or index creation. PostgreSQL
+storage is not admitted; an atomic kept change still excludes
 all database reads, including this statement. No arbitrary filters, sort
 expressions, custom page sizes, totals, or offset support.
 

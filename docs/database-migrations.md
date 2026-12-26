@@ -9,8 +9,6 @@ the same SQLite transaction. A rejected write rolls all of them back; a
 restart or repeat write does not add another receipt for an existing column.
 This affects the managed-row writer only, not arbitrary SQL or process-local
 app state. Older columns that already exist are not retroactively logged.
-Ephemeral sealed mixed-test fixture databases retain their fixed-schema
-behavior and are not upgraded by this mechanism.
 
 Run either command from the directory in which you ordinarily run the app:
 
@@ -20,7 +18,7 @@ Run either command from the directory in which you ordinarily run the app:
 The command compiles the declarations without launching the app and prints
 a JSON array, in declaration order. Each entry has database and table,
 create_table, applied version/column pairs, and add in declared column order.
-This is a read-only preview, not a reserved version or an apply command.
+It only reads: nothing is reserved or applied.
 Missing files stay missing. Existing databases are opened using SQLite's
 read-only mode; databases requiring recovery may need to be reopened normally
 first. Planned columns are recorded only when the managed writer actually
@@ -35,9 +33,7 @@ The journal is application-owned metadata. An incompatible object occupying
 its reserved name, unexpected attached trigger/index, or noncontiguous version
 history fails closed. It is not cryptographic authentication or a schema
 rollback/rename mechanism. Deleting receipts manually is not supported.
-The Rust source-checkout preview uses Python 3 with its standard sqlite3
-module to read the plan produced by the Rust checker. Native app execution
-does not need Python for migration journaling. No language/LLVM ABI changes.
+The commands need Python 3 with its standard sqlite3 module; the app itself does not.
 
 
 ## Explicitly renaming a managed field
@@ -64,13 +60,11 @@ back on error. The planner checks the current schema under the same
 write lock before touching it. The migration and its two journal rows
 commit together; the companion __plain_schema_renames_v1 records the
 source at the same version as the ordinary receipt for the destination.
-Preview adds rename history only if there is some. Repeating precisely
+`migration-preview` adds rename history only if there is some. Repeating precisely
 an applied migration is read-only; a target without a matching receipt
 does not count as an applied rename.
 
 Do not restart an older app after the operation. The managed writer
 refuses to add a recorded retired field back. This is not a way to
 rename arbitrary user SQL tables, rewrite live runtime state, or
-coordinate deployments. The Rust source-checkout commands use the
-same local Python sqlite3 helper as the 05.07 preview; compiled native
-app execution still has no Python dependency for the journal check.
+coordinate deployments.

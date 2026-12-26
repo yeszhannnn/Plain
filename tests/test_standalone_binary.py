@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RUST = Path(os.environ.get("PLAIN_TEST_BINARY", ROOT / "compiler-rs/target/release/plain"))
 
 APP = """the app is called "Shop".
-an order has a code and a zone{more}.
+an order has a code (text) and a zone (text){more}.
 the app keeps orders in the database "shop.db".
 on the "Home" screen
   show a heading "Orders".
@@ -49,7 +49,7 @@ class StandaloneBinary(unittest.TestCase):
         self.assertNotIn(os.fsencode(ROOT / "compiler-rs"), RUST.read_bytes())
 
     def test_migrations(self):
-        (self.home / "shop.eng").write_text(APP.format(more=", a courier"), encoding="utf-8")
+        (self.home / "shop.eng").write_text(APP.format(more=", a courier (text)"), encoding="utf-8")
         with closing(sqlite3.connect(self.home / "shop.db")) as con, con:
             con.execute('CREATE TABLE orders (_id INTEGER PRIMARY KEY, "_order" REAL NOT NULL, code, area)')
             con.execute("INSERT INTO orders VALUES (1, 1, 'A-1', 'North')")

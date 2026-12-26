@@ -48,8 +48,8 @@ A program keeps up to 16 idle connections for five minutes and uses them again;
 after a query of yours the session is reset, so nothing of it reaches the next one.
 This does not introduce cross-list transactions, relational
 migration support for PostgreSQL, or by itself protection against concurrent
-whole-list writes. The separate [shared app memory preview](shared-postgresql.md)
-can serialize an opt-in app's PostgreSQL writes. Existing SQLite behavior is unchanged.
+whole-list writes: run one copy of such an app. For several copies, let the app
+[remember everything in PostgreSQL](shared-postgresql.md) too.
 
 ## Local verification
 

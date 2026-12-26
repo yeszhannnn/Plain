@@ -40,93 +40,61 @@ fn response(description: &str, content: Value) -> Value {
     json!({"description": description, "content": {"application/json": {"schema": content}}})
 }
 
-fn resource(access: &str) -> Value {
-    let obj = json!({"type": "object", "additionalProperties": true});
-    let err = json!({"type": "object", "properties": {"error": {"type": "string"}}, "required": ["error"]});
-    let mut ops = Map::new();
-    let get_errors: &[&str] = if access=="session" { &["404"] } else { &["403", "404"] };
-    for (method, code, errors) in [
-        ("get", "200", get_errors),
-        ("post", "201", &["400", "403", "409", "413", "415"]),
-        ("put", "200", &["400", "403", "404", "413", "415"]),
-        ("patch", "200", &["400", "403", "404", "413", "415"]),
-        ("delete", "204", &["403", "404"]),
-    ] {
-        let mut good = if code == "204" { json!({"description": "Deleted."}) }
-            else { response(if code == "201" { "Created." } else { "The resource." }, obj.clone()) };
-        if code == "201" { good["headers"] = json!({"Location": {"schema": {"type": "string"}}}); }
+/// A list the app serves: the list and new things at its address, each thing at its own.
+fn records(paths: &mut Map<String, Value>, components: &mut Map<String, Value>, types: &Types, t: &Ty, said: [&str; 4], st: &S) -> Res<()> {
+    let [address, key, reading, writing] = said;
+    if t.name() != "List" || !t.arg(0).name().starts_with("Kind:") {
+        return Err(EngError::new("An app API serves a list of things with fields.", st.line, &st.file));
+    }
+    let thing = schema(t.arg(0), types, components)["anyOf"][0].take();
+    let kind = &t.arg(0).name()[5..];
+    let info = &types.kinds()[kind];
+    let needed: Vec<String> = types.kind_fields(info).iter().filter(|(_, t)| t.name() != "Maybe")
+        .map(|(f, _)| info.field_display[f].replace(' ', "_")).collect();
+    let some = json!({"type": "object", "properties": components[kind]["properties"], "additionalProperties": false});
+    let mut whole = some.clone();
+    whole["required"] = json!(needed);
+    let err = json!({"type": "object", "properties": {"error": {"type": "string"}, "in": {"type": "string"}, "field": {"type": "string"}},
+        "required": ["error"]});
+    let token = json!({"name": "X-Plain-CSRF", "in": "header", "required": true, "schema": {"type": "string"}});
+    let one = json!({"name": key, "in": "path", "required": true, "schema": {"type": "string"}});
+    let op = |code: &str, good: Value, errors: &[&str], access: &str, parameters: Vec<&Value>, body: Option<&Value>| {
         let mut responses = Map::new();
-        responses.insert(code.to_owned(), good);
+        responses.insert(code.into(), good);
         for &e in errors {
-            let desc = match e {
-                "400" => "Invalid JSON object.", "403" => "Forbidden.", "404" => "The resource is missing.",
-                "409" => "The resource already exists.", "413" => "The JSON object is too large.",
+            responses.insert(e.into(), response(match e {
+                "400" => "A field is missing, unknown or of another type.",
+                "403" => "Forbidden.",
+                "404" => "There is no such thing.",
+                "409" => "One with this address already exists.",
+                "413" => "The JSON object is too large.",
                 _ => "Expected application/json.",
-            };
-            responses.insert(e.to_owned(), response(desc, err.clone()));
+            }, err.clone()));
         }
-        let mut op = json!({"responses": responses, "x-plain-access": access});
-        if method != "get" {
-            op["parameters"] = json!([{"name": "X-Plain-CSRF", "in": "header", "required": true, "schema": {"type": "string"}}]);
+        let mut out = json!({"responses": responses, "x-plain-access": access});
+        if !parameters.is_empty() {
+            out["parameters"] = json!(parameters);
         }
-        if matches!(method, "post" | "put" | "patch") {
-            op["requestBody"] = json!({"required": true, "content": {"application/json": {"schema": obj}}});
+        if let Some(body) = body {
+            out["requestBody"] = json!({"required": true, "content": {"application/json": {"schema": body}}});
         }
-        ops.insert(method.to_owned(), op);
-    }
-    Value::Object(ops)
-}
-
-fn owned(paths: &mut Map<String,Value>, address: &str, edit: &str, workspace:bool) {
-    let obj = json!({"type":"object","additionalProperties":{"type":"string"}});
-    let err = json!({"type":"object","properties":{"error":{"type":"string"}},"required":["error"]});
-    let operation = |description: &str, shape: Value, codes: &[&str]| {
-        let mut responses = Map::new();
-        responses.insert("200".into(),response(description,shape));
-        for &c in codes {
-            let text = match c {"400"=>"Only the editable text field may be written.","403"=>"Forbidden.",
-                "404"=>"Record not found.","413"=>"JSON object too large.",_=>"Expected application/json."};
-            responses.insert(c.into(),response(text,err.clone()));
-        }
-        json!({"responses":responses,"x-plain-access":if workspace {"workspace-record-owner"} else {"record-owner"}})
+        out
     };
-    let key = json!({"name":"id","in":"path","required":true,"schema":{"type":"string"}});
-    let token = json!({"name":"X-Plain-CSRF","in":"header","required":true,"schema":{"type":"string"}});
-    let mut view = operation("Your record.",obj.clone(), &["403","404"]);
-    view["parameters"]=json!([key.clone()]);
-    let mut change=operation("The updated record.",obj.clone(), &["400","403","404","413","415"]);
-    change["parameters"]=json!([key,token]);
-    let db_error = "The configured workspace database is unavailable.";
-    if workspace {
-        view["responses"]["503"] = response(db_error,err.clone());
-        change["responses"]["503"] = response(db_error,err.clone());
-        change["parameters"].as_array_mut().unwrap().push(json!({"name":"X-Plain-Workspace","in":"header","required":true,"schema":{"type":"string"}}));
-        change["responses"]["409"] = response("Workspace changed.",err.clone());
-    }
-    change["requestBody"]=json!({"required":true,"content":{"application/json":{"schema":{"type":"object",
-        "properties":{(edit):{"type":"string"}},"required":[edit],"additionalProperties":false}}}});
-    let mut list = operation("Your records.",json!({"type":"array","items":obj}), &["403"]);
-    if workspace { list["responses"]["503"] = response(db_error,err.clone()); }
-    paths.insert(address.into(),json!({"get":list}));
-    paths.insert(format!("{address}/{{id}}"),json!({"get":view,"patch":change}));
-    if workspace {
-        let access="authenticated workspace membership";
-        let state=json!({"type":"object","properties":{"active":{"type":"string"},"epoch":{"type":"string"},"role":{"type":"string"}}});
-        let form=json!({"required":true,"content":{"application/x-www-form-urlencoded":{"schema":{"type":"object",
-            "properties":{"value":{"type":"string"},"proof":{"type":"string","format":"password"},"_csrf":{"type":"string"}},
-            "required":["value","proof","_csrf"]}}}});
-        paths.insert("/workspace".into(),json!({
-            "get":{"x-plain-access":access,"responses":{"200":response("The active workspace.",state.clone()),"403":response("Forbidden.",err.clone())}},
-            "post":{"x-plain-access":access,"requestBody":form,"responses":{"200":response("The selected workspace.",state),
-                "400":response("Invalid workspace form.",err.clone()),"403":response("Forbidden.",err.clone()),
-                "415":response("Expected form data.",err.clone())}}}));
-        paths.insert("/workspace/events/{epoch}".into(),json!({"get":{"x-plain-access":access,
-            "parameters":[{"name":"epoch","in":"path","required":true,"schema":{"type":"string"}}],
-            "responses":{"200":{"description":"Current workspace change notification.",
-                      "content":{"text/event-stream":{"schema":{"type":"string"}}}},
-                      "403":response("Forbidden.",err.clone()),"409":response("Workspace changed.",err.clone()),
-                      "503":response(db_error,err)}}}));
-    }
+    let mut get_errors = if reading == "session" { vec![] } else { vec!["403"] };
+    let mut made = response("Added.", thing.clone());
+    made["headers"] = json!({"Location": {"schema": {"type": "string"}}});
+    let now = response("The thing as it is now.", thing.clone());
+    paths.insert(address.into(), json!({
+        "get": op("200", response("The things of the list.", json!({"type": "array", "items": thing})), &get_errors, reading, vec![], None),
+        "post": op("201", made, &["400", "403", "409", "413", "415"], writing, vec![&token], Some(&whole))}));
+    let change = ["400", "403", "404", "409", "413", "415"];
+    get_errors.push("404");
+    paths.insert(format!("{address}/{{{key}}}"), json!({
+        "get": op("200", response("One thing.", thing), &get_errors, reading, vec![&one], None),
+        "put": op("200", now.clone(), &change, writing, vec![&one, &token], Some(&whole)),
+        "patch": op("200", now, &change, writing, vec![&one, &token], Some(&some)),
+        "delete": op("204", json!({"description": "Removed."}), &["403", "404"], writing, vec![&one, &token], None)}));
+    Ok(())
 }
 
 pub fn request_contract(kinds:&Kinds,path:&str,p_kind:&str,q_kind:&str,b_kind:&str) -> Result<String,&'static str>{
@@ -232,19 +200,14 @@ fn openapi(prog: &[S], types: &Types, version: Option<&str>) -> Res<String> {
             walk_expr(&expr, &mut all);
             for e in all {
                 let Ex::Builtin(name, args) = &e.k else { continue };
-                if matches!(name.as_str(),"api_owned"|"api_workspace") {
-                    let (Ex::Text(path),Ex::Text(edit)) = (&args[0].k,&args[1].k) else { unreachable!() };
-                    if included(path) && !paths.contains_key(path) { owned(&mut paths,path,edit,name=="api_workspace"); }
+                if name == "api_records" {
+                    let said = [1, 2, 3, 4].map(|i| match &args[i].k { Ex::Text(t) => t.as_str(), _ => unreachable!() });
+                    if included(said[0]) { records(&mut paths, &mut components, types, &types.of(&args[0]), said, &st)?; }
                     continue;
                 }
                 if name=="api_typed" {
                     let (Ex::Text(encoded),Ex::Text(path),Ex::Text(access))=(&args[0].k,&args[1].k,&args[2].k) else {unreachable!()};
                     checked.insert(path.clone(),typed_operation(access,encoded));
-                    continue;
-                }
-                if name=="api_resource" {
-                    let (Ex::Text(path),Ex::Text(access)) = (&args[0].k,&args[1].k) else { unreachable!() };
-                    if included(path) && !paths.contains_key(path) { paths.insert(path.clone(),resource(access)); }
                     continue;
                 }
                 if name != "api_data" {

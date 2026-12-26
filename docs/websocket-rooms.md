@@ -57,5 +57,3 @@ nothing for a while is asked whether it is still there, which browsers answer by
 silence. A slow page never holds the others up.
 
 A page that can't join gets 403 (not from this site, no session, or no right to it) or 503 (over 8192 open pages).
-
-A room can't be in an app with [owned or workspace records](../SPEC.md).

@@ -1,4 +1,4 @@
-"""05.06 Linux acceptance: actual public builds, loopback taps and isolated SQLite."""
+"""Actual public builds, loopback taps and isolated SQLite."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager

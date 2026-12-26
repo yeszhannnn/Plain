@@ -1,4 +1,4 @@
-# Offline Unicode table intermediate (01.11 prerequisite)
+# Offline Unicode table intermediate
 
 Run `python3 tools/unicode_tables.py UCD_ROOT tools/unicode16-pins.json new-tables.json`.
 This tool never downloads anything. Inputs are Unicode 16.0.0 only. Supply

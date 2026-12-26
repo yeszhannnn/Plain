@@ -97,6 +97,7 @@ int pl_databases_healthy(void) {
     int n = database_count;
     memcpy(paths, database_paths, (size_t)n * sizeof *paths);
     pthread_mutex_unlock(&database_lock);
+    if (pg_app_old) return 0;       /* a proxy sends visitors to the copies of the new version */
     for (int i = 0; i < n; i++) {
         if (pg_selected(paths[i])) { if (!pg_healthy(paths[i])) return 0; continue; }
         if (my_selected(paths[i])) { if (!my_healthy(paths[i])) return 0; continue; }
@@ -160,10 +161,6 @@ static int query_has_suffix(const char *tail) {
 static char *db_query_at(const char *db, const char *sql, List *values, const char *descs,
                      const char *source, int32_t line) {
     QueryTrace trace = query_trace_start(source, line);
-    if (pg_app_target && !pg_selected(nz(db))) {
-        query_trace_end(&trace, 1);
-        pl_fail_kind("database", "An app with shared memory cannot use SQLite.");
-    }
     if (pg_selected(nz(db))) {
         char *rows = pg_query(db, nz(sql), values, descs, &trace);
         track_database(db);
@@ -518,7 +515,7 @@ static void add_columns(Writing *w) {
 
 /* The compiler passes quoted SQL and the columns of one checked kept model. No user data enters this plan. */
 int64_t pl_db_indexes(const char *file, const char *table, const char *plan) {
-    if (pg_app_target || pg_selected(nz(file)) || my_selected(nz(file)))
+    if (pg_selected(nz(file)) || my_selected(nz(file)))
         pl_fail_kind("database", "Declared indexes require an ordinary kept SQLite database.");
     pthread_mutex_lock(&kept_lock);
     Writing w = {.k = kept_of(nz(file), nz(table))};
@@ -666,8 +663,6 @@ static void publish_loaded_rows(const char *file, const char *table, Kept *incom
 /* The rows of the table, as a JSON list of things in their order; "" when the table is new (the program's own
    first things are kept then). */
 static char *db_rows(const char *file, const char *table) {
-    if (pg_app_target && !pg_selected(nz(file)))
-        pl_fail_kind("database", "An app with shared memory cannot use SQLite.");
     if (pg_selected(nz(file)) || my_selected(nz(file))) {
         char *rows = pg_selected(file) ? pg_rows(file, nz(table)) : my_rows(file, nz(table));
         track_database(file);
@@ -884,8 +879,7 @@ static void writing_publish(Writing *w) {
 
 /* Write what changed in the list since it was read or written last. */
 static int64_t db_keep(const char *file, const char *table, const char *json) {
-    if (pg_app_target && !pg_selected(nz(file)))
-        pl_fail_kind("database", "An app with shared memory cannot use SQLite.");
+    if (pg_app_conn && !strcmp(nz(file), pg_app_target)) return pg_app_keep(nz(table), nz(json));
     if (pg_selected(nz(file)) || my_selected(nz(file))) {
         int64_t result = (pg_selected(file) ? pg_keep : my_keep)(file, nz(table), nz(json));
         track_database(file);
@@ -931,7 +925,8 @@ static int64_t db_keep(const char *file, const char *table, const char *json) {
 /* Whether the list may differ from its rows: something that may change what visitors share has begun since they were
  * compared. Pages that only show things don't look through every row. A rule that failed halfway leaves the list due. */
 int32_t pl_db_due(const char *file, const char *table) {
-    if (pg_app_target || pg_selected(nz(file)) || my_selected(nz(file))) return 1;
+    if (pg_app_conn && !strcmp(nz(file), pg_app_target)) return pg_app_alone;
+    if (pg_selected(nz(file)) || my_selected(nz(file))) return 1;
     pthread_mutex_lock(&kept_lock);
     int due = kept_of(nz(file), nz(table))->checked != pl_shared_changes;
     pthread_mutex_unlock(&kept_lock);
@@ -957,7 +952,7 @@ void *pl_db_keep_add(void *rest, const char *file, const char *table, const char
 static int64_t db_keep_all(Keep *lists) {
     int n = 0;
     for (Keep *k = lists; k; k = k->next)
-        if (pg_app_target || pg_selected(k->file) || my_selected(k->file)) db_keep(k->file, k->table, k->json);
+        if (pg_selected(k->file) || my_selected(k->file)) db_keep(k->file, k->table, k->json);
         else n++;
     if (!n) return 0;
     pthread_mutex_lock(&kept_lock);
@@ -1045,6 +1040,5 @@ int64_t pl_db_keep_all(void *lists) {
 }
 #undef TRACE_DB
 
-#include "workspace_cache.h"
 
 #include "db_page.h"

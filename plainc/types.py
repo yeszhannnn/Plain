@@ -18,7 +18,7 @@ from .core import (AddTo, Ask, Assign, Bin, Break, Builtin, Call, CallStmt, Cmp,
                    RemoveValue, Repeat, Reply, Return, Reverse, Slice, Sort, Text, BoolLit, Truth, Var, While, WriteFile,
                    english, New, Field, Nothing, FuncSig, clone_body, Try, Fail, ErrorText, Comprehension, BestBy,
                    FromJson, Eval, spec_words, Lambda, Apply, IsKind, Parallel, stmt_exprs, walk_expr,
-                   lambdas_in, walk_stmts, ToMoney, Foreign, Background, Await, may_be_missing)
+                   lambdas_in, walk_stmts, ToMoney, Foreign, Background, Await, may_be_missing, remembers_in_postgres)
 from .errors import EngError
 from .parser import english_choices
 from .values import JSON_WANTS, NUMBER_FORMATS, TIME_UNITS, _parse_moment, pattern_problem
@@ -1216,13 +1216,9 @@ class Checker:
                     self.fail(f'{words(c).capitalize()} can\'t be turned into a number.')
             self.when_known(a0, decide)
             return INT if n == "to_int" else FLOAT
-        if n in ("owned_acl", "workspace_acl"):
-            for t in ts[1:]:
-                self.eq(t, TEXT, "An owned record route uses text configuration.")
-            return a0
-        if n in ("api_resource", "api_typed", "api_owned", "api_workspace"):
+        if n in ("api_typed", "api_read"):
             return TEXT
-        if n in ("to_text", "to_json", "api_data"):
+        if n in ("to_text", "to_json", "api_data", "api_records"):
             self.rounded(a0)
             return TEXT
         if n == "api_schema":
@@ -1533,7 +1529,9 @@ class Checker:
         elif isinstance(s, CallStmt):
             self.expr(s.call)
         elif isinstance(s, Persist):
-            self.eq(self.expr(s.path), TEXT, "A file name must be text in quotes.")
+            t = self.expr(s.path)
+            if not remembers_in_postgres(s):
+                self.eq(t, TEXT, "A file name must be text in quotes.")
             self.persist = s
         elif isinstance(s, Handler):
             job = isinstance(s.cond, Builtin) and s.cond.name == "every"
@@ -1641,7 +1639,8 @@ class Checker:
 
     # ── solving ──
 
-    def solve(self):
+    def solve(self, when_settled=None):
+        """when_settled is called once everything that can be known is, before the rest is taken for whole numbers."""
         while True:
             progress = True
             while progress:
@@ -1678,6 +1677,8 @@ class Checker:
             if not done:
                 c = self.deferred[0]
                 self.fail("I can't tell what kind of value this is. Give it a value first.", c.line, c.file)
+        if when_settled:
+            when_settled()
         for v in self.tvars:
             if isinstance(prune(v), TVar):
                 prune(v).ref = INT
@@ -2047,23 +2048,38 @@ def _configure_kinds_and_currency(funcs):
 
 def check_page_scope(prog):
     page = None
-    scoped = any(isinstance(s, Persist) and isinstance(s.path, Text)
-                 and s.path.value.startswith(("postgresql://", "postgres://")) for s in prog)
+    scoped = any(remembers_in_postgres(s) for s in prog)
     for statement in walk_stmts(prog):
         for root in stmt_exprs(statement):
             for value in walk_expr(root):
                 if isinstance(value, Builtin):
-                    if value.name == "workspace_acl":
-                        scoped = True
-                    elif value.name == "db_page":
+                    if value.name == "db_page":
                         page = statement
     if scoped and page is not None:
-        raise EngError("Database pages require ordinary local SQLite, outside scoped storage.",
+        raise EngError("A page of a database table needs a SQLite file, and this app remembers everything in PostgreSQL.",
                        page.line, page.file)
+
+
+def check_shared_memory(prog):
+    """An app that remembers everything in PostgreSQL keeps its lists there too (llvm.shared_database)."""
+    memory = next((s for s in prog if remembers_in_postgres(s)), None)
+    if memory is None:
+        return
+    if not any(isinstance(s, Handler) and isinstance(s.cond, Builtin) and s.cond.name == "web_is" for s in prog):
+        raise EngError("Only an app or a site can remember everything in PostgreSQL. Write a file here: "
+                       'remember everything in "memory.json".', memory.line, memory.file)
+    for s in walk_stmts(prog):
+        for root in stmt_exprs(s):
+            for e in walk_expr(root):
+                if isinstance(e, Builtin) and e.name == "db_keep" and str(e.args[0]) != str(memory.path):
+                    place = english(memory.path)
+                    raise EngError(f"The app remembers everything in {place}, so its lists are kept there too: "
+                                   f"in the database {place}.", s.line, s.file)
 
 
 def check(prog, funcs, *, _checker=Checker):
     check_page_scope(prog)
+    check_shared_memory(prog)
     names = required_settings(prog)
     _configure_kinds_and_currency(funcs)
     generic = find_generic(funcs, _checker) - funcs.contracts.keys()
@@ -2075,7 +2091,7 @@ def check(prog, funcs, *, _checker=Checker):
     c.block(setup)
     c.block([s for s in prog if isinstance(s, FuncDef)])
     c.block([s for s in prog if isinstance(s, Handler)])
-    c.solve()
+    c.solve(lambda: check_json_fields(prog, c))
     check_constants(prog, funcs.constants)
     c.check_bot_calls()
     check_parallel(c, prog)
@@ -2093,13 +2109,45 @@ def check(prog, funcs, *, _checker=Checker):
     return types
 
 
+def check_json_fields(prog, c):
+    """What comes as JSON is read by the types of the fields. A field no sentence says anything about has none, and
+    taking it for a number would be a guess."""
+    known = set()
+
+    def look(t, st):
+        t = prune(t)
+        if t.name.startswith("Kind:") and t.name not in known:
+            known.add(t.name)
+            kind = c.kinds.by_name[t.name[5:]]
+            for key in kind.fields:
+                ft, inner = prune(c.kind_fields[kind.name][key]), None
+                while isinstance(ft, Con) and ft.name in ("Maybe", "List") and ft.args:
+                    inner, ft = ft.name, prune(ft.args[0])
+                if isinstance(ft, TVar):
+                    said = kind.field_display[key]
+                    form = "a list of texts" if inner == "List" else "text or nothing" if inner == "Maybe" else "text"
+                    a = "an" if kind.name[0] in "aeiou" else "a"
+                    raise EngError(f"I can't tell if the {said} of {a} {kind.name} is text or a number, so it can't be read. "
+                                   f"Say it where the {kind.name} is described, like: {said} ({form}).", st.line, st.file)
+                look(ft, st)
+        elif isinstance(t, Con):
+            for a in t.args:
+                if isinstance(prune(a), Con):
+                    look(a, st)
+    for st in walk_stmts(prog):
+        for expr in stmt_exprs(st):
+            for e in walk_expr(expr):
+                if isinstance(e, FromJson) and not e.cast:
+                    look(c.from_spec(e.spec), st)
+
+
 def required_settings(prog):
     """Settings stay at their permitted uses and out of variables, formatted values and saved memory."""
     names = set()
     for st in walk_stmts(prog):
         for expr in stmt_exprs(st):
             nodes = list(walk_expr(expr))
-            allowed = set()
+            allowed = {id(expr)} if isinstance(st, Persist) else set()
             for e in nodes:
                 if isinstance(e, Cmp) and e.op in ("==", "!="):
                     allowed.update((id(e.left), id(e.right)))

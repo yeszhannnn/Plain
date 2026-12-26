@@ -23,7 +23,7 @@ from .core import (AddTo, Ask, Assign, Bin, Break, Builtin, Call, CallStmt, Cmp,
                    RemoveValue, Repeat, Reply, Return, Reverse, Slice, Sort, Text, BoolLit, Truth, Var, While, WriteFile,
                    english, New, Field, Nothing, Try, Fail, ErrorText, Comprehension, BestBy, FromJson, Eval,
                    Lambda, Apply, IsKind, Parallel, ToMoney, Foreign, PY_RUNNER, spec_phrase, Background,
-                   Await, stored_lists, is_as_one, as_one_names, rule_temporaries, is_job, job_timing, job_first_run,
+                   Await, remembers_in_postgres, stored_lists, is_as_one, as_one_names, rule_temporaries, is_job, job_timing, job_first_run,
                    rule_kinds, rule_body, kept_together, may_be_missing)
 from .local_trace import current_trace, trace_span
 from .errors import EngError
@@ -225,9 +225,8 @@ class Interpreter:
     def __init__(self, prog, types, argv=(), out=sys.stdout, inp=sys.stdin):
         self.prog = prog
         for st in prog:
-            if (isinstance(st, Persist) and isinstance(st.path, Text)
-                    and st.path.value.startswith(("postgresql://", "postgres://"))):
-                raise EngError("Shared PostgreSQL memory is supported by native Linux builds only.",
+            if remembers_in_postgres(st):
+                raise EngError("An app that remembers everything in PostgreSQL has to be built: plain build.",
                                st.line, st.file)
         self.types = types
         self.argv = list(argv)
@@ -1016,13 +1015,9 @@ class Interpreter:
                     self.ctx["status"], self.ctx["json_reply"] = why.args[0], True
                     self.ctx["reply"].append('{"error":"%s"}' % why.args[1])
                 return ""
-            if a == "rest resource":
-                from .rest_api import resource
-                return resource(self.ctx, *args[1], self.csrf())
-            if a == "rest denied":
-                from .rest_api import reply
-                reply(self.ctx, 403, '{"error":"Forbidden"}')
-                return ""
+            if a.startswith("api ") and a != "api json":
+                from . import rest_api
+                return getattr(rest_api, a.replace(" ", "_"))(self.ctx, args[1], self.csrf())
             if a == "api json":
                 self.ctx["json_reply"] = True
                 data = args[1][0]
@@ -1138,16 +1133,12 @@ class Interpreter:
             if self.T(e.args[0]).name == "Ratio":
                 return ratio_decimals(a, args[1])
             return f"{float(a):.{min(max(args[1], 0), 20)}f}"
-        if n == "workspace_acl":
-            from .owned_records import workspace
-            active = e.args[-1]
-            return workspace(self.ctx, args, self.csrf(), lambda value: self.store(active,value))
-        if n == "owned_acl":
-            from .owned_records import run
-            return run(self.ctx, *args, self.csrf())
-        if n in ("api_resource", "api_typed", "api_owned", "api_workspace"):
+        if n == "api_typed":
             return a
-        if n in ("to_json", "api_data"):
+        if n == "api_read":
+            from .rest_api import read
+            return read(self.ctx, args[1], args[2], self.T(e.args[0]).args[0])
+        if n in ("to_json", "api_data", "api_records"):
             return json_text(a, self.T(e.args[0]))
         if n == "api_schema":
             return self.types.api_versions[args[0]] if args else self.types.api_schema
@@ -2314,8 +2305,6 @@ class Interpreter:
             if fragments:
                 return 200, headers + [("Content-Type", "application/vnd.plain.fragments+json"),
                                        ("Cache-Control", "no-store")], text
-        if self.ctx.get("workspace_sse"):
-            return 200, headers + [("Content-Type","text/event-stream"), ("Cache-Control","no-store")], text
         if self.ctx.get("json_reply"):
             return self.ctx.get("status", 200), headers + self.ctx.get("rest_headers", []) + [("Content-Type", "application/json; charset=utf-8"),
                                                            ("Cache-Control", "no-store")], text

@@ -68,46 +68,53 @@ def reply(ctx, status, body, **headers):
         ctx["reply"].append(body)
 
 
-def resource(ctx, current, address, token):
-    current = current or ""
-    method = ctx["method"]
-    absent = '{"error":"Not found"}'
-    forbidden = '{"error":"Forbidden"}'
-    if method == "GET":
-        reply(ctx, 200 if current else 404, current or absent)
-    elif method not in ("POST", "PUT", "PATCH", "DELETE"):
-        reply(ctx, 405, '{"error":"Method not allowed"}', Allow="GET, POST, PUT, PATCH, DELETE")
-    else:
-        supplied = ctx["headers"].get_all("X-Plain-CSRF", [])
-        media = ctx["headers"].get_all("Content-Type", [])
-        if len(supplied) != 1 or not hmac.compare_digest(supplied[0].strip().encode(), token.encode()):
-            reply(ctx, 403, forbidden)
-        elif method == "POST" and current:
-            reply(ctx, 409, '{"error":"Already exists"}')
-        elif method != "POST" and not current:
-            reply(ctx, 404, absent)
-        elif method == "DELETE":
-            reply(ctx, 204, None)
-            return ""
-        elif len(media) != 1 or media[0].split(";", 1)[0].strip().lower() != "application/json":
-            reply(ctx, 415, '{"error":"Expected application/json"}')
-        elif len(ctx["body"]) > MAX_BYTES:
-            reply(ctx, 413, '{"error":"JSON object too large"}')
-        else:
-            try:
-                text = ctx["body"].decode("utf-8")
-                patch = members(text)
-            except (ValueError, RecursionError):
-                reply(ctx, 400, '{"error":"Expected a valid JSON object"}')
-                return current
-            if method == "PATCH":
-                old = members(current)
-                joined = {key: pair for key, pair in old.items() if key not in patch}
-                joined.update(patch)
-                text = "{" + ",".join(joined.values()) + "}"
-                if len(joined) > MAX_FIELDS or len(text.encode()) > MAX_BYTES:
-                    reply(ctx, 413, '{"error":"JSON object too large"}')
-                    return current
-            reply(ctx, 201 if method == "POST" else 200, text, **({"Location": address} if method == "POST" else {}))
-            return text
-    return current
+def api_reply(ctx, parts, token):
+    """The answer of a rule for a list the app serves: it takes the place of what the rule said before."""
+    status, body, *more = parts
+    ctx["reply"].clear()
+    names = {"201": "Location", "405": "Allow"}
+    reply(ctx, int(status), body or None, **({names[status]: more[0]} if more else {}))
+    return ""
+
+
+def api_token(ctx, parts, token):
+    supplied = ctx["headers"].get_all("X-Plain-CSRF", [])
+    if len(supplied) == 1 and hmac.compare_digest(supplied[0].strip().encode(), token.encode()):
+        return "ok"
+    reply(ctx, 403, '{"error":"Forbidden"}')
+    return ""
+
+
+def api_field(ctx, parts, token):
+    reply(ctx, 400, json.dumps({"error": "Invalid request field", "in": "body", "field": parts[0]},
+                               ensure_ascii=False, separators=(",", ":")))
+    return ""
+
+
+def read(ctx, now, key, kind):
+    """The JSON that was sent, checked to be a whole thing of the kind (now: the thing as it is, when only some of its
+    fields are sent). "" when it is refused, with the answer made."""
+    from .values import KINDS, fits
+    media = ctx["headers"].get_all("Content-Type", [])
+    if len(media) != 1 or media[0].split(";", 1)[0].strip().lower() != "application/json":
+        reply(ctx, 415, '{"error":"Expected application/json"}')
+        return ""
+    if len(ctx["body"]) > MAX_BYTES:
+        reply(ctx, 413, '{"error":"JSON object too large"}')
+        return ""
+    try:
+        sent = members(ctx["body"].decode("utf-8"))
+    except (ValueError, RecursionError):
+        reply(ctx, 400, '{"error":"Expected a valid JSON object"}')
+        return ""
+    values = json.loads("{" + ",".join(sent.values()) + "}")
+    fields = {said.replace(" ", "_"): t for _, said, t in KINDS[kind.name[5:]]}
+    for name in sent:
+        if name not in fields or not fits(values[name], fields[name]) or name == key and values[name] == "":
+            return api_field(ctx, [name], "")
+    if now:
+        return "{" + ",".join([*(pair for name, pair in members(now).items() if name not in sent), *sent.values()]) + "}"
+    for name, t in fields.items():
+        if name not in sent and t.name != "Maybe":
+            return api_field(ctx, [name], "")
+    return "{" + ",".join(sent.values()) + "}"

@@ -569,6 +569,18 @@ pub fn walk_stmts(body: &[S], with_funcs: bool, out: &mut Vec<S>) {
 
 /// The lists kept in a database by themselves (the app keeps shards in the database "ops.db"): remember everything
 /// leaves them to the database.
+/// remember everything in "postgresql://...", or in the setting "DATABASE_URL"
+pub fn remembers_in_postgres(s: &S) -> bool {
+    match &s.k {
+        St::Persist(e) => match &e.k {
+            Ex::Text(t) => t.starts_with("postgresql://") || t.starts_with("postgres://"),
+            Ex::Builtin(n, _) => n == "setting",
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 pub fn stored_lists(prog: &[S]) -> Vec<String> {
     let mut out = Vec::new();
     for s in walk(prog) {

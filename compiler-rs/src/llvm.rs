@@ -19,7 +19,7 @@ mod windows_path;
 
 const DECLS: &str = include_str!("../../runtime/declarations.llvm"); // shared with plainc
 
-pub const RUNTIME: [(&str, &str); 44] = [
+pub const RUNTIME: [(&str, &str); 42] = [
     ("python.c", include_str!("../../runtime/python.c")),
     ("archive_runner.h", include_str!("../../runtime/archive_runner.h")),
     ("crypto.c", include_str!("../../runtime/crypto.c")),
@@ -31,12 +31,10 @@ pub const RUNTIME: [(&str, &str); 44] = [
     ("web_socket_port.h", include_str!("../../runtime/web_socket_port.h")),
     ("trace_runtime.h", include_str!("../../runtime/trace_runtime.h")),
     ("rest_api.h", include_str!("../../runtime/rest_api.h")),
-    ("owned_records.h", include_str!("../../runtime/owned_records.h")),
     ("typed_request.h", include_str!("../../runtime/typed_request.h")),
     ("db_page.h", include_str!("../../runtime/db_page.h")),
     ("websocket_room.h", include_str!("../../runtime/websocket_room.h")),
     ("db.c", include_str!("../../runtime/db.c")),
-    ("workspace_cache.h", include_str!("../../runtime/workspace_cache.h")),
     ("postgres.h", include_str!("../../runtime/postgres.h")),
     ("mysql.h", include_str!("../../runtime/mysql.h")),
     ("pool.h", include_str!("../../runtime/pool.h")),
@@ -1592,25 +1590,13 @@ impl<'a> Gen<'a> {
                 let v = self.conv(a, at.as_ref().unwrap(), &fl);
                 self.call("ptr", "pl_decimals", &format!("double {}, i64 {}", v, vs[1]))
             }
-            "api_resource" | "api_typed" | "api_owned" | "api_workspace" => a.clone(),
-            "workspace_acl" => {
-                let signature = vec!["ptr";12].join(", ");
-                self.cdecls.insert("pl_workspace_acl".into(),format!("declare ptr @pl_workspace_acl({signature})"));
-                let Ex::Var(var) = &args.last().unwrap().k else { unreachable!() };
-                let slot = self.addr(var);
-                let desc = self.desc(&ts[0]);
-                let actual = vs[..vs.len()-1].iter().chain([&slot,&desc])
-                    .map(|v| format!("ptr {v}")).collect::<Vec<_>>().join(", ");
-                self.call("ptr", "pl_workspace_acl", &actual)
+            "api_typed" => a.clone(),
+            "api_read" => {
+                self.cdecls.insert("pl_api_read".into(), "declare ptr @pl_api_read(ptr, ptr, ptr)".into());
+                let d = self.desc(at.as_ref().unwrap().arg(0));
+                self.call("ptr", "pl_api_read", &format!("ptr {}, ptr {}, ptr {}", vs[1], vs[2], d))
             }
-            "owned_acl" => {
-                self.cdecls.insert("pl_owned_acl".into(), "declare ptr @pl_owned_acl(ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr)".into());
-                let desc = self.desc(&ts[0]);
-                let actual = vs.iter().chain(std::iter::once(&desc))
-                    .map(|v| format!("ptr {v}")).collect::<Vec<_>>().join(", ");
-                self.call("ptr", "pl_owned_acl", &actual)
-            }
-            "to_json" | "api_data" => {
+            "to_json" | "api_data" | "api_records" => {
                 let at = at.unwrap();
                 let s = self.to_slot(a, &at);
                 let d = self.desc(&at);
@@ -2560,9 +2546,9 @@ impl<'a> Gen<'a> {
             self.check_settings();
         }
         let setup: Vec<S> = self.prog.iter().filter(|s| !matches!(s.k, St::Handler { .. } | St::FuncDef(_))).cloned().collect();
-        if let Some(db) = shared_database(&self.prog)? {
+        if let Some(db) = shared_database(&self.prog) {
             self.cdecls.insert("pl_shared_bootstrap".into(), "declare void @pl_shared_bootstrap(ptr)".into());
-            let db = self.string(&db);
+            let db = self.expr(&db)?;
             self.call("void", "pl_shared_bootstrap", &format!("ptr {}", db));
         }
         self.block(&setup)?;
@@ -2681,9 +2667,19 @@ impl<'a> Gen<'a> {
             descs.len()
         ));
         let persist = self.prog.iter().find(|s| matches!(s.k, St::Persist(_))).cloned();
+        if shared_database(&self.prog).is_some() {
+            self.cdecls.insert("pl_shared_list".into(), "declare void @pl_shared_list(ptr, ptr, ptr)".into());
+            let tables = kept_tables(&self.prog);
+            for (name, _, t) in self.globals.clone() {
+                if let Some(table) = tables.get(&name) {
+                    let (table, d) = (self.string(table), self.desc(&t));
+                    self.call("void", "pl_shared_list", &format!("ptr {}, ptr {}, ptr @g.{}", table, d, san(&name)));
+                }
+            }
+        }
         if let Some(p) = persist {
             let mut rows = Vec::new();
-            let stored = if shared_database(&self.prog)?.is_some() { vec![] } else { stored_lists(&self.prog) };
+            let stored = stored_lists(&self.prog);
             for (name, _, t) in self.globals.clone() {
                 if stored.contains(&name) || self.temp_names.contains(&name) {
                     continue;
@@ -3016,44 +3012,27 @@ fn run(cmd: &mut Command) -> Res<()> {
     Ok(())
 }
 
-/// The compiled runtime, cached in the temp folder by a hash of its sources.
-fn shared_database(prog: &[S]) -> Res<Option<String>> {
-    let memories: Vec<&S> = prog.iter().filter(|s| matches!(s.k, St::Persist(_))).collect();
-    let Some((selected, target)) = memories.iter().find_map(|s| match &s.k {
-        St::Persist(e) => match &e.k {
-            Ex::Text(t) if t.starts_with("postgresql://") || t.starts_with("postgres://") => Some((s, t)),
-            _ => None,
-        },
+/// Where an app remembers everything for all its copies: remember everything in "postgresql://...", or in the
+/// setting "DATABASE_URL". None: in a file.
+fn shared_database(prog: &[S]) -> Option<E> {
+    prog.iter().find(|s| remembers_in_postgres(s)).and_then(|s| match &s.k {
+        St::Persist(path) => Some(path.clone()),
         _ => None,
-    }) else { return Ok(None) };
-    if memories.len() != 1 || !is_web(prog) || !cfg!(target_os = "linux")
-        || prog.iter().any(|s| is_job(s)) || stored_lists(prog).is_empty() {
-        return Err(EngError::new("Shared PostgreSQL memory needs one native Linux app with a kept list and no schedules.",
-                                selected.line, &selected.file));
-    }
+    })
+}
+
+/// The table each kept list is in, by the list's name.
+fn kept_tables(prog: &[S]) -> HashMap<String, String> {
+    let mut out = HashMap::new();
     for s in walk(prog) {
-        for root in stmt_exprs(&s) {
-            let mut exprs = Vec::new();
-            walk_expr(&root, &mut exprs);
-            for expr in exprs {
-                if let Ex::Builtin(name, args) = &expr.k {
-                    if name == "workspace_acl" {
-                        return Err(EngError::new("Shared PostgreSQL memory does not support workspaces.", s.line, &s.file));
-                    }
-                    if matches!(name.as_str(), "db_query" | "enable_uploads") {
-                        return Err(EngError::new("Shared PostgreSQL memory does not support raw SQL, paired SQLite writes or uploads.",
-                                                s.line, &s.file));
-                    }
-                    if matches!(name.as_str(), "db_rows" | "db_keep")
-                        && !matches!(&args[0].k, Ex::Text(t) if t == target) {
-                        return Err(EngError::new("Use the same literal PostgreSQL database for shared memory and app queries.",
-                                                s.line, &s.file));
-                    }
-                }
-            }
+        let St::Eval(e) = &s.k else { continue };
+        let Ex::Builtin(n, xs) = &e.k else { continue };
+        if n != "db_keep" { continue }
+        if let (Ex::Text(table), Ex::Builtin(_, inner)) = (&xs[1].k, &xs[2].k) {
+            if let Ex::Var(v) = &inner[0].k { out.insert(v.name.clone(), table.clone()); }
         }
     }
-    Ok(Some(target.clone()))
+    out
 }
 
 fn is_web(prog: &[S]) -> bool {
@@ -3089,7 +3068,7 @@ impl NativeRuntime {
     fn flags(self) -> &'static [&'static str] {
         match self {
             Self::Stock => &[],
-            Self::ParallelDebug => &["-DPLAIN_PRIVATE_PARALLEL_DEBUG"],
+            Self::ParallelDebug => &["-DPLAIN_PARALLEL_DEBUG"],
         }
     }
 
@@ -3117,7 +3096,6 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
     }
     let mut parts: Vec<&str> = runtime.iter().flat_map(|(n, s)| [*n, *s]).collect();
     parts.push(profile.unwrap_or("default"));
-    if redis { parts.push("workspace-redis-runtime-v1"); }
     if web && !bot { parts.push("web-memory-only-v1"); }
     parts.extend(flags.runtime.iter().copied());
     parts.extend(mode.flags().iter().copied());
@@ -3164,7 +3142,6 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
             let tmp = cache.join(format!("{}.{}.tmp", &name[..name.len() - 2], std::process::id()));
             let mut cmd = tc.command();
             cmd.args(&flags.runtime).args(mode.flags());
-            if redis && name == "db.c" { cmd.arg("-DPLAIN_WORKSPACE_REDIS_RUNTIME"); }
             if web && !bot && name == "telegram.c" { cmd.arg("-DPLAIN_WEB_MEMORY_ONLY"); }
             cmd.args(["-c", "-DPLAIN_TELEGRAM"]).arg(cache.join(name)).arg("-o").arg(&tmp);
             run(&mut cmd)?;
@@ -3521,10 +3498,9 @@ fn build_native_mode(prog: &[S], ir: &str, output: &Path, debug: bool, profile: 
     std::fs::write(&ll, &ir).map_err(|e| EngError::new(e.to_string(), 0, ""))?;
     let net = ["call ptr @pl_fetch", "call ptr @pl_post", "call void @pl_email(", "call ptr @pl_signin_"].iter().any(|call| ir.contains(call));
     let web = is_web(prog);
-    let workspace = ir.contains("call ptr @pl_workspace_acl(");
-    let db = workspace || ir.contains("call ptr @pl_db_page(") || ir.contains("call ptr @pl_db_query_at(") || ir.contains("call ptr @pl_db_rows(");
+    let db = ir.contains("call ptr @pl_db_page(") || ir.contains("call ptr @pl_db_query_at(") || ir.contains("call ptr @pl_db_rows(");
     let py = ir.contains("call i64 @pl_py_call(");
-    let redis = workspace || ir.contains(" @pl_redis_");
+    let redis = ir.contains(" @pl_redis_");
     let bot_transport = prog.iter().any(|s| matches!(&s.k, St::Handler { .. })
         && !crate::parser::is_web_rule(s));
     let objs = runtime_objects(&tc, bot_transport, net, web, db, py, debug, profile, &flags, mode, redis)?;

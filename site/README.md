@@ -28,7 +28,7 @@ read files of the server), programs longer than 100,000 letters, and more than 2
 compilation may take 60 seconds. What WebAssembly programs can't do (the network, sites, databases, Python, C
 libraries, running programs) is refused by the compiler with the reason (SPEC section 12.1).
 
-## Offline console preview
+## Offline playground
 
 With Cargo, the `wasm32-unknown-unknown` Rust target, and the locked dependencies already cached:
 
@@ -40,14 +40,14 @@ python3 tools/playground.py --local --port 8000 --offline-assets build/offline
 Open http://localhost:8000/offline/ and wait for **Ready offline** before disconnecting.
 The normal playground is unchanged, and the offline route is not enabled by default.
 Check and Explain work with all fourteen examples. Run works with Hello Plain, FizzBuzz,
-Functions, Parallel, AnyJSON, Exact, Money, and Choices. The preview supports single-file whole-number
+Functions, Parallel, AnyJSON, Exact, Money, and Choices. Run supports single-file whole-number
 and selected list, function, exact-number, money, JSON lookup, and read-only record programs,
 including optional whole-number and text fields, flat record JSON conversion, and
 commands dispatched over flat choices of record kinds. Parallel maps execute in order
 on one worker. There is no file, network, foreign-code, or interactive input access.
 The compiler has a 32 MiB WebAssembly memory ceiling, and Stop and timeout terminate the worker.
 
-Test the preview with Playwright and Chromium:
+What Run supports is in [offline/README.md](offline/README.md). Test it with Playwright and Chromium:
 
 ```bash
 python3 tests/offline_browser.py build/offline --chromium "$(command -v chromium)"

@@ -403,6 +403,8 @@ set copy to data as a book.
 say the title of copy.
 ```
 
+A field that is only read from JSON needs its type in brackets (`a title (text)`): without it the compiler says that it can't tell.
+
 Write `an order has an address (required text).` to require an explicit address in every `a new order` constructor, including constructors of derived kinds. Only omitted ordinary fields get defaults. This checks presence, not non-nullness; JSON decoding is unchanged.
 
 `fetch "https://…" into page.` reads a page; `send x to "https://…"` posts JSON.
@@ -485,7 +487,7 @@ that's all.
   `--plain-message` and `--plain-format`. See the localized orders example and the specification.
 - To separate a button label from the tap name, write `show a button "Save Workout" sending "save".`
 - Parts of a screen: `show a heading …`, `show a title …`, `say …` (plain text), `show a card with A, B and C`,
-  `show a table of their shards with the columns name, zone and iops as "IOPS"` (sorts by a column, searches),
+  `show a table of their shards with the columns name, zone and iops as "IOPS"` (sorts by a column, searches; `of the shards where the state of the shard is "Healthy" with …` shows some),
   `show the state of shard as a badge` (also a card's line or a table's column `state as a badge`; colors from
   `a badge saying "Healthy" is green, "Degraded" is red.`),
   `show a bar chart "IOPS by zone" of the iops of s by the zone of s for every s in their shards` (also `line chart`,
@@ -533,6 +535,10 @@ that's all.
 - `the app answers "/api/shards" with the shards as json.` adds a GET endpoint. Use `their shards` for data
   belonging to the visitor with the current cookie. The app lists its endpoints at `/api` and serves their
   OpenAPI schema at `/openapi.json`. See [examples/apps/api.eng](examples/apps/api.eng).
+- `the app serves "/api/orders" for an order in the orders by its code.` lets programs read, add, change and remove the things of
+  a list as JSON (GET and POST on the list, GET, PUT, PATCH and DELETE on `/api/orders/A-12`), each request checked against the
+  fields. A condition says whose they are: `… in the orders where the courier of the order is their email by its code`.
+  `only someone whose role is "admin" can use "/api/orders".` (or `can change`) says who may.
 - `the app has accounts with the roles "admin" and "member".` adds the "Sign in" and "Sign up" screens (the first
   account is an admin), `their email`, `their role` and `the accounts`. `only someone signed in can open the "Notes"
   screen.`, `only someone whose role is "admin" can open the "Admin" screen.` and `… can tap "Clear".` guard screens
@@ -671,13 +677,13 @@ before using them.
 |---|---|
 | let people sign in with Google, GitHub, GitLab or an OpenID Connect service | [sign-in](docs/sign-in.md) |
 | confirm emails and reset passwords by a link: `the app has accounts with email links.` | SPEC, "email links" |
-| keep an app's data in PostgreSQL, or run several copies of one app on it: `in the database the setting "DATABASE_URL"` | [PostgreSQL](docs/postgresql.md), [shared apps](docs/shared-postgresql.md) |
+| keep an app's data in PostgreSQL: `in the database the setting "DATABASE_URL"`; run several copies of one app on it: also `remember everything in the setting "DATABASE_URL".` | [PostgreSQL](docs/postgresql.md), [shared apps](docs/shared-postgresql.md) |
 | use MySQL or MariaDB | [MySQL](docs/mysql.md) |
 | show a page of rows from a big existing table | [database pages](docs/database-pages.md) |
 | rename or change columns of an app that has data | [database migrations](docs/database-migrations.md) |
 | copy a database that is in use | [SQLite backup](docs/sqlite-backup.md) |
-| give each person their own records, or several organizations in one app | SPEC, "Owner-bound records" and "Workspaces" |
-| check a JSON request before it changes anything, or serve a resource with GET, PUT, PATCH and DELETE | SPEC, "the app checks" and "as a resource" |
+| give each person their own records, or several organizations in one app | a condition: `on the "Order" screen for an order in the orders where the courier of the order is their email by its code`; [examples/apps/teams-api.eng](examples/apps/teams-api.eng) |
+| check a JSON request before a rule of your own runs | SPEC, "Checked JSON POST rules" |
 | keep two versions of an API side by side | SPEC, `the app documents API version "v1".` |
 | keep uploads in S3 or a service like it | [S3 uploads](docs/s3-uploads.md) |
 | show long lists: only the visible rows are drawn | [tables and rosters](docs/window-tables.md) |

@@ -1,7 +1,8 @@
-"""06.13 two native Dispatch instances, one disposable PostgreSQL server."""
+"""Copies of an app that remember everything in one PostgreSQL database (docs/shared-postgresql.md), on a server of the
+test's own: Dispatch, and a small app with work on a schedule, SQL of its own and a second version."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 from http.client import HTTPConnection
 import json
 from pathlib import Path
@@ -12,7 +13,8 @@ from threading import Barrier
 import time
 
 from postgresql_native import ROOT, control, dispatch, ENV, postgres, postgres_server
-from plainc.app_tests import Visitor, form_values
+from plainc.app_tests import Visitor, form_values, site_address
+from bench.dispatch.measure import verified_port
 
 D1 = "dispatch-one@example.test"
 D2 = "dispatch-two@example.test"
@@ -46,13 +48,13 @@ def promote_fixture_account(db, email):
     with postgres.connection(db) as con:
         postgres.execute(con, "BEGIN")
         postgres.execute(con, LOCK)
-        answer = postgres.execute(con, """UPDATE plain_shared_app_v1 SET image=jsonb_set(image,'{globals,accounts}',
+        answer = postgres.execute(con, """UPDATE plain_app SET names=jsonb_set(names::jsonb,'{accounts}',
             (SELECT jsonb_agg(CASE WHEN v->>'email' = $1
                                 THEN jsonb_set(v,'{role}',to_jsonb('dispatcher'::text))
                                 ELSE v END ORDER BY i)
-              FROM jsonb_array_elements(image->'globals'->'accounts') WITH ORDINALITY AS t(v,i))),
-            revision=revision+1 WHERE singleton
-            RETURNING EXISTS (SELECT 1 FROM jsonb_array_elements(image->'globals'->'accounts') a
+              FROM jsonb_array_elements(names::jsonb->'accounts') WITH ORDINALITY AS t(v,i)))::json,
+            revision=revision+1
+            RETURNING EXISTS (SELECT 1 FROM jsonb_array_elements(names::jsonb->'accounts') a
                               WHERE a->>'email'=$1 AND a->>'role'='dispatcher') AS promoted""", ((25, email),))
         assert answer[0][0][2] == "t"
         postgres.execute(con, "COMMIT")
@@ -85,19 +87,9 @@ def exercise(work, clis, db):
                             ("explain", []), ("fmt", ["--check"])):
             out = [control([*cli, verb, src, *flags], work, ENV) for cli in clis]
             assert out[0] == out[1], verb
-    invalid = work / "raw.eng"
-    invalid.write_text(src.read_text(encoding="utf-8") + f'\nrun the query "select 1" on "{db}".\n',
-                       encoding="utf-8")
-    issues = []
-    for cli in clis:
-        denied = subprocess.run([*cli, "ir", str(invalid)], cwd=work, env=ENV,
-                                text=True, capture_output=True, timeout=10)
-        assert denied.returncode != 0 and "does not support raw SQL" in denied.stdout + denied.stderr, denied
-        issues.append((denied.returncode, denied.stdout, denied.stderr))
-    assert issues[0] == issues[1], issues
     reference = subprocess.run([*clis[0], "run", str(src)], cwd=work, env=ENV,
                                text=True, capture_output=True, timeout=10)
-    assert reference.returncode != 0 and "supported by native Linux builds only" in reference.stdout + reference.stderr
+    assert reference.returncode != 0 and "has to be built: plain build" in reference.stdout + reference.stderr
     assert not (work / "plain.lock").exists()
     with ExitStack() as stack:
         bins = []
@@ -116,9 +108,9 @@ def exercise(work, clis, db):
         crossed.cookie, crossed.token = one.cookie, one.token
         crossed.open("/account")
         if not (D1 in crossed.page and "Sign out" in crossed.page):
-            q = postgres.query(db, """SELECT revision, jsonb_array_length(image->'globals'->'accounts') AS accounts,
-                (SELECT count(*) FROM jsonb_each(image->'users') WHERE value->>'email' = $1) AS session
-                FROM plain_shared_app_v1""", [(25, D1)])
+            q = postgres.query(db, """SELECT revision, json_array_length(names->'accounts') AS accounts,
+                (SELECT count(*) FROM plain_app_visitors v WHERE v.names->>'email' = $1) AS session
+                FROM plain_app""", [(25, D1)])
             raise AssertionError((crossed.path, bool(one.cookie), D1 in one.page, q,
                                   "Sign out" in crossed.page, "There is already" in one.page))
         # A fixed 19-digit visit ID exercises the full native cookie range:
@@ -126,9 +118,8 @@ def exercise(work, clis, db):
         with postgres.connection(db) as con:
             postgres.execute(con, "BEGIN")
             postgres.execute(con, LOCK)
-            postgres.execute(con, """UPDATE plain_shared_app_v1 SET image=jsonb_set(image,'{users,4000000000000000000}',
-                (SELECT value FROM jsonb_each(image->'users') WHERE value->>'email'=$1 LIMIT 1)),
-                revision=revision+1 WHERE singleton""", ((25, D1),))
+            postgres.execute(con, """INSERT INTO plain_app_visitors (id, names)
+                SELECT 4000000000000000000, names FROM plain_app_visitors WHERE names->>'email'=$1 LIMIT 1""", ((25, D1),))
             postgres.execute(con, "COMMIT")
         large_cookie = Visitor(b)
         large_cookie.cookie = "plain_id=4000000000000000000"
@@ -224,6 +215,195 @@ def exercise(work, clis, db):
           "one assignment/one explicit conflict; SSE on both; forced rollback and shared sign-out")
 
 
+NOTES = """the app is called "Notes".
+a note has words (text).
+the app keeps notes in the database the setting "NOTES_DATABASE".
+remember everything in the setting "NOTES_DATABASE".
+set ticks to 0.
+set total to 0.
+every 2 seconds, add 1 to ticks.
+every 2 seconds
+  run the query "insert into ticks values (now())" on the setting "NOTES_DATABASE".
+  fail with "Not today" as "work".
+that's all.
+on the "Home" screen
+  show a heading "Notes".
+  show a stat "Ticks" with ticks.
+  show a stat "Mine" with their count.
+  for every note in the notes, show a card with the words of note.
+  show a text box "Words" as their entry.
+  show a button "Add".
+  show a button "Mine".
+  show a button "Refuse".
+  show a button "Catch".
+that's all.
+when someone taps "Add"
+  add a new note with words their entry to the notes.
+  add 1 to total.
+  run the query "insert into log values ($1)" on the setting "NOTES_DATABASE" with their entry.
+that's all.
+when someone taps "Mine", add 1 to their count.
+when someone taps "Refuse"
+  add a new note with words "must not stay" to the notes.
+  add 1 to their count.
+  run the query "insert into log values ('refused')" on the setting "NOTES_DATABASE".
+  fail with "No" as "refused".
+that's all.
+when someone taps "Catch"
+  try the following.
+    run the query "insert into nowhere values (1)" on the setting "NOTES_DATABASE".
+  if something goes wrong
+    run the query "insert into log values ('caught')" on the setting "NOTES_DATABASE".
+  that's all.
+that's all.
+"""
+
+
+@contextmanager
+def copy_of(binary, folder, **env):
+    folder.mkdir(exist_ok=True)
+    env = dict(ENV, PORT="0", PLAIN_WEB_THREADS="4", PLAIN_LOG_LEVEL="off", PLAIN_RATE_LIMIT="0",
+               PLAIN_WEB_EXIT_AFTER="1000", **env)
+    with subprocess.Popen([str(binary)], cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.PIPE, text=True) as child:
+        ready, reader = site_address(child)
+        try:
+            yield verified_port(child, ready.get(timeout=10))
+        finally:
+            child.terminate()
+            child.wait(timeout=10)
+            reader.join(timeout=2)
+
+
+def one_row(db, sql):
+    return json.loads(postgres.query(db, sql, []))[0]
+
+
+def press(visitor, name, **fields):
+    visitor.open("/home")
+    visitor.open("/tap/" + name, {**form_values(visitor.page), "_back": "/home", **fields})
+
+
+def small_app(work, clis, db):
+    """What is shared, what is the visitor's own, work on a schedule, SQL of the program and a new version of it."""
+    env = {"NOTES_DATABASE": db}
+    postgres.query(db, "CREATE TABLE ticks (at timestamptz)", [])
+    postgres.query(db, "CREATE TABLE log (words text)", [])
+    newer = NOTES.replace("set total to 0.\n", "set total to 0.\nset motto to \"new\".\n").replace(
+        'show a heading "Notes".', "show a heading motto.")
+    binaries = []
+    for i, source in enumerate((NOTES, NOTES, newer)):
+        path = work / f"notes-{i}.eng"
+        path.write_text(source, encoding="utf-8")
+        binaries.append(work / f"notes-{i}")
+        control([*clis[i % 2], "build", path, "-o", binaries[-1]], work, ENV)
+    elsewhere = work / "elsewhere.eng"
+    elsewhere.write_text(NOTES.replace('in the database the setting "NOTES_DATABASE"', 'in the database "notes.db"'), encoding="utf-8")
+    said = [subprocess.run([*cli, "ir", str(elsewhere)], cwd=work, env=ENV, text=True, capture_output=True, timeout=10) for cli in clis]
+    assert said[0].stderr == said[1].stderr and "so its lists are kept there too" in said[0].stderr, said
+    with ExitStack() as stack:
+        ports = [stack.enter_context(copy_of(binaries[i], work / f"notes-copy-{i}", **env)) for i in range(2)]
+        one, two = map(Visitor, ports)
+        press(one, "add", **{"f-entry": "from one"})
+        assert "from one" in one.page
+        press(two, "add", **{"f-entry": "from two"})
+        assert "from one" in two.page and "from two" in two.page
+        assert postgres.query(db, "SELECT words FROM log", []) == '[{"words": "from one"}, {"words": "from two"}]'
+        # The visitor's own values: a row of theirs, on every copy; nothing shared moves.
+        before = one_row(db, "SELECT revision, names->>'ticks' AS ticks FROM plain_app")
+        own = Visitor(ports[1])
+        own.cookie, own.token = one.cookie, one.token
+        for k in range(6):
+            press((one, own)[k % 2], "mine")
+        own.open("/home")
+        count = one_row(db, "SELECT max((names->>'count')::int) AS most, count(*) AS visitors FROM plain_app_visitors")
+        assert count["most"] == 6, count
+        after = one_row(db, "SELECT revision, names->>'ticks' AS ticks FROM plain_app")
+        assert after["revision"] - before["revision"] == int(after["ticks"]) - int(before["ticks"]), (before, after)
+        # A rule that fails leaves nothing: not the note, not the visitor's value, not the row of its own query.
+        try:
+            press(one, "refuse")
+        except ValueError as e:
+            assert "HTTP 500" in str(e), e
+        else:
+            raise AssertionError("the rule did not fail")
+        for visitor in (one, own):
+            visitor.open("/home")
+            assert "must not stay" not in visitor.page
+        assert one_row(db, "SELECT count(*) AS n FROM log WHERE words = 'refused'") == {"n": 0}
+        assert one_row(db, "SELECT max((names->>'count')::int) AS n FROM plain_app_visitors") == {"n": 6}
+        press(two, "catch")         # a statement that failed and was caught doesn't spoil the rule
+        assert one_row(db, "SELECT count(*) AS n FROM log WHERE words = 'caught'") == {"n": 1}
+        # Pages are read on both copies while a rule of another copy only reads too.
+        with postgres.connection(db) as con:
+            postgres.execute(con, "BEGIN")
+            postgres.execute(con, "SELECT pg_advisory_xact_lock_shared(66229, 613)")
+            started = time.monotonic()
+            for visitor in (one, two):
+                visitor.open("/home")
+            press(one, "mine")
+            assert time.monotonic() - started < 2
+            postgres.execute(con, "COMMIT")
+        # Many visitors at once, on both copies: every change stays, and pages are read meanwhile.
+        base = int(one_row(db, "SELECT names->>'total' AS n FROM plain_app")["n"])
+
+        def many(k):
+            visitor = Visitor(ports[k % 2])
+            for n in range(8):
+                press(visitor, "add", **{"f-entry": f"note {k}.{n}"})
+                assert f"note {k}.{n}" in visitor.page
+                visitor.open("/home")
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(many, range(8)))
+        assert int(one_row(db, "SELECT names->>'total' AS n FROM plain_app")["n"]) == base + 64
+        assert one_row(db, "SELECT count(*) AS n, count(DISTINCT _plain_row->>'words') AS kept FROM notes") == {"n": 66, "kept": 66}
+        # Work on a schedule is done once, whichever copy comes first; what fails is undone.
+        first, began = int(one_row(db, "SELECT names->>'ticks' AS n FROM plain_app")["n"]), time.time()
+        time.sleep(6)
+        last, ended = int(one_row(db, "SELECT names->>'ticks' AS n FROM plain_app")["n"]), time.time()
+        due = int(ended // 2 - began // 2)
+        assert abs(last - first - due) <= 1 and last > first, (first, last, due)
+        assert one_row(db, "SELECT count(*) AS n FROM ticks") == {"n": 0}
+        # A copy of a new version starts on the same data; the old ones say so and are not healthy.
+        port = stack.enter_context(copy_of(binaries[2], work / "notes-copy-2", **env))
+        new = Visitor(port)
+        new.cookie, new.token = one.cookie, one.token
+        new.open("/home")
+        assert "from one" in new.page and ">new<" in new.page
+        press(new, "mine")
+        assert one_row(db, "SELECT max((names->>'count')::int) AS n FROM plain_app_visitors") == {"n": 8}
+        try:
+            one.open("/home")
+        except ValueError as e:
+            assert "HTTP 500" in str(e), e
+        else:
+            raise AssertionError("an old copy went on")
+        with closing(HTTPConnection("127.0.0.1", ports[0], timeout=5)) as con:
+            con.request("GET", "/health")
+            assert con.getresponse().status == 503
+    print("a small app: one total, one row for each visitor, scheduled work once, failed rules undone, a new version")
+
+
+def before_1_0(work, cli, db):
+    """The layout of the previews before 1.0 is taken over: the shared names and each visitor's."""
+    postgres.query(db, "CREATE TABLE log (words text)", [])
+    postgres.query(db, "CREATE TABLE plain_shared_app_v1 (singleton boolean PRIMARY KEY, shape text, revision bigint, live bigint, "
+                       "csrf text, image jsonb)", [])
+    postgres.query(db, "INSERT INTO plain_shared_app_v1 VALUES (true, 'x', 7, 2, $1, $2::text::jsonb)", [
+        (25, "ab" * 32), (25, '{"globals": {"ticks": 5, "total": 41}, "users": {"77": {"count": 12}}}')])
+    path = work / "taken.eng"
+    path.write_text(NOTES.replace("every 2 seconds", "every 2 hours"), encoding="utf-8")
+    control([*cli, "build", path, "-o", work / "taken"], work, ENV)
+    with copy_of(work / "taken", work / "taken-copy", NOTES_DATABASE=db) as port:
+        visitor = Visitor(port)
+        visitor.cookie = "plain_id=77"
+        press(visitor, "mine")
+        press(visitor, "add", **{"f-entry": "next"})
+    assert one_row(db, "SELECT names->>'total' AS total, names->>'ticks' AS ticks FROM plain_app") == {"total": "42", "ticks": "5"}
+    assert one_row(db, "SELECT names->>'count' AS n FROM plain_app_visitors WHERE id = 77") == {"n": "13"}
+    print("the memory of a preview is taken over")
+
+
 def stock_negative(original, work, db):
     """Show both original deficiencies without changing a stock runtime."""
     work.mkdir()
@@ -272,8 +452,12 @@ def main():
     with TemporaryDirectory(prefix="plain-shared-app-") as scratch:
         work = Path(scratch)
         with postgres_server(args, work) as base:
-            postgres.query(base + "postgres", "CREATE DATABASE dispatch_shared", [])
-            exercise(work, [py, [str(args.rust.resolve())] if args.rust else py], base + "dispatch_shared")
+            clis = [py, [str(args.rust.resolve())] if args.rust else py]
+            for name in ("dispatch_shared", "notes_shared", "notes_taken"):
+                postgres.query(base + "postgres", "CREATE DATABASE " + name, [])
+            small_app(work, clis, base + "notes_shared")
+            before_1_0(work, clis[1], base + "notes_taken")
+            exercise(work, clis, base + "dispatch_shared")
             if args.stock_root:
                 postgres.query(base + "postgres", "CREATE DATABASE dispatch_stock", [])
                 stock_negative(args.stock_root.resolve(strict=True), work / "stock", base + "dispatch_stock")

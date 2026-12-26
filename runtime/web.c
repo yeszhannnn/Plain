@@ -40,12 +40,14 @@ void pl_try_pop(void);
 void pl_web_error(void);
 void pl_move_user(long long id);
 void pl_memory_save(void);
-void pl_memory_shared_load(void);
-int64_t pl_memory_shared_commit(int);
+int pl_memory_begin(int, int);
+int64_t pl_memory_commit(int, int);
+void pl_memory_abort(int);
+const char *pl_memory_shape(void);
 int pl_shared_active(void) __attribute__((weak));
-void pl_shared_begin(void) __attribute__((weak));
-void pl_shared_abort(void) __attribute__((weak));
-int64_t pl_shared_live(void) __attribute__((weak));
+int pl_shared_open(void) __attribute__((weak));
+int pl_shared_job(int, int64_t) __attribute__((weak));
+int64_t pl_shared_live(const char *) __attribute__((weak));
 
 static int shared_mode(void) { return pl_shared_active && pl_shared_active(); }
 extern void (*pl_reply_hook)(const char *text);
@@ -342,6 +344,8 @@ static char *url_decode(const char *s, size_t n, int plus);
 void pl_serve_files(const char *dir) { files_dir = pl_strdup(nz(dir)); }
 void pl_enable_uploads(void) {
     uploads_use_s3 = pl_upload_s3_configure();
+    if (shared_mode() && !uploads_use_s3)       /* a folder is on one computer */
+        pl_fail_kind("upload", "Copies of an app that share their memory keep uploads in S3 storage: set PLAIN_UPLOAD_BACKEND=s3 (docs/s3-uploads.md).");
     uploads_enabled = 1;
 }
 
@@ -1585,7 +1589,7 @@ static void *live_pings(void *unused) {
         pthread_mutex_unlock(&mu);
         if (stop) return NULL;
         if (shared) {
-            int64_t epoch = pl_shared_live();
+            int64_t epoch = pl_shared_live(pl_memory_shape());
             if (epoch > __atomic_load_n(&live_version, __ATOMIC_SEQ_CST)) {
                 set_live_at_least(epoch);
                 live_tell();
@@ -1735,12 +1739,19 @@ static int take_request(void) {
    own values, 2 what visitors share. Only 2 holds the lock alone. */
 void pl_rules_lock(int32_t kind) {
     rq->rule_line = pl_line;
-    if (shared_mode()) return; /* the shared request already holds the write lock */
-    if (kind == 2 || pl_debug_depth) {
+    int alone = kind == 2 || pl_debug_depth;
+    if (alone) {
         pthread_rwlock_wrlock(&rules_lock);
         if (kind == 2) pl_shared_changes++;
     } else pthread_rwlock_rdlock(&rules_lock);
     rq->lock = kind;
+    if (shared_mode() && !pl_memory_begin(kind, alone)) {       /* another copy of the app changed something */
+        rq->lock = -1;
+        pthread_rwlock_unlock(&rules_lock);
+        pthread_rwlock_wrlock(&rules_lock);
+        rq->lock = kind;
+        pl_memory_begin(kind, 1);
+    }
 }
 
 /* A change made as one saves what the app keeps when it ends, if it is the outermost one of a rule or a job that may
@@ -1799,34 +1810,27 @@ static void *rule_thread(void *file) {
         } else if (uploads_enabled && !strcmp(method, "GET") && !strncmp(path, UPLOAD_PREFIX, sizeof(UPLOAD_PREFIX) - 1)) {
             serve_upload();
         } else if (is_app && !strcmp(method, "GET") && !strcmp(path, "/events")) live_watch();
-        else if (shared_mode()) {
-            pthread_rwlock_wrlock(&rules_lock);
-            rq->lock = 2;
-            char *initial_cookie = cookie;
+        else {
+            char *first_cookie = cookie;
             jmp_buf *jb = (jmp_buf *)pl_try_push();
             if (setjmp(*jb) == 0) {
-                pl_shared_begin();
-                pl_memory_shared_load();
                 rules();
-                int64_t prior = __atomic_load_n(&live_version, __ATOMIC_SEQ_CST);
-                int64_t next = pl_memory_shared_commit(rq->live);
-                rq->live = next > prior;
-                set_live_at_least(next);
+                if (shared_mode() && pl_shared_open()) {
+                    int64_t live = pl_memory_commit(rq->lock, rq->live);
+                    rq->live = live > __atomic_load_n(&live_version, __ATOMIC_SEQ_CST);
+                    set_live_at_least(live);
+                }
                 pl_try_pop();
             } else {
-                pl_shared_abort();
-                cookie = initial_cookie;
-                rq->live = 0;
-                location = NULL;
-                forced_type = NULL;
+                if (shared_mode()) {            /* the visitor stays who they were */
+                    pl_memory_abort(rq->lock);
+                    cookie = first_cookie;
+                    location = NULL;
+                    forced_type = NULL;
+                    rq->live = 0;
+                }
                 pl_web_error();
             }
-        } else {
-            jmp_buf *jb = (jmp_buf *)pl_try_push();
-            if (setjmp(*jb) == 0) {
-                rules();
-                pl_try_pop();
-            } else pl_web_error();
         }
         int changed = rq->lock > 0;
         if (rq->lock >= 0) pthread_rwlock_unlock(&rules_lock);
@@ -1897,6 +1901,8 @@ static void *job_thread(void *arg) {
     struct timespec t;
     clock_gettime(CLOCK_REALTIME, &t);
     double next = first_run(j, (double)t.tv_sec + t.tv_nsec / 1e9);
+    /* copies of an app that share their memory agree on the moment: "every 5 minutes" is then at :00, :05, :10 … */
+    if (shared_mode() && j->at < 0 && j->weekday < 0) next = (double)((int64_t)(next - (double)j->every) / j->every * j->every + j->every);
     for (;;) {
         pthread_mutex_lock(&mu);
         struct timespec until = {(time_t)next, (long)((next - (double)(time_t)next) * 1e9)};
@@ -1916,19 +1922,26 @@ static void *job_thread(void *arg) {
         }
         pl_shared_changes++;
         rq->lock = 2;
-        __atomic_add_fetch(&live_version, 1, __ATOMIC_SEQ_CST);
+        volatile int mine = 1;                    /* another copy didn't do it already */
+        if (!shared_mode()) __atomic_add_fetch(&live_version, 1, __ATOMIC_SEQ_CST);
         jmp_buf *jb = (jmp_buf *)pl_try_push();
         if (setjmp(*jb) == 0) {
-            j->work();
+            if (shared_mode()) {
+                pl_memory_begin(-1, 1);
+                mine = pl_shared_job((int)(j - jobs), (int64_t)next);
+            }
+            if (mine) j->work();
+            if (shared_mode()) set_live_at_least(pl_memory_commit(-1, 1));
             pl_try_pop();
         } else {
+            if (shared_mode()) pl_memory_abort(-1);
             fprintf(stderr, "%s, line %d:\n%s\n", pl_file, pl_line, pl_error_text());
             pthread_mutex_lock(&metrics_lock);
             jobs_failed++;
             pthread_mutex_unlock(&metrics_lock);
         }
         pthread_mutex_lock(&metrics_lock);
-        jobs_run++;
+        jobs_run += mine;
         pthread_mutex_unlock(&metrics_lock);
         pl_memory_save();
         pthread_rwlock_unlock(&rules_lock);
@@ -3372,9 +3385,8 @@ static void chart(Buf *b, const char *kind, List *l) {
     else pie_chart(b, ps, n);
 }
 
-#include "rest_api.h"
 #undef nfields
-#include "owned_records.h"
+#include "rest_api.h"
 #define nfields (rq->nfields)
 #include "typed_request.h"
 
@@ -3408,8 +3420,9 @@ char *pl_app_piece(const char *kind, List *l) {
         return pl_strdup("");
     }
     if (!strcmp(kind, "websocket denied")) return ws_error(403,"{\"error\":\"Forbidden\"}");
-    if (!strcmp(kind, "rest resource")) return rest_resource((char*)part(l, 0), part(l, 1));
-    if (!strcmp(kind, "rest denied")) { rest_reply(403,"{\"error\":\"Forbidden\"}");return pl_strdup(""); }
+    if (!strcmp(kind, "api reply")) return api_reply(atoi(part(l, 0)), part(l, 1), l->len > 2 ? part(l, 2) : "");
+    if (!strcmp(kind, "api token")) return pl_strdup(api_token() ? "ok" : "");
+    if (!strcmp(kind, "api field")) return api_field(part(l, 0));
     if (!strcmp(kind, "api json")) {
         forced_type = api_json_type;
         const char *data = part(l, 0);

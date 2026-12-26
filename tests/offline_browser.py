@@ -44,7 +44,7 @@ def example_matrix(page, folder, native):
     out = page.locator("#output")
     names = chooser.locator("option").all_text_contents()[1:]
     assert names == [name.replace("_", " ") +
-        ("" if name in RUNNABLE else " (prewritten input preview)" if name == "quiz" else " (virtual-file preview)" if name == "errors" else " (check/explain only)") for name in EXAMPLES], names
+        ("" if name in RUNNABLE else " (with answers written before)" if name == "quiz" else " (with a text file)" if name == "errors" else " (check/explain only)") for name in EXAMPLES], names
     path = folder / "program.eng"
     for index, name in enumerate(EXAMPLES):
         chooser.select_option(str(index))

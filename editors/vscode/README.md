@@ -72,7 +72,7 @@ Deleted files are not included, even if their buffers remain open.
 The server uses the single workspace root supplied by the editor as
 `rootUri`. It checks a fresh workspace snapshot on each request. It skips
 hidden directories, dependency caches, symbolic links, and files that do not
-check. The preview limits a workspace to 256 sources and 512 directories,
+check. A workspace is limited to 256 sources and 512 directories,
 and indexes source files at most 1 MiB each. It does not index new unsaved
 files without an on-disk entry, dynamic calls, or package cache files.
 
@@ -93,7 +93,7 @@ already occurs in code, or the edited project would no longer check or resolve
 the same uses, the editor receives an explicit refusal without edits.
 Strings and comments are unchanged. Unsaved buffers are checked as written.
 
-This preview is deliberately conservative: it requires ordinary local imports
+Renaming is deliberately conservative: it requires ordinary local imports
 and a uniquely referenced function. It does not rename import aliases,
 packages, fields, dynamically dispatched functions or other binding forms.
 Existing alias navigation and references remain available.

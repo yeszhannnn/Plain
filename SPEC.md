@@ -669,7 +669,7 @@ say dune.                                       → book (title: Dune, author: F
 ```
 
 - A kind is described with `a`, `an`, `every` or `each`, the kind's name and `has`. Fields are listed with commas and `and`; `some` before a field's name is dropped (`some notes` is the field `notes`).
-- The types of fields come from use, as for names. A type can be written in brackets after a field: `number`, `decimal`, `exact number`, `text`, `yes/no`, a kind's name, `a list of …`, `a table of …`. A field named like a kind (`a weather has … and a place`, when there is a kind `place`) has that kind. A written type is needed when a field is only read, for example from JSON.
+- The types of fields come from use, as for names. A type can be written in brackets after a field: `number`, `decimal`, `exact number`, `text`, `yes/no`, a kind's name, `a list of …`, `a table of …`. A field named like a kind (`a weather has … and a place`, when there is a kind `place`) has that kind. A written type is needed when a field is only read, for example from JSON: a field read from JSON that no sentence gives a type is an error.
 - Write `an order has an address (required text).` to require an explicit address in every `a new order` constructor, including constructors of derived kinds. Only omitted ordinary fields get defaults. This checks presence, not non-nullness; JSON decoding is unchanged. A valid existing type spelling takes precedence over the marker.
 - `a new book` makes a thing whose omitted ordinary fields start at the zero of their type. After `with` come the first values: `with title "Dune" and year 1965`.
 - `the title of dune` and `dune's title` are the same. If `X of Y` fits both a field and a table, it is an ambiguity error.
@@ -1036,7 +1036,7 @@ The start of a rule may also be `when somebody sends`, `when anyone sends`, `whe
 
 - Names with `their` (`their score`, `their tasks`) are kept for each chat separately. They exist from the start of the program and are the zero of their type for a new person.
 - Names without `their` are shared by everyone.
-- `remember everything in "bot-memory.json".` saves the shared names and all `their …` to a JSON file after each message and loads them at the start. Without it, memory lasts while the program runs. The file is the same for `engc.py run` and for a built program.
+- `remember everything in "bot-memory.json".` saves the shared names and all `their …` to a JSON file after each message and loads them at the start (an app can keep them in PostgreSQL instead: 9.7.6). Without it, memory lasts while the program runs. The file is the same for `engc.py run` and for a built program.
 
 ### 9.5 Replying
 
@@ -1383,7 +1383,7 @@ Screens and taps:
     kept only as digests. Protect the database file and its copies as you would the passwords.
   - What the app does itself can't change `their email` or `their role` then.
   `their email`, `their role` and `the accounts` can be read as usual, and an account's role changed; who is signed in is
-  set by signing in only. Email links can't be combined with owned or workspace records.
+  set by signing in only.
   - **Send confirmation** issues a confirmation link for an unconfirmed address (valid 24 hours).
     **Send reset** issues a reset link for a confirmed address (valid 15 minutes). Both use the same generic
     response, and repeat requests for one purpose are limited to one per minute per account. The response text
@@ -1412,7 +1412,7 @@ Parts of a screen (`show a …`); each text may be joined with `and then` from a
 | `show a title T` | a small title over a group of parts |
 | `say T`, `show T` | a line of text |
 | `show a card with A, B and C` | a card: A large on the first line, the others under it (with three or more, the last on the right in the accent color) |
-| `show a table of their shards with the columns name, zone and iops as "IOPS"` | a table of a list of things: a column for each field named (with an ending if it has one: `iops with thousands separators`), titled with the field's name (`shardId` is "Shard id") or the words after `as`; numbers on the right. A click on a column's title sorts by it (a second click, the other way), and a table of more than 5 rows gets a search box. On a phone a wide table scrolls sideways. |
+| `show a table of their shards with the columns name, zone and iops as "IOPS"` | a table of a list of things: a column for each field named (with an ending if it has one: `iops with thousands separators`), titled with the field's name (`shardId` is "Shard id") or the words after `as`; numbers on the right. A click on a column's title sorts by it (a second click, the other way), and a table of more than 5 rows gets a search box. A condition shows some of the list: `show a table of the shards where the state of the shard is "Healthy" with the columns …`. On a phone a wide table scrolls sideways. |
 | `show a roster of their shards with the columns name and zone, opening the "Shard" screen` | a list, rather than a table, of the requested fields. Sort and search work like a table. The optional screen opens the selected record by its route. Large lists and tables window their visible rows and use the same record identity across sorting and scrolling. |
 | `show a progress ring of X out of Y with the label T` | a ring filled X / Y (empty below 0, full above Y), with X, "/ Y" and the label beside it |
 | `show T as a badge` | T in a small colored pill with a dot, colored as the app says (above); also a line of a card (`show a card with the name of s, the state of s as a badge`) and a column of a table (`state as a badge`) |
@@ -1745,7 +1745,7 @@ described in 9.9 and refuses uploads if the decoder is unavailable.
 page sends, the others in the room hear, and nothing is kept. The address begins with `/ws/` and is written out. In an app with
 accounts only someone signed in can join, and `… at "/ws/desk" for "operator".` lets in only that role; a page whose visitor
 signs in or out, or whose account changes, has to join again. Rooms work over HTTPS and behind a proxy
-(`PLAIN_PUBLIC_ORIGIN`). They can't be in an app with owned or workspace records. Screens that show what the app keeps are
+(`PLAIN_PUBLIC_ORIGIN`). Screens that show what the app keeps are
 live without a room. See [WebSocket rooms](docs/websocket-rooms.md) for the script, the limits and the reasons a connection ends.
 
 #### An app's JSON API
@@ -1787,42 +1787,60 @@ are not added, and `/api` and `/openapi.json` keep their existing aggregate beha
 
 Choose distinct named values for the wire formats, projecting them from the same app data
 as needed. Plain does not redirect, negotiate versions or convert one version's data to
-the other. A session resource under a version prefix retains its independent path, methods
-and access checks; the version declaration does not add authorization or expose stored data.
+the other. A list served under a version prefix keeps its own methods and access checks; the version
+declaration does not add authorization or expose stored data.
 See `examples/apps/versioned-orders.eng`.
 
-#### Session JSON resources
+#### A list others can read and change
 
-Declare each resource once at the top level of an app:
+```text
+an order has a code (text), a courier, a parcel count (number) and a note (text or nothing).
+the app serves "/api/orders" for an order in the orders by its code.
+```
 
-    the app serves "/api/order" as a resource.
-    the app serves "/api/review" as a resource for "operator".
+This is the same sentence that gives a screen to one thing of a list, for programs instead of people. The list is one the app
+keeps (`the orders`, in a database or not) or each visitor's own (`their orders`); the field after `by its` is different for
+each thing and makes its address.
 
-A declaration creates one initially absent JSON object at a fixed API path for each visitor session. It
-does not create a database table or a public collection. With accounts enabled, every operation requires
-a signed-in account. An optional role requires a role declared by that app and uses the current
-account role at request time. Apps without accounts use their ordinary isolated visitor sessions. Pass
-the visitor cookie and the X-Plain-CSRF response token as a request header on every write; query and
-form fields are not accepted as tokens for resources. Existing read-only JSON reply declarations keep
-their behavior.
-
-| Method | Success | Effect |
+| Request | Success | What it does |
 | --- | --- | --- |
-| GET | 200 JSON | Read the current object. |
-| POST | 201 JSON, Location | Create only when absent; an existing object returns 409. |
-| PUT | 200 JSON | Replace the full existing object. |
-| PATCH | 200 JSON | Replace or add the supplied top-level fields; omitted fields are untouched. Nested values replace as a whole; null is a value, not a deletion command. |
-| DELETE | 204, empty body | Remove the existing object. |
+| `GET /api/orders` | 200, a JSON list | reads the list |
+| `POST /api/orders` | 201, the new order, `Location` | adds one |
+| `GET /api/orders/A-12` | 200, the order | reads one |
+| `PUT /api/orders/A-12` | 200, the order | gives it all its fields again |
+| `PATCH /api/orders/A-12` | 200, the order | changes the fields that are sent |
+| `DELETE /api/orders/A-12` | 204 | removes it |
 
-A missing object returns 404 for GET, PUT, PATCH or DELETE. Unauthorized requests return 403;
-unsupported methods on a resource return 405 with Allow. POST, PUT and PATCH require
-application/json and a JSON object. The maximum encoded object is 65,536 bytes, with at most
-128 top-level fields and 32 levels of nesting. Malformed objects (including duplicate top-level names,
-unpaired Unicode surrogates or U+0000 strings) return 400, the wrong media type returns 415, and an
-oversized body or merged result returns 413. A refused write leaves the resource unchanged. Generated
-OpenAPI describes the methods, media types, headers and documented responses. Use a concrete path,
-not parameters or wildcards. Database-backed collections and generated IDs are not provided by this
-resource declaration.
+Which of them someone can reach is a condition, the same as for a screen. A thing that doesn't meet it isn't there for them
+(404 and not in the list), and nobody can add one that doesn't meet it or change one so that it no longer does (403, nothing
+changes):
+
+```text
+the app serves "/api/orders" for an order in the orders where the courier of the order is their email by its code.
+```
+
+The condition can be anything a condition can be, a function included, so one app can hold several organizations: see
+[examples/apps/teams-api.eng](examples/apps/teams-api.eng), where the orders of a team are open to its members.
+
+Who may use an address is said like who may open a screen. In an app with accounts everyone signed in can, unless it says
+otherwise; `use` is reading and changing, `change` only changing. It works for `the app answers "/api/…"` too:
+
+```text
+only someone whose role is "admin" can use "/api/all-orders".
+only someone whose role is "admin" can change "/api/prices".
+```
+
+- What is sent is a JSON object with the fields of the kind (spaces are underscores: `parcel_count`), checked before anything
+  changes. A field of another type, an unknown one, a missing one (except in `PATCH`, and except one that may be nothing) or an
+  empty or changed address field gives 400 with its name: `{"error":"Invalid request field","in":"body","field":"parcel_count"}`.
+- 409 says that the address is taken, or that a unique index of the database refuses the row. 413 is for over 65,536 bytes, 415
+  for another media type, 405 (with `Allow`) for another method.
+- A write needs the visitor's cookie and, in the `X-Plain-CSRF` header, the token that every answer brings in the same header.
+- The things have fields and are of one kind, not one of several. The changes go where the app's other changes go: they are
+  saved the same way and open screens show them by themselves.
+- `/openapi.json` describes the addresses, the fields and the answers.
+
+See [examples/apps/orders-api.eng](examples/apps/orders-api.eng).
 
 #### Checked JSON POST rules
 
@@ -1839,8 +1857,7 @@ present. Kinds are flat, nonempty and not inherited or sums. Every field must ha
 `number`, `text` or `yes/no`. Spaces in field names become underscores on the wire. Each template
 placeholder needs one path field; query and path names must be distinct. All fields are required and
 an unlisted query or body field is refused. Checked routes cannot overlap another POST, an any-method rule
-or a generated session resource, owned-record, or workspace record API. They do not change routing for
-other verbs or version APIs.
+or a list the app serves. They do not change routing for other verbs or version APIs.
 
 The client first obtains a visitor cookie and the X-Plain-CSRF token, then sends it as a header with
 application/json. If the app has accounts, the caller must be signed in. Append `for "operator"` to require
@@ -1848,7 +1865,7 @@ a declared role, checked on the server before validation. Path and query values 
 with UTF-8 percent escapes; duplicate query names are refused. A number is an optional minus sign and
 at most 18 decimal digits without leading zeroes (0 and -0 are allowed). A yes/no query or path value is
 `true` or `false`. JSON uses actual numbers, strings and booleans; quoted numbers, exponents, decimals,
-and null do not coerce. JSON has the same size and well-formedness limits as session resources.
+and null do not coerce. JSON has at most 65,536 bytes, 128 fields and 32 levels of nesting.
 
 An invalid field returns HTTP 400 with e.g. `{"error":"Invalid request field","in":"body","field":"parcels"}`.
 The server does not run the POST body. Wrong media is 415, oversized JSON is 413, and access or CSRF denial
@@ -1862,110 +1879,7 @@ contract; the x-plain-integer-token extension records the lexical restriction no
 JSON Schema numeric validation. The handler's own response is not inferred. See
 `examples/apps/typed-order.eng` for a successful insert and the HTTP acceptance test for error examples.
 
-#### Owner-bound records
-
-A signed-in account can see and update its own records across the list, card, form and API. For example:
-
-```text
-the app has accounts with the roles "admin" and "courier".
-the app keeps orders.
-the app serves "/api/orders" as owned "orders" keyed by "code" owned by "courier" editing "status" for "courier".
-an order has a code, a courier and a status.
-add a new order with code "A1", courier "ana@example.com" and status "ready" to the orders.
-```
-
-This bounded form protects one shared in-memory list of flat text records. Seed at least one record with
-all fields as literal texts at startup. Use lowercase field names, a distinct immutable key and owner field,
-one editable text field, and nonempty owners matching the normalized account email. Keys are unique and
-use 1-64 ASCII letters, digits, underscores or dashes. At most 4096 records are served. Optional
-`for "courier"` further requires the current account role. Signing in is always required.
-
-- Lists live at `/owned/orders` (HTML) and `/api/orders` (JSON). A record card and its JSON use
-  the same address followed by the key. The app trusts only the session's current account and the
-  requested path key; another account's record is omitted from lists and returns 404 on direct access.
-- The card's form and the JSON PATCH both update only the named UTF-8 text field (up to 4096 bytes),
-  never its key or owner. Forms need the session's CSRF token in the request body; PATCH requires
-  `X-Plain-CSRF` in the header and exactly the editable property in an application/json object.
-  Failed requests leave the record unchanged. No generated create, replace, delete, role override,
-  database-backed ownership or tenant support.
-- Keep the protected list out of the application's ordinary screens, commands, APIs and aliases;
-  only startup seeding and the generated routes may use it. The compiler reserves their email and role
-  for built-in accounts on apps that opt in. Link to the generated list by its literal URL.
-  Ordinary accounts, legacy screens and session resources are unchanged in apps without this policy.
-
-#### Workspace-scoped owned records
-
-An owned list can opt into active workspaces by adding
-`in workspace field "organization" "alex@example.com,north,courier,PLAIN_WORKSPACE_TOKEN_ALEX_NORTH;alex@example.com,south,reader,PLAIN_WORKSPACE_TOKEN_ALEX_SOUTH"`
-after its required `for "courier"` clause. The second text is a semicolon-separated table of
-normalized email, workspace ID, role and deployment environment variable. Roles must be declared
-in the app. Use a distinct variable for each membership and provision each with a distinct random
-secret (32-128 ASCII letters, digits, underscores or dashes; generate at least 128 entropy bits).
-Never put secrets in source, URLs, or logs. A missing, malformed or duplicated configured secret
-does not authorize a switch. Use HTTPS outside localhost. Distribute secrets out of band.
-The authenticated account's claimed email alone is not membership proof.
-
-Use a fourth immutable text field to mark each record's workspace. Its owner must be an authored
-member of that workspace. The same record number is valid in different workspaces, not twice in
-one. A signed-in visitor must select a workspace before generated reads and writes. The list, card and
-API still enforce per-record ownership. Reading needs active membership; writing also requires the
-workspace membership's role named by `for`. This role does not change the app's original account
-role or legacy routes. A read-only card omits the edit form.
-
-- Link to `/workspace` for the browser switch form. JSON clients obtain active context with
-  `GET /workspace` and switch by posting URL-encoded `value` (workspace ID), `proof` (secret),
-  and `_csrf` (token from the current session). The switch returns the active workspace, role and
-  a new opaque epoch, even when reselecting the same workspace. No keys for other memberships
-  are listed before a proof. A sign-out or new sign-in makes the previous workspace inactive.
-  Browser form tokens are bound to the current epoch. API PATCH needs that same epoch in
-  `X-Plain-Workspace` in addition to its normal CSRF header. Stale forms and PATCHes cannot
-  accidentally edit a same-number record in another workspace.
-- Subscribe with EventSource to `/workspace/events/{epoch}`. This is a finite reconnecting SSE
-  endpoint: it emits a change indication only if the authenticated owner's visible workspace
-  snapshot differs from `Last-Event-ID`, and closes each response. It does not include record
-  contents or use the global page-change counter. Each reconnect authorizes the current
-  session and epoch; the previous epoch stops with 409. Close the old EventSource before
-  switching and discard callbacks bearing the previous client generation. A notification
-  already received for the old workspace cannot be recalled. This is a refresh signal, not a
-  durable event queue or a promise to deliver every intermediate edit.
-
-This mode is one bounded literal in-memory collection with one editable text field. It does not
-alter stock account signup, provision user accounts, transfer identities, migrate database rows, or
-isolate arbitrary custom handlers, storage, WebSockets or deployment-wide operational metrics.
-It cannot be combined with the shared PostgreSQL app memory.
-
-#### Durable workspace statuses with a shared local Redis cache
-
-The workspace mode above can opt into a SQLite-backed editable field. Run copies of the same
-compiled app with `PLAIN_WORKSPACE_DATABASE` set to one absolute SQLite filename on the same
-machine's local filesystem and `PLAIN_WORKSPACE_NAMESPACE` set to a deployment ID (1-64 ASCII
-letters, digits, dashes or underscores). The namespace identifies one application's data lineage;
-do not reuse it for a different app or authorization policy. Keep the database writable by the
-service, protected from others, and back it up normally. With the database variable unset, the
-ordinary in-memory workspace behavior is unchanged. Configure the database and the same namespace
-on every peer; only the Redis endpoint may differ or be disabled.
-
-An optional `PLAIN_WORKSPACE_REDIS` selects the existing Linux Redis endpoint format (local Unix
-socket or 127.0.0.1 TCP); `PLAIN_WORKSPACE_REDIS_PASSWORD` supplies optional AUTH. Leave the endpoint
-unset to serve from SQLite without Redis. The cache uses a fixed 30-second TTL and short bounded
-Redis operations. Never give a requester access to the deployment variables, SQLite file or Redis
-service. For a local demonstration use [Workspace Dispatch](examples/workspaces/dispatch.eng).
-
-Workspace membership, current session/epoch, record ownership and any edit role are enforced before
-the relevant cached record can be read or written. The authored rows define immutable identity and
-initial values. Only the editable text persists; at most 64 authored records are supported in this
-mode. Each authorized read verifies the SQLite revision and digest before using a Redis value.
-Namespaces include the application route, workspace, authenticated owner, record key and committed
-revision. A successful SQLite write commits the value and fresh revision together, then attempts
-to delete the previous Redis key. Readers cannot use the old generation even if invalidation fails
-or an earlier read races to refill it. A bad cache value, Redis failure or disabled Redis falls back
-to SQLite. A failed or silently ignored SQLite write is not reported as successful and does not
-invalidate the previous cache entry. If authoritative SQLite data is unavailable, a relevant request
-returns an error instead of serving the seed or trusting Redis alone.
-
-This is a bounded same-host deployment mode for the generated list, card, API and workspace event
-snapshots. It does not isolate other SQLite queries, persist or replicate authentication state,
-support cross-host SQLite, or combine with the separate shared PostgreSQL preview.
+#### The visitor's time zone
 
 An app's browser supplies its IANA time zone in the `plain_tz` cookie. In a request,
 `their time zone` is that zone as text, or `"UTC"` when the cookie is missing or its zone is unavailable.
@@ -1991,13 +1905,22 @@ every monday at 09:00, set weekly count to 0.
 - Work on a schedule has no visitor and answers no one: `their …`, `reply`, the form, `go to` and commands that use them are compile errors in it. It can change what the app keeps for everyone (`the app keeps shards`), files and databases. It runs alone, like a rule that changes what visitors share (9.7), and what it changed is saved after it (`remember everything in`).
 - `say` writes to the program's output (a log). A run that fails is reported on the error output with its line, and the next run comes as usual.
 
-### 9.7.6 Shared native app memory
+### 9.7.6 Several copies of one app
 
-A native Linux app with kept lists can opt in with one literal PostgreSQL URI
-for both its kept lists and its memory sentence. This shares sessions and live
-notifications and serializes checked kept changes between equivalent app
-instances. See [Shared PostgreSQL app memory](docs/shared-postgresql.md) for limits
-and deployment requirements. Local-file and standalone SQL behavior do not change.
+```plain
+the app keeps orders in the database the setting "DATABASE_URL".
+remember everything in the setting "DATABASE_URL".
+```
+
+- `remember everything in` a PostgreSQL address (or a setting that holds one) keeps the shared names and every visitor's
+  `their …` in that database instead of a file, so several copies of a built app work on the same data. It is for apps and
+  sites; the lists the app keeps have to be in the same database, else it is a compile error.
+- A rule is one transaction: if it fails, nothing of it stays, the program's own queries on that database included.
+  Rules that change only `their …` or nothing run at the same time on all copies; a rule that changes what is shared runs
+  alone on all of them. Work on a schedule runs once for each due time, on one of the copies, and `every N …` counts from
+  1970-01-01 00:00 UTC, so that the copies agree on the time.
+- Screens open on one copy hear of changes made on another within about a second. Uploads have to be in S3 storage.
+- [Several copies of one app](docs/shared-postgresql.md) describes new versions, the tables and the limits.
 
 #### Local development reload
 
@@ -2120,8 +2043,7 @@ the app declares a unique index for "orders" on "organization" and "number".
 - An app can declare unique indexes for several lists. When a rule or a job ends, every list it changed is written
   in one transaction (one for each database file). If the database refuses, the rule's changes in memory are taken
   back before another rule can see them. Other effects, including authored SQL, files, and network calls, are **not**
-  undone. Indexes are not combined with owned record routes (including workspaces and their caches), mutable
-  generated resources or checked POST rules.
+  undone. Indexes are not combined with checked POST rules.
   Declaring an index does not share SQLite app memory across processes.
 
 See [the orders app](examples/database_indexes/orders.eng) for a complete example.

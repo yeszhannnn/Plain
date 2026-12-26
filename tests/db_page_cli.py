@@ -1,4 +1,4 @@
-"""05.10 paired actual CLI/HTTP regression; uses a temporary 100k-row database."""
+"""Pages of a big table in both compilers; uses a temporary 100k-row database."""
 from contextlib import closing
 from queue import Queue
 from threading import Thread
@@ -120,9 +120,6 @@ def stock_controls(compiler,root):
         assert p.returncode!=0 and reason in p.stderr and not p.stdout,p
     reject(page.replace("orders.db","postgresql://localhost/synthetic"),"database pathname")
     reject('remember everything in "postgresql://localhost/synthetic".\n'+APP.read_text(),
-           "outside scoped storage")
-    workspace=(ROOT/"examples"/"workspaces"/"dispatch.eng").read_text()
-    reject(workspace+'\nwhen someone opens "/pages"\n  '+page+'\n  reply rows.\nthat\'s all.\n',
            "outside scoped storage")
     path.write_text('run the query "SELECT 1" on "postgresql://localhost/synthetic" and remember the rows as rows.\nsay rows.\n')
     ir=cmd(compiler,"ir",str(path),cwd=root)

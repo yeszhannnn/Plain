@@ -76,6 +76,22 @@ typedef struct {
     void *addr;
 } Global;
 
+/* memory in PostgreSQL (postgres_shared.h): only in a program that uses a database */
+int pl_shared_active(void) __attribute__((weak));
+int pl_shared_open(void) __attribute__((weak));
+void pl_shared_begin(int) __attribute__((weak));
+void pl_shared_abort(void) __attribute__((weak));
+void pl_shared_commit(void) __attribute__((weak));
+int pl_shared_state(const char *, int64_t *, int64_t *, char *, int) __attribute__((weak));
+char *pl_shared_names(void) __attribute__((weak));
+char *pl_shared_visitor(long long, int) __attribute__((weak));
+void pl_shared_keep_visitor(long long, long long, const char *) __attribute__((weak));
+void pl_shared_keep_names(const char *, const char *, const char *, int64_t *, int64_t *, int) __attribute__((weak));
+char *pl_shared_rows(const char *) __attribute__((weak));
+void pl_shared_rows_are(const char *, const char *) __attribute__((weak));
+void pl_shared_job_failed(void) __attribute__((weak));
+void pl_shared_web_key(const char *, int64_t) __attribute__((weak));
+
 /* Each visitor's (or chat's) values. Rules of a site run in several threads, each for one visitor at a time:
    the list of visitors is changed under a lock, and a thread keeps the visitor it works for. */
 static User **users;
@@ -133,8 +149,12 @@ static User *user(long long chat) {
     return u;
 }
 
+/* the visitor a rule works for, when the memory is in PostgreSQL: as they are, and as they were when it began */
+typedef struct { User now; long long chat; const char *names; } SharedVisitor;
+static _Thread_local SharedVisitor *shared_visitor;
+
 void *pl_user_slot(int k) {
-    if (!cur_user) cur_user = user(cur_chat);
+    if (!cur_user) cur_user = pl_shared_open && pl_shared_open() ? &shared_visitor->now : user(cur_chat);
     return &cur_user->cells[k];
 }
 
@@ -150,6 +170,10 @@ void pl_use_user(long long id) {
 }
 /* start a new visit: the visitor's values move to a new id (web.c gives it a new cookie) */
 void pl_move_user(long long id) {
+    if (pl_shared_open && pl_shared_open()) {   /* its row moves when the rule ends */
+        shared_visitor->now.chat = cur_chat = id;
+        return;
+    }
     pthread_mutex_lock(&users_lock);
     User *u = find(cur_chat);
     if (u) {
@@ -176,27 +200,38 @@ static void global_set(const Global *g, int64_t v) {
     else *(int64_t *)g->addr = v;
 }
 
+static void write_globals(Buf *b) {
+    buf_putc(b, '{');
+    for (int k = 0; k < nglobals; k++) {
+        if (k) buf_puts(b, ", ");
+        json_text(b, globals[k].name);
+        buf_puts(b, ": ");
+        pl_json_write(b, global_get(&globals[k]), globals[k].desc);
+    }
+    buf_putc(b, '}');
+}
+
+static void write_user(Buf *b, const User *u) {
+    buf_putc(b, '{');
+    for (int k = 0; k < nslots; k++) {
+        if (k) buf_puts(b, ", ");
+        json_text(b, slot_names[k]);
+        buf_puts(b, ": ");
+        pl_json_write(b, u->cells[k], slot_descs[k]);
+    }
+    buf_putc(b, '}');
+}
+
 static char *memory_image(void) {
     Buf b = {0};
-    buf_puts(&b, "{\"globals\": {");
-    for (int k = 0; k < nglobals; k++) {
-        if (k) buf_puts(&b, ", ");
-        json_text(&b, globals[k].name);
-        buf_puts(&b, ": ");
-        pl_json_write(&b, global_get(&globals[k]), globals[k].desc);
-    }
-    buf_puts(&b, "}, \"users\": {");
+    buf_puts(&b, "{\"globals\": ");
+    write_globals(&b);
+    buf_puts(&b, ", \"users\": {");
     for (int u = 0; u < nusers; u++) {
         char tmp[32];
-        snprintf(tmp, sizeof tmp, "%s\"%lld\": {", u ? ", " : "", users[u]->chat);
+        snprintf(tmp, sizeof tmp, "%s\"%lld\": ", u ? ", " : "", users[u]->chat);
         buf_puts(&b, tmp);
-        for (int k = 0; k < nslots; k++) {
-            if (k) buf_puts(&b, ", ");
-            json_text(&b, slot_names[k]);
-            buf_puts(&b, ": ");
-            pl_json_write(&b, users[u]->cells[k], slot_descs[k]);
-        }
-        buf_putc(&b, '}');
+        write_user(&b, users[u]);
     }
     buf_puts(&b, "}}");
     return buf_take(&b);
@@ -208,38 +243,28 @@ static void save(void) {
         fprintf(stderr, "I can't save the memory to \"%s\".\n", persist_path);
 }
 
-int pl_shared_active(void) __attribute__((weak));
-char *pl_shared_image(const char *, int64_t *, int64_t *, char *, int) __attribute__((weak));
-int64_t pl_shared_commit(const char *, int64_t, const char *, const char *, int) __attribute__((weak));
-void pl_shared_web_key(const char *, int64_t) __attribute__((weak));
-
-static const char *shared_shape;
-static _Thread_local int64_t shared_revision;
-static char shared_secret[65];
-
-static void restore_memory(const char *image, int replace) {
-    J *root = jparse(image);
-    J *gs = jget(root, "globals"), *us = jget(root, "users");
-    if (replace && (!gs || gs->type != J_OBJ || !us || us->type != J_OBJ)) {
-        jfree(root);
-        pl_fail_kind("database", "Invalid shared PostgreSQL app memory.");
-    }
-    if (replace) {
-        users = NULL;
-        nusers = capusers = index_cap = 0;
-        index_of = NULL;
-        cur_user = NULL;
-    }
+static void read_globals(J *gs) {
     for (int k = 0; k < nglobals; k++) {
         J *v = jget(gs, globals[k].name);
         if (v) global_set(&globals[k], pl_json_read(v, globals[k].desc));
     }
+}
+
+static void read_user(J *names, User *u) {
+    for (int k = 0; k < nslots; k++) {
+        J *v = jget(names, slot_names[k]);
+        if (v) u->cells[k] = pl_json_read(v, slot_descs[k]);
+    }
+}
+
+static void restore_memory(const char *image) {
+    J *root = jparse(image);
+    J *us = jget(root, "users");
+    read_globals(jget(root, "globals"));
     for (int u = 0; us && us->type == J_OBJ && u < us->len; u++) {
         int64_t chat;
-        if (replace || !pl_match_int(us->keys[u], &chat)) {
-            /* Restore canonical secure 62-bit visitor IDs even from local memory.
-             * Keep accepting the existing authored-number range (including older
-             * signed chat IDs) for local storage. Shared memory stays canonical. */
+        if (!pl_match_int(us->keys[u], &chat)) {
+            /* A visitor's number has up to 19 digits; Plain's own whole numbers are read up to 18. */
             const char *id = us->keys[u];
             if (id[0] < '1' || id[0] > '9' || id[strspn(id, "0123456789")]) continue;
             char *end;
@@ -248,53 +273,159 @@ static void restore_memory(const char *image, int replace) {
             if (errno || *end || parsed <= 0 || parsed > 0x3FFFFFFFFFFFFFFFLL) continue;
             chat = parsed;
         }
-        User *usr = user(chat);
-        for (int k = 0; k < nslots; k++) {
-            J *v = jget(us->items[u], slot_names[k]);
-            if (v) usr->cells[k] = pl_json_read(v, slot_descs[k]);
-        }
+        read_user(us->items[u], user(chat));
     }
     jfree(root);
 }
 
-void pl_memory_shared_load(void) {
-    int64_t live;
-    char secret[65];
-    const char *image = pl_shared_image(shared_shape, &shared_revision, &live, secret, 0);
-    if (memcmp(secret, shared_secret, sizeof secret))
-        pl_fail_kind("database", "The shared PostgreSQL session key changed; restart this instance.");
-    restore_memory(image, 1);
+/* ── memory in PostgreSQL ── */
+
+static const char *shared_shape;                /* the names and their types: another version of the app has another one */
+static char shared_key[65];                     /* of the form tokens */
+static int64_t shared_revision = -1;            /* what this copy's names are; -1: they have to be read again */
+static const char *shared_names;                /* the names as JSON at that revision */
+static Global *shared_lists;                    /* the lists the app keeps, by their tables */
+static int nshared_lists;
+
+void pl_shared_list(const char *table, const char *desc, void *addr) {
+    shared_lists = GC_REALLOC(shared_lists, (size_t)(nshared_lists + 1) * sizeof *shared_lists);
+    shared_lists[nshared_lists++] = (Global){table, desc, addr};
 }
 
-int64_t pl_memory_shared_commit(int notify) {
-    return pl_shared_commit(shared_shape, shared_revision, memory_image(), shared_secret, notify);
+static const char *names_json(void) {
+    Buf b = {0};
+    write_globals(&b);
+    return buf_take(&b);
+}
+
+static void read_shared(int64_t revision) {
+    shared_revision = -1;                       /* if reading fails halfway, the next rule reads again */
+    char *names = pl_shared_names();
+    if (names) {
+        J *root = jparse(names);
+        read_globals(root);
+        jfree(root);
+    }
+    for (int k = 0; k < nshared_lists; k++) {
+        const Global *g = &shared_lists[k];
+        char *rows = pl_shared_rows(g->name);
+        if (*rows) {
+            J *root = jparse(rows);
+            global_set(g, pl_json_read(root, g->desc));
+            jfree(root);
+        }
+        Buf b = {0};
+        pl_json_write(&b, global_get(g), g->desc);
+        pl_shared_rows_are(g->name, buf_take(&b));
+    }
+    shared_names = names_json();
+    shared_revision = revision;
+}
+
+/* A rule begins (kind: pl_rules_lock); -1 is work on a schedule, which has no visitor. 0: this copy's names are old and
+ * may_read is not given, so it has to begin again, alone on this copy. */
+int pl_memory_begin(int kind, int may_read) {
+    int64_t revision, live;
+    char key[65];
+    pl_shared_begin(kind == 2 || kind < 0);
+    pl_shared_state(shared_shape, &revision, &live, key, 0);
+    if (revision != shared_revision) {
+        if (!may_read) { pl_shared_abort(); return 0; }
+        read_shared(revision);
+    }
+    if (kind < 0) return 1;
+    SharedVisitor *v = shared_visitor;
+    if (!v) {                                   /* one for each thread, for ever */
+        v = shared_visitor = GC_MALLOC_UNCOLLECTABLE(sizeof *v);
+        v->now.cells = GC_MALLOC_UNCOLLECTABLE((size_t)(nslots ? nslots : 1) * sizeof(int64_t));
+    }
+    v->now.chat = v->chat = cur_chat;
+    for (int k = 0; k < nslots; k++) v->now.cells[k] = pl_zero_slot(slot_descs[k]);
+    char *names = pl_shared_visitor(cur_chat, kind > 0);
+    if (names) {
+        J *root = jparse(names);
+        read_user(root, &v->now);
+        jfree(root);
+    }
+    cur_user = &v->now;
+    if (kind > 0) {
+        Buf b = {0};
+        write_user(&b, &v->now);
+        v->names = buf_take(&b);
+    }
+    return 1;
+}
+
+/* The rule ended well. Gives the change open screens should have heard of (notify: this rule made one), or -1. */
+int64_t pl_memory_commit(int kind, int notify) {
+    int64_t revision = shared_revision, live = -1;
+    const char *names = NULL;
+    if (kind > 0) {
+        Buf b = {0};
+        SharedVisitor *v = shared_visitor;
+        write_user(&b, &v->now);
+        const char *now = buf_take(&b);
+        if (v->chat != v->now.chat || strcmp(now, v->names)) pl_shared_keep_visitor(v->chat, v->now.chat, now);
+    }
+    if (kind == 2 || kind < 0) {
+        names = names_json();
+        if (!strcmp(names, shared_names)) names = NULL;
+        shared_revision = -1;                   /* until it is saved */
+        pl_shared_keep_names(shared_shape, names, shared_key, &revision, &live, notify);
+    }
+    pl_shared_commit();
+    if (names) shared_names = names;
+    if (kind == 2 || kind < 0) shared_revision = revision;
+    cur_user = NULL;
+    return live;
+}
+
+/* It failed: nothing of it stays, here or in the database. */
+void pl_memory_abort(int kind) {
+    if (kind < 0) pl_shared_job_failed();
+    else pl_shared_abort();
+    if (kind == 2 || kind < 0) shared_revision = -1;
+    cur_user = NULL;
+}
+
+const char *pl_memory_shape(void) { return shared_shape; }
+
+static void start_shared(void) {
+    Buf shape = {0};
+    for (int k = 0; k < nglobals; k++) {
+        json_text(&shape, globals[k].name);
+        json_text(&shape, globals[k].desc);
+    }
+    for (int k = 0; k < nshared_lists; k++) {
+        json_text(&shape, shared_lists[k].name);
+        json_text(&shape, shared_lists[k].desc);
+    }
+    for (int k = 0; k < nslots; k++) {
+        json_text(&shape, slot_names[k]);
+        json_text(&shape, slot_descs[k]);
+    }
+    shared_shape = buf_take(&shape);
+    int64_t revision = -1, live = 0;
+    int found = pl_shared_state(shared_shape, &revision, &live, shared_key, 1);
+    if (found) read_shared(revision);
+    else {
+        unsigned char raw[32];
+        pl_random_bytes(raw, sizeof raw);
+        for (size_t k = 0; k < sizeof raw; k++) snprintf(shared_key + 2 * k, 3, "%02x", raw[k]);
+    }
+    const char *names = names_json();
+    pl_shared_keep_names(shared_shape, found == 1 ? NULL : names, shared_key, &revision, &live, 0);
+    pl_shared_commit();
+    shared_names = names;
+    shared_revision = revision;
+    pl_shared_web_key(shared_key, live);
 }
 
 void pl_persist(const char *path, const Global *table, int n) {
     globals = table;
     nglobals = n;
     if (pl_shared_active && pl_shared_active()) {
-        Buf shape = {0};
-        for (int k = 0; k < n; k++) {
-            json_text(&shape, table[k].name);
-            json_text(&shape, table[k].desc);
-        }
-        for (int k = 0; k < nslots; k++) {
-            json_text(&shape, slot_names[k]);
-            json_text(&shape, slot_descs[k]);
-        }
-        shared_shape = buf_take(&shape);
-        int64_t live;
-        shared_revision = -1;
-        const char *image = pl_shared_image(shared_shape, &shared_revision, &live, shared_secret, 1);
-        if (image) restore_memory(image, 1);
-        else {
-            unsigned char raw[32];
-            pl_random_bytes(raw, sizeof raw);
-            for (size_t k = 0; k < sizeof raw; k++) snprintf(shared_secret + 2*k, 3, "%02x", raw[k]);
-        }
-        live = pl_memory_shared_commit(0);
-        pl_shared_web_key(shared_secret, live);
+        start_shared();
         return;
     }
     persist_path = pl_strdup(path);
@@ -305,7 +436,7 @@ void pl_persist(const char *path, const Global *table, int n) {
     size_t got;
     while ((got = fread(chunk, 1, sizeof chunk, f)) > 0) buf_put(&b, chunk, got);
     fclose(f);
-    restore_memory(b.p ? b.p : "", 0);
+    restore_memory(b.p ? b.p : "");
 }
 
 /* ── the bot loop ── */

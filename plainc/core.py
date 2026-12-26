@@ -568,6 +568,12 @@ def walk_stmts(body):
             yield from walk_stmts(s.sig.body)
 
 
+def remembers_in_postgres(s):
+    """remember everything in "postgresql://...", or in the setting "DATABASE_URL" """
+    return isinstance(s, Persist) and (isinstance(s.path, Builtin) and s.path.name == "setting" or
+                                       isinstance(s.path, Text) and s.path.value.startswith(("postgresql://", "postgres://")))
+
+
 def stored_lists(prog):
     """The lists kept in a database by themselves (the app keeps shards in the database "ops.db"): remember
     everything leaves them to the database."""

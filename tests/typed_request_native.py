@@ -27,7 +27,8 @@ def check(frontend, where, secured):
         source = source.replace("A warehouse", 'The app has accounts with the roles "operator" and "member".\n\nA warehouse')
         source = source.replace('and body "order".', 'and body "order" for "operator".')
     else:
-        source += '\nThe app serves "/api/cart" as a resource.\n'
+        source += '\nA cart has an id (text) and parcels (number).\nWhen someone opens the app, set their carts to an empty list.\n' \
+                  'The app serves "/api/carts" for a cart in their carts by its id.\n'
     with launch(frontend, source, where) as port:
         client = Client(port)
         code, _, spec = client.call("GET", "/openapi.json")
@@ -54,9 +55,7 @@ def check(frontend, where, secured):
             assert member.call("POST", GOOD, BODY)[0] == 403
             assert member.call("POST", GOOD, b"malformed")[0] == 403
         else:
-            assert document["paths"]["/api/cart"]["post"]["requestBody"]["content"]["application/json"]["schema"] == {
-                "type":"object","additionalProperties":True}
-            assert client.call("POST", "/api/cart", b'{"parcels":"untyped still works"}')[0] == 201
+            assert client.call("POST", "/api/carts", b'{"id":"c","parcels":2}')[0] == 201
         assert rows(where) == []
         bad = [
             (GOOD, b'{"reference":"parcel","parcels":"3"}', "body", "parcels"),
@@ -113,22 +112,15 @@ def frontend_parity():
             (SOURCE.replace('body "order".', 'body "order" for "operator".'), b"role must be declared"),
             (SOURCE + '\nwhen someone posts to "/api/orders/12", reply "shadow".\n',
              b"exactly one matching ordinary POST rule"),
-            (SOURCE + '\nthe app serves "/api/orders/12" as a resource.\n',
-             b"cannot overlap a generated resource"),
+            (SOURCE + '\na cart has an id (text).\nwhen someone opens the app, set their carts to an empty list.\n'
+             'the app serves "/api/orders" for a cart in their carts by its id.\n', b'"/api/orders/{_key}" already has a rule'),
         ]
-        owners = (ROOT / "examples/owners/dispatch.eng").read_text()
-        cases.append((owners + """
-a parcel has a parcels (number).
-a warehouse has a warehouse (number).
-the app checks "/api/orders/{warehouse}" with path "warehouse" query "" and body "parcel".
-when someone posts to "/api/orders/{warehouse}", reply "this must not shadow an owner route".
-""", b"cannot overlap a generated owned record route"))
         for bad, problem in cases:
             path.write_text(bad)
             code, out, err = both("check", path)
             assert code != 0 and problem in out + err, (problem, out, err)
         assert not (path.parent / "plain.lock").exists()
-    print("Both frontends: exact Core, LLVM, explain, fmt, check and 7 invalid diagnostics; no lock change")
+    print("Both frontends: exact Core, LLVM, explain, fmt, check and 6 invalid diagnostics; no lock change")
 
 
 def main():

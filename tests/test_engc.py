@@ -26,8 +26,6 @@ BUILD = tempfile.mkdtemp(prefix="plain-tests-")
 # These goldens describe scenarios or diagnostics, not console stdout. Their
 # dedicated tests exercise the relevant inputs and outcomes instead.
 NON_STDOUT_GOLDENS = {
-    "workspaces/cache.expected": (),       # tests/workspace_cache_native.py
-    "workspaces/dispatch.expected": ("dispatch",),  # tests/test_workspaces.py
     "type-errors/two.expected": (),  # tests/test_type_errors.py and test_fmt_rejects_type_error
 }
 # Versioned examples need a restored package lock before formatting. The
@@ -571,6 +569,17 @@ class Money(unittest.TestCase):
         expected = "3.00 dollars\nmoney\nmoney\n9223372036854775807 yen\n0.00 dollars\n-9223372036854775808 yen\n5\n"
         self.assertEqual(run_text(text), expected)
         self.assertEqual(native(text), (expected, "", 0))
+
+    def test_json_needs_the_types_of_the_fields(self):
+        """A field no sentence gives a type isn't taken for a number when it is read from JSON."""
+        read = 'set data to "{\\"title\\": \\"Dune\\", \\"notes\\": [\\"a\\"]}".\nset copy to data as a book.\nsay the title of copy.\n'
+        for fields, said in [("a title", "title of a book is text or a number, so it can't be read. Say it where the book is "
+                              "described, like: title (text)."), ("a title (text) and an owner", "owner"),
+                             ("a title (text or nothing) and an owner", "owner (text).")]:
+            with self.assertRaises(EngError) as error:
+                engc.compile_source(f"a book has {fields}.\n" + read)
+            self.assertIn(said, str(error.exception))
+        self.assertEqual(run_text("a book has a title (text) and notes (a list of text).\n" + read), "Dune\n")
 
     def test_json_into_money(self):
         text = ("an offer has a title and a price (number).\nset o to a new offer with title \"x\".\n"
@@ -1409,6 +1418,34 @@ that's all.
         if os.path.exists(PLAIN_RS):
             subprocess.run([PLAIN_RS, "build", program, "-o", exe + "-rs"], check=True, capture_output=True)
             self.assertEqual(browse([exe + "-rs"], steps, BUILD), got)
+
+    def test_a_field_named_like_a_box(self):
+        """a note has a text: "text" is a name then, and a text box is still a text box."""
+        source = 'a note has a text and a number (number).\non the "A" screen\n  show a text box "Text" as their entry.\n' \
+                 '  show a number box "Number" as their size.\n  say their entry.\nthat\'s all.\n'
+        parts = "\n".join(engc.compile_source(source).prog[0].dump(""))
+        self.assertIn('app_piece(Text("text box"), List(Text("Text"), Text("f-entry")', parts)
+        self.assertIn('app_piece(Text("number box"), List(Text("Number"), Text("f-size")', parts)
+
+    def test_some_of_a_list(self):
+        """a table of the shards where ..., and a screen for a shard in the shards where ...: the others aren't there."""
+        program = os.path.join(BUILD, "some.eng")
+        with open(program, "w") as f:
+            f.write('the app keeps shards.\na shard has a code and iops (number).\n'
+                    'add a new shard with code "s-1" and iops 5 to the shards.\nadd a new shard with code "s-2" and iops 7 to the shards.\n'
+                    'on the "Shards" screen\n'
+                    '  show a table of the shards where the iops of the shard is more than 5 with the columns code and iops.\n'
+                    '  show a table of every s in the shards where the iops of s is less than 6 with the column code.\nthat\'s all.\n'
+                    'on the "Shard" screen for a shard in the shards where the iops of the shard is more than 5 by its code\n'
+                    '  show a heading the code of the shard.\nthat\'s all.\n')
+        steps = [("GET", "/shards", {}), ("GET", "/shard/s-2", {}), ("GET", "/shard/s-1", {})]
+        got = browse([sys.executable, os.path.join(ROOT, "engc.py"), "run", program], steps, BUILD)
+        self.assertEqual([g[0] for g in got], [200, 200, 404])
+        self.assertEqual(re.findall("<td[^>]*>([^<]*)</td>", got[0][2]), ["s-2", "7", "s-1"])
+        if os.path.exists(PLAIN_RS):
+            exe = os.path.join(BUILD, "some-rs")
+            subprocess.run([PLAIN_RS, "build", program, "-o", exe], check=True, capture_output=True)
+            self.assertEqual(browse([exe], steps, BUILD), got)
 
     def test_record_screens(self):
         """on the "Shard" screen for a shard in their shards by its code: one shard at its own address, opened from a
@@ -2329,11 +2366,8 @@ class ExampleFixtures(unittest.TestCase):
         for name in ("python_worker/scalar.eng", "python_worker/batch.eng"):
             self.assertIn(name, console)
             self.assertIn(name, formatted)
-        self.assertNotIn("workspaces/dispatch.eng", console)
-        self.assertIn("workspaces/dispatch.eng", formatted)
         self.assertNotIn("type-errors/two.eng", console)
         self.assertNotIn("type-errors/two.eng", formatted)
-        self.assertNotIn("workspaces/cache.eng", formatted)
         for name in ("package_docs/1.0.0/example.eng", "package_docs/1.1.0/example.eng"):
             self.assertNotIn(name, formatted)
         with tempfile.TemporaryDirectory(prefix="plain-example-fixtures-") as folder:
@@ -4552,7 +4586,19 @@ CHART_SHARDS = ('a shard has a zone and iops (number).\n'
 
 RECORD = ('a shard has a code and a name.\non the "Shards" screen\n  show a heading "Shards".\nthat\'s all.\n'
           'on the "Shard" screen for a shard in their shards by its code\n  show a heading the name of the shard.\n')
+SERVED = ('the app has accounts.\nthe app keeps orders.\nan order has a code (text) and a courier (text).\na pet has a name.\n'
+          'a dog is a kind of pet.\n%s\non the "A" screen\n  say 1.\nthat\'s all.\n')
 APP_ERRORS = [
+    (SERVED.replace("%s", 'the app serves "/api/orders" as a resource.'), 'Write it like: the app serves "/api/orders" for an order in the orders by its code.'),
+    (SERVED.replace("%s", 'the app serves "/api/orders" for an order in the orders.'), 'Each order needs an address of its own'),
+    (SERVED.replace("%s", 'the app serves "/orders" for an order in the orders by its code.'), 'An app API address starts with /api/'),
+    (SERVED.replace("%s", 'the app serves "/api/orders" for an order in the orders by its cod.'), 'Did you mean "code"? The address of an order'),
+    (SERVED.replace("%s", 'the app serves "/api/orders" for a parcel in the orders by its code.'), 'There is no kind "parcel".'),
+    (SERVED.replace("%s", 'the app serves "/api/pets" for a pet in their pets by its name.'), 'a pet is one of several'),
+    (SERVED.replace("%s", 'the app serves "/api/orders" for an order in their orders by its code.'), 'write the orders, not their orders'),
+    (SERVED.replace("%s", 'the app serves "/api/accounts" for an order in the accounts by its code.'), "can't publish the accounts list"),
+    (SERVED.replace("%s", 'only someone signed in can use "/api/order".'), 'The app serves no "/api/order".'),
+    (SERVED.replace("%s", 'the app serves "/api/orders" for an order in the orders by its code.\nthe app answers "/api/orders" with the orders as json.'), '"/api/orders" already has a GET rule'),
     ('on the "Home" screen, show a file box "Photo" as their photo, at most 7 MB, of the kinds "png".\n',
      "A file box allows 1 to 5 MB"),
     ('on the "Home" screen, show a file box "Photo" as their photo, at most 5 MB, of the kinds "svg".\n',
@@ -4656,6 +4702,9 @@ APP_ERRORS = [
      'Only a text box can be like a pattern'),
     ('on the "A" screen\n  show a number box "N" as their n, from 1.5 to 3.\nthat\'s all.\n',
      'A number box counts whole numbers'),
+    ('the app keeps notes in the database "notes.db".\na note has a text (text).\nremember everything in the setting "PLACE".\n'
+     'on the "A" screen\n  say 1.\nthat\'s all.\n',
+     'The app remembers everything in the setting "PLACE", so its lists are kept there too: in the database the setting "PLACE".'),
     ('on the "A" screen\n  show a text box "N" as their n, nice.\nthat\'s all.\n', 'A box can check: required,'),
     ('on the "A" screen\n  in the "One" tab, say 1.\nthat\'s all.\n', 'Tabs come in twos or more'),
     ('on the "A" screen\n  in the "X" tab, say 1.\n  in the "X" tab, say 2.\nthat\'s all.\n',

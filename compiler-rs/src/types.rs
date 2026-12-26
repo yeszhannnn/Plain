@@ -2220,14 +2220,8 @@ impl Checker {
                 )?;
                 Ok(if n == "to_int" { int() } else { float() })
             }
-            "api_resource" | "api_typed" | "api_owned" | "api_workspace" => Ok(text_t()),
-            "owned_acl" | "workspace_acl" => {
-                for t in &ts[1..] {
-                    self.eq(t,&text_t(),m("An owned record route uses text configuration."))?;
-                }
-                Ok(a0)
-            }
-            "to_text" | "to_json" | "api_data" => {
+            "api_typed" | "api_read" => Ok(text_t()),
+            "to_text" | "to_json" | "api_data" | "api_records" => {
                 self.rounded(a0)?;
                 Ok(text_t())
             }
@@ -2760,7 +2754,9 @@ impl Checker {
             }
             St::Persist(p) => {
                 let t = self.expr(p)?;
-                self.eq(&t, &text_t(), m("A file name must be text in quotes."))?;
+                if !remembers_in_postgres(s) {
+                    self.eq(&t, &text_t(), m("A file name must be text in quotes."))?;
+                }
                 self.persist = Some(s.clone());
             }
             St::Handler { cond, body } => {
@@ -2974,7 +2970,7 @@ impl Checker {
         }
     }
 
-    fn solve(&mut self) -> Res<()> {
+    fn solve(&mut self, prog: &[S]) -> Res<()> {
         loop {
             let mut progress = true;
             while progress {
@@ -3043,9 +3039,60 @@ impl Checker {
                 return Err(EngError::new("I can't tell what kind of value this is. Give it a value first.", c.line, &c.file));
             }
         }
+        self.check_json_fields(prog)?;
         for i in 0..self.tv.len() {
             if let Ty::V(p) = self.prune(&Ty::V(i)) {
                 self.tv[p].r = Some(int());
+            }
+        }
+        Ok(())
+    }
+
+    /// What comes as JSON is read by the types of the fields. A field no sentence says anything about has none, and
+    /// taking it for a number would be a guess.
+    fn check_json_fields(&self, prog: &[S]) -> Res<()> {
+        fn look(c: &Checker, t: &Ty, st: &S, known: &mut HashSet<String>) -> Res<()> {
+            let Ty::C(t) = c.prune(t) else { return Ok(()) };
+            let Some(name) = t.name.strip_prefix("Kind:") else {
+                return t.args.iter().try_for_each(|a| look(c, a, st, known));
+            };
+            if !known.insert(name.to_string()) {
+                return Ok(());
+            }
+            let kind = c.kinds[name].clone();
+            for key in &kind.fields {
+                let mut ft = c.prune(&c.kind_fields[name][key]);
+                let mut form = "text";
+                while let Ty::C(con) = &ft {
+                    form = match &*con.name {
+                        "Maybe" => "text or nothing",
+                        "List" => "a list of texts",
+                        _ => break,
+                    };
+                    let inner = c.prune(&con.args[0]);
+                    ft = inner;
+                }
+                if matches!(ft, Ty::V(_)) {
+                    let said = &kind.field_display[key];
+                    let a = if name.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
+                    return Err(EngError::new(format!("I can't tell if the {said} of {a} {name} is text or a number, so it can't be read. Say it where the {name} is described, like: {said} ({form})."), st.line, &st.file));
+                }
+                look(c, &ft, st, known)?;
+            }
+            Ok(())
+        }
+        let mut known = HashSet::new();
+        for st in walk(prog) {
+            for expr in stmt_exprs(&st) {
+                let mut all = Vec::new();
+                walk_expr(&expr, &mut all);
+                for e in all {
+                    if let Ex::FromJson(_, spec, cast) = &e.k {
+                        if !cast.get() {
+                            look(self, &self.from_spec(spec), &st, &mut known)?;
+                        }
+                    }
+                }
             }
         }
         Ok(())
@@ -3619,29 +3666,52 @@ fn check_constants(c: &Checker, prog: &[S], constants: &IndexMap<String, S>) -> 
 
 fn check_page_scope(prog: &[S]) -> Res<()> {
     let mut page = None;
-    let mut scoped = prog.iter().any(|s| matches!(&s.k, St::Persist(e)
-        if matches!(&e.k, Ex::Text(path) if path.starts_with("postgresql://") || path.starts_with("postgres://"))));
+    let scoped = prog.iter().any(remembers_in_postgres);
     for statement in walk(prog) {
         for root in stmt_exprs(&statement) {
             let mut nodes=Vec::new();
             walk_expr(&root,&mut nodes);
             for value in nodes {
                 if let Ex::Builtin(name,_) = &value.k {
-                    if name == "workspace_acl" { scoped = true; }
-                    else if name == "db_page" { page = Some(statement.clone()); }
+                    if name == "db_page" { page = Some(statement.clone()); }
                 }
             }
         }
     }
     if let Some(statement) = page.filter(|_| scoped) {
-        return Err(EngError::new("Database pages require ordinary local SQLite, outside scoped storage.",
+        return Err(EngError::new("A page of a database table needs a SQLite file, and this app remembers everything in PostgreSQL.",
             statement.line,&statement.file));
+    }
+    Ok(())
+}
+
+/// An app that remembers everything in PostgreSQL keeps its lists there too (llvm.rs: shared_database).
+fn check_shared_memory(prog: &[S]) -> Res<()> {
+    let Some(memory) = prog.iter().find(|s| remembers_in_postgres(s)) else { return Ok(()) };
+    let St::Persist(path) = &memory.k else { return Ok(()) };
+    if !prog.iter().any(|s| crate::parser::is_web_rule(s)) {
+        return Err(EngError::new("Only an app or a site can remember everything in PostgreSQL. Write a file here: \
+                                  remember everything in \"memory.json\".", memory.line, &memory.file));
+    }
+    for s in walk(prog) {
+        for root in stmt_exprs(&s) {
+            let mut nodes = Vec::new();
+            walk_expr(&root, &mut nodes);
+            for e in nodes {
+                if matches!(&e.k, Ex::Builtin(name, args) if name == "db_keep" && args[0].to_string() != path.to_string()) {
+                    let place = en(path);
+                    return Err(EngError::new(format!("The app remembers everything in {place}, so its lists are kept there too: \
+                                                      in the database {place}."), s.line, &s.file));
+                }
+            }
+        }
     }
     Ok(())
 }
 
 pub fn check(prog: &mut Vec<S>, funcs: &Funcs) -> Res<Types> {
     check_page_scope(prog)?;
+    check_shared_memory(prog)?;
     let settings = required_settings(prog)?;
     let mut generic = find_generic(funcs);
     generic.retain(|name| !funcs.contracts.contains_key(name));
@@ -3664,7 +3734,7 @@ pub fn check(prog: &mut Vec<S>, funcs: &Funcs) -> Res<Types> {
     c.block(&defs)?;
     let handlers: Vec<S> = prog.iter().filter(|s| matches!(s.k, St::Handler { .. })).cloned().collect();
     c.block(&handlers)?;
-    c.solve()?;
+    c.solve(prog)?;
     check_constants(&c, prog, &funcs.constants.borrow())?;
     c.check_bot_calls()?;
     check_parallel(&c, prog)?;
@@ -3690,6 +3760,9 @@ fn required_settings(prog: &[S]) -> Res<Vec<String>> {
             let mut nodes = Vec::new();
             walk_expr(&expr, &mut nodes);
             let mut allowed = HashSet::new();
+            if matches!(st.k, St::Persist(_)) {
+                allowed.insert(expr.id);
+            }
             for e in &nodes {
                 match &e.k {
                     Ex::Cmp { op, left, right, .. } if op == "==" || op == "!=" => {

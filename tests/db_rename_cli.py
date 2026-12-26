@@ -1,4 +1,4 @@
-"""05.08 real CLI migration, SQLite index/data, and actual app restart."""
+"""A real migration from the command line, SQLite index/data, and actual app restart."""
 from contextlib import closing
 from pathlib import Path
 from queue import Queue

@@ -110,7 +110,7 @@ stop.addEventListener("click", () => finish(active, "Stopped.", "\n(stopped)\n")
     const select = byId("examples");
     packed.examples.forEach((example, index) => {
       select.add(new Option(example.name.replaceAll("_", " ") +
-        (example.run ? "" : example.transcript ? " (prewritten input preview)" : example.virtualFile ? " (virtual-file preview)" : " (check/explain only)"), String(index)));
+        (example.run ? "" : example.transcript ? " (with answers written before)" : example.virtualFile ? " (with a text file)" : " (check/explain only)"), String(index)));
     });
     select.addEventListener("change", () => {
       if (select.value === "") return;

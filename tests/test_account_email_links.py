@@ -129,8 +129,6 @@ class AccountLinks(unittest.TestCase):
                 self.ok([*PY,"build",stock,"-o",ordinary],cwd=root)
                 commands += [("Python native",[native],[ordinary]),("Rust CLI native",[RUST,"run",src],[RUST,"run",stock])]
                 conditions=[
-                    (src.read_text()+'the app serves "/api/orders" as owned "orders" keyed by "code" owned by "courier" editing "status".\n',
-                     "cannot be combined with owned or workspace records.",{}),
                     (src.read_text()+'set their authversion to 0.\n',
                      "Who is signed in is set by signing in only",{}),
                     (src.read_text()+'when someone opens the app, set their role to "admin".\n',

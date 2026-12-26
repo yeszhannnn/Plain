@@ -4,7 +4,7 @@ import glob
 import os
 
 # These are dedicated scenario/diagnostic expectations, not program stdout.
-NON_STDOUT_GOLDENS = {"workspaces/cache", "workspaces/dispatch", "type-errors/two"}
+NON_STDOUT_GOLDENS = {"type-errors/two"}
 SHARED_GOLDENS = {"python_worker/results": ("python_worker/scalar", "python_worker/batch")}
 
 

@@ -5322,6 +5322,24 @@ fn close_to<'a>(word: &str, pool: impl Iterator<Item = &'a String>) -> Option<St
     close_match(word, &pool, 0.7)
 }
 
+fn an(word: &str) -> &'static str {
+    if word.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" }
+}
+
+fn text_value(e: &E) -> String {
+    match &e.k {
+        Ex::Text(t) => t.clone(),
+        _ => String::new(),
+    }
+}
+
+/// The answer of an API rule that could not do it: {"error": ...}.
+fn api_reply(status: u32, error: &str, more: Option<&str>) -> E {
+    let mut parts = vec![text(&status.to_string()), text(&format!("{{\"error\":\"{error}\"}}"))];
+    parts.extend(more.map(text));
+    builtin("app_piece", vec![text("api reply"), ex(Ex::ListLit(parts))])
+}
+
 fn did_you_mean<'a>(word: &str, pool: impl Iterator<Item = &'a String>) -> String {
     close_to(word, pool).map(|c| format!(" Did you mean \"{}\"?", c)).unwrap_or_default()
 }
@@ -5904,35 +5922,6 @@ impl<'a> Parser<'a> {
             let role=if n==8 { toks[7].value.as_str() } else { "" };
             return Ok(Some(Node::Stmt(self.at(St::Eval(builtin("app_socket",vec![text(path),text(role)]))))));
         }
-        if n > 4 && w(0, &["app"]) && w(1, &["serves"]) && toks[4].value == "owned" {
-            let help = "Write it like: the app serves \"/api/orders\" as owned \"orders\" keyed by \"code\" owned by \"courier\" editing \"status\".";
-            let workspace = matches!(n,19|21) && [n-5,n-4,n-3].into_iter().zip(["in","workspace","field"])
-                .all(|(i,v)| toks[i].value==v) && k[n-2..]==["STR","STR"];
-            let n = if workspace { n-5 } else { n };
-            if !matches!(n, 14 | 16)
-                || [3,6,7,9,10,12].into_iter().zip(["as","keyed","by","owned","by","editing"]).any(|(i,v)| toks[i].value != v)
-                || [2,5,8,11,13].into_iter().any(|i| k[i] != "STR")
-                || (n == 16 && (toks[14].value != "for" || k[15] != "STR" || toks[15].value.is_empty()))
-            { return self.err(help); }
-            let [path, records, key, owner, edit] = [2,5,8,11,13].map(|i| toks[i].value.as_str());
-            let valid = |s: &str| s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-                && s.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_');
-            if !path.strip_prefix("/api/").is_some_and(|s| !s.is_empty() &&
-                    s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'))
-                || [records,key,owner,edit].into_iter().any(|s| !valid(s)) || key==owner || key==edit || owner==edit
-            { return self.err(help); }
-            let role = if n == 16 { toks[15].value.as_str() } else { "" };
-            let mut args = vec![path,records,key,owner,edit,role];
-            if workspace {
-                let tenant=toks[n+3].value.as_str();
-                if role.is_empty() || [key,owner,edit].contains(&tenant) || !valid(tenant) {
-                    return self.err("Workspace records need a distinct text field and a declared edit role.");
-                }
-                args.extend([tenant,toks[n+4].value.as_str()]);
-            }
-            return Ok(Some(Node::Stmt(self.at(St::Eval(builtin("app_owned",
-                args.into_iter().map(text).collect()))))));
-        }
         if w(0, &["app"]) && w(1, &["checks"]) {
             if !matches!(n, 11 | 13) || [2,5,7,10].iter().any(|&i| k[i]!="STR")
                 || ![ (3,"with"),(4,"path"),(6,"query"),(8,"and"),(9,"body") ].iter().all(|&(i,s)| toks[i].value==s)
@@ -5956,20 +5945,17 @@ impl<'a> Parser<'a> {
             return Ok(Some(Node::Stmt(self.at(St::Eval(marker)))));
         }
         if w(0, &["app"]) && w(1, &["serves"]) {
-            if !matches!(n, 5 | 7) || k[2] != "STR"
-                || toks[3].value != "as" || toks[4].value != "resource"
-                || (n == 7 && (toks[5].value != "for" || k[6] != "STR" || toks[6].value.is_empty()))
-            {
-                return self.err("Write it like: the app serves \"/api/order\" as a resource.");
+            if n < 5 || k[2] != "STR" || !w(3, &["for"]) {
+                return self.err("Write it like: the app serves \"/api/orders\" for an order in the orders by its code.");
             }
-            let path = &toks[2].value;
+            let path = toks[2].value.clone();
             if !path.strip_prefix("/api/").is_some_and(|tail| tail.split('/').all(|part| {
                 !part.is_empty() && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
             })) {
                 return self.err("An app API address starts with /api/ and uses letters, digits, dashes and underscores in each part.");
             }
-            let role = if n == 7 { toks[6].value.as_str() } else { "" };
-            return Ok(Some(Node::Stmt(self.at(St::Eval(builtin("app_rest", vec![text(path), text(role)]))))));
+            let marker = self.record_api(toks, &path)?;
+            return Ok(Some(Node::Stmt(self.at(St::Eval(marker)))));
         }
         if w(0, &["app"]) && w(1, &["answers"]) {
             if n < 6 || k[2] != "STR" || !w(3, &["with"]) || k[n - 1] != "ASJSON" {
@@ -6094,10 +6080,10 @@ impl<'a> Parser<'a> {
         }
         if n >= 2
             && w(0, &["only"])
-            && toks.windows(2).any(|p| p[0].is_word(&["can"]) && p[1].is_word(&["open", "tap", "press", "click"]))
+            && toks.windows(2).any(|p| p[0].is_word(&["can"]) && (p[1].kind == "USE" || p[1].is_word(&["open", "tap", "press", "click", "change"])))
         {
             // only someone signed in can open the "Today" screen / only someone whose role is "admin" can tap "Delete"
-            let how = "Write it like: only someone signed in can open the \"Today\" screen, or: only someone whose role is \"admin\" can tap \"Delete shard\".";
+            let how = "Write it like: only someone signed in can open the \"Today\" screen, or: only someone whose role is \"admin\" can tap \"Delete shard\" (or use \"/api/shards\", or change \"/api/shards\").";
             let can = match toks.iter().position(|t| t.is_word(&["can"])) {
                 Some(c) => c,
                 None => return self.err(how),
@@ -6122,6 +6108,8 @@ impl<'a> Parser<'a> {
                 "screen"
             } else if what.len() == 2 && what[0].is_word(&["tap", "press", "click"]) && what[1].kind == "STR" {
                 "tap"
+            } else if what.len() == 2 && (what[0].kind == "USE" || what[0].is_word(&["change"])) && what[1].kind == "STR" {
+                if what[0].kind == "USE" { "use" } else { "change" } // an API address
             } else {
                 return self.err(how);
             };
@@ -6328,8 +6316,8 @@ impl<'a> Parser<'a> {
                 return Ok(Some(Node::Stmt(self.choose(calls, "this part", toks, english_stmt, stmt_key)?)));
             }
         }
-        if k[0] == "PRINT" && n >= 3 && toks[0].value == "show" && w(1, &["decimal", "password"]) && w(2, &["box"]) {
-            // "text" and "number" are dropped before reading, "decimal" is not
+        if k[0] == "PRINT" && n >= 3 && toks[0].value == "show" && w(2, &["box"]) && ["decimal", "password", "text", "number"].contains(&toks[1].value.as_str()) {
+            // "text" and "number" are dropped before reading, except when a field is named so
             return Ok(Some(Node::Stmt(self.app_piece(&toks[2..])?)));
         }
         if k[0] == "PRINT" && n >= 3 && toks[0].value == "show" && w(1, &["file"]) && w(2, &["box"]) {
@@ -6635,52 +6623,81 @@ impl<'a> Parser<'a> {
         Ok(self.at(St::Eval(builtin("app_show", vec![text(&format!("{} chart", kind)), points, text(&title)]))))
     }
 
-    /// show a table of their shards with the columns name, zone and iops as "IOPS".
+    /// for a shard in their shards by its code, with words read up to "for": the thing, the list as it is written, what
+    /// has to be true for the thing (where the owner of the shard is their email), and the field that is different for
+    /// each one. The list and the condition are read once the thing has its name.
+    fn one_of_a_list(&mut self, toks: &[Tok], start: usize, bad: &str, no_address: &dyn Fn(&str, &str) -> String) -> Res<(E, E, Option<E>, String)> {
+        let n = toks.len();
+        let word = |i: usize, s: &str| toks[i].kind == "WORD" && toks[i].value == s;
+        if n < start + 3 || toks[start].kind != "WORD" || !word(start + 1, "in") {
+            return self.err(bad);
+        }
+        let thing = toks[start].text.to_lowercase();
+        let Some(by) = (start + 2..n).rev().find(|&i| toks[i].kind == "BY") else {
+            return self.err(no_address(&thing, &show(&toks[start + 2..])));
+        };
+        if by == start + 2 || by + 2 > n || !word(by + 1, "its") {
+            return self.err(bad);
+        }
+        let fieldt = &toks[by + 2..];
+        let names = self.kinds.match_field(fieldt, 0);
+        let Some((key, _)) = names.first().cloned().filter(|(_, m)| *m == fieldt.len()) else {
+            let pool: Vec<String> = self.kinds.fields.keys().filter(|f| !f.contains('_')).cloned().collect();
+            let near = fieldt.first().map(|t| did_you_mean(&t.value, pool.iter())).unwrap_or_default();
+            return self.err(format!(
+                "There is no field \"{}\".{} The address of {} {} is made from one of its fields: by its code.",
+                show(fieldt),
+                near,
+                an(&thing),
+                thing
+            ));
+        };
+        let items = &toks[start + 2..by];
+        let at = top_positions(items, &["WHERE"]).first().copied();
+        if at.is_some_and(|i| i == 0 || i + 1 == items.len()) {
+            return self.err(bad);
+        }
+        let list = self.one_expr(&items[..at.unwrap_or(items.len())], &format!("the list the {} is in", thing))?;
+        let rec = self.define(&Tok::word(&toks[start].value, &toks[start].text));
+        let cond = match at {
+            Some(i) => Some(self.one_cond(&items[i + 1..])?),
+            None => None,
+        };
+        Ok((rec, list, cond, key))
+    }
+
     /// on the "Shard" screen for a shard in their shards by its code: a screen for one thing of a list, at its own
     /// address (/shard/SHD-12). The marker keeps the name, the thing, the list and the field that makes the address.
     fn record_screen(&mut self, toks: &[Tok]) -> Res<E> {
-        let n = toks.len();
         let name = toks[1].value.clone();
         let bad = format!(
             "Write it like: on the \"{}\" screen for a shard in their shards by its code (the field that is different for each one makes its address).",
             name
         );
-        let j = (5..n).find(|&i| toks[i].kind == "WORD" && toks[i].value == "in");
-        if j != Some(5) || toks[4].kind != "WORD" {
-            return self.err(bad);
+        let (rec, mut items, cond, key) = self.one_of_a_list(toks, 4, &bad, &|thing, said| format!(
+            "A screen for one {} needs an address: on the \"{}\" screen for {} {} in {} by its code (a field that is different for each {}).",
+            thing, name, an(thing), thing, said, thing
+        ))?;
+        if cond.is_some() {
+            items = ex(Ex::Comprehension { var: rec.clone(), items, expr: None, cond });
         }
-        let j = 5;
-        let by = (j + 1..n).find(|&i| toks[i].kind == "BY");
-        let thing = toks[4].text.to_lowercase();
-        let Some(by) = by else {
-            return self.err(format!(
-                "A screen for one {} needs an address: on the \"{}\" screen for a {} in {} by its code (a field that is different for each {}).",
-                thing,
-                name,
-                thing,
-                show(&toks[j + 1..]),
-                thing
-            ));
-        };
-        if by == j + 1 || by + 2 > n || !(toks[by + 1].kind == "WORD" && toks[by + 1].value == "its") {
-            return self.err(bad);
-        }
-        let fieldt = &toks[by + 2..];
-        let names = self.kinds.match_field(fieldt, 0);
-        let Some((key, m)) = names.first().cloned().filter(|(_, m)| *m == fieldt.len()) else {
-            let pool: Vec<String> = self.kinds.fields.keys().filter(|f| !f.contains('_')).cloned().collect();
-            let near = fieldt.first().map(|t| did_you_mean(&t.value, pool.iter())).unwrap_or_default();
-            return self.err(format!(
-                "There is no field \"{}\".{} The address of a {} is made from one of its fields: by its code.",
-                show(fieldt),
-                near,
-                thing
-            ));
-        };
-        let _ = m;
-        let items = self.one_expr(&toks[j + 1..by], &format!("the list the {} is in", thing))?;
-        let rec = self.define(&Tok::word(&toks[4].value, &toks[4].text));
         Ok(builtin("app_screen", vec![text(&name), rec, items, text(&key)]))
+    }
+
+    /// the app serves "/api/orders" for an order in the orders by its code: the list at that address, and each thing of
+    /// it at /api/orders/A-12, to read, add, change and remove as JSON.
+    fn record_api(&mut self, toks: &[Tok], path: &str) -> Res<E> {
+        let bad = "Write it like: the app serves \"/api/orders\" for an order in the orders by its code.";
+        let (rec, items, cond, key) = self.one_of_a_list(toks, 4, bad, &|thing, said| format!(
+            "Each {} needs an address of its own: the app serves \"{}\" for {} {} in {} by its code (a field that is different for each {}).",
+            thing, path, an(thing), thing, said, thing
+        ))?;
+        if !items.var().is_some_and(|v| v.scope == "global" || v.scope == "user") {
+            return self.err("The app serves a list it keeps, like the orders or their orders. To serve some of them, say which: for an order in the orders where the courier of the order is their email by its code.");
+        }
+        let mut args = vec![text(path), rec, items, text(&key)];
+        args.extend(cond);
+        Ok(builtin("app_records", args))
     }
 
     /// with "Google", "GitHub" and "Acme" at "https://login.acme.com" (or: only with ...): who else can sign someone in.
@@ -6733,6 +6750,22 @@ impl<'a> Parser<'a> {
         Ok(builtin("app_href", vec![text(&toks[0].value), thing]))
     }
 
+    /// A list, or some of it: the orders where the state of order is "Open" (each one is called by its kind), or: every
+    /// o in the orders where ...
+    fn some_items(&mut self, toks: &[Tok], what: &str) -> Res<E> {
+        let mut toks = toks.to_vec();
+        if let Some(&at) = top_positions(&toks, &["WHERE"]).first().filter(|&&i| i > 0) {
+            if !toks[0].is_word(&["every", "each"]) {
+                if let Some(kind) = self.kind_of_many(&toks[at - 1].value) {
+                    toks.splice(0..0, ["every", &kind.name, "in"].map(|w| Tok::word(w, w)));
+                }
+            }
+        }
+        let mut cands = self.expr_full(&toks)?;
+        cands.extend(self.whole_values(&toks)?);
+        self.choose_e(cands, what, &toks)
+    }
+
     fn table_piece(&mut self, rest: &[Tok], layout: &str) -> Res<S> {
         let bad = "Write it like: show a table of their shards with the columns name, zone and iops as \"IOPS\".";
         if rest.is_empty() || !rest[0].is_word(&["of"]) {
@@ -6744,7 +6777,7 @@ impl<'a> Parser<'a> {
             Some(c) if c > 0 && c + 2 < body.len() => c,
             _ => return self.err(bad),
         };
-        let items = self.one_expr(&body[..cut], "what the table shows")?;
+        let items = self.some_items(&body[..cut], "what the table shows")?;
         let mut heads = Vec::new();
         let mut cols = Vec::new();
         let mut kinds = String::new();
@@ -7099,14 +7132,7 @@ impl<'a> Parser<'a> {
     /// Replace screens, taps and the start of the app with the rules of a site.
     fn lower_app(&mut self, root: Vec<S>) -> Res<Vec<S>> {
         let fail = |msg: String, node: &S| -> EngError { EngError::new(msg, node.line, &node.file) };
-        let owned: Vec<_> = root.iter().filter_map(|s| {
-            let St::Eval(e) = &s.k else { return None };
-            Some((s, app_marker(e, "app_owned")?))
-        }).collect();
         if self.app.as_ref().is_some_and(|app| app.email_links) {
-            if let Some((s,_))=owned.first() {
-                return Err(fail("Email links cannot be combined with owned or workspace records.".into(), s));
-            }
             for s in walk(&root) {
                 if &*s.file == "accounts.eng" { continue; }
                 let mut taken = matches!(&s.k, St::Assign { target, .. } if target.var().is_some_and(|v| matches!(v.name.strip_prefix(USER), Some("email" | "role"))));
@@ -7134,89 +7160,12 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        if owned.len() > 1 { return Err(fail("Declare at most one owned record collection per app.".into(), owned[1].0)); }
-        if let Some((marker, args)) = owned.first() {
-            let [_, name, key, owner, edit, role] = [0,1,2,3,4,5].map(|i| text_value(&args[i]));
-            let app = self.app.as_ref().unwrap();
-            if app.accounts.as_ref().is_none_or(|roles| !role.is_empty() && !roles.contains(&role))
-                || !app.keeps.contains_key(&name) || app.stored.contains_key(&name)
-            { return Err(fail("Owned records need accounts, a declared role if given, and a shared in-memory list.".into(), marker)); }
-            let tenant = args.get(6).map(text_value).unwrap_or_default();
-            let mut members = HashSet::new();
-            if !tenant.is_empty() {
-                let source = text_value(&args[7]);
-                let id = |v:&str| !v.is_empty() && v.len()<=64 &&
-                    v.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'_'||c==b'-');
-                let email = |v:&str| v.split_once('@').is_some_and(|(user,host)|
-                    !user.is_empty() && user.len()<=64 && !host.is_empty() && host.len()<=128 &&
-                    user.bytes().all(|c|c.is_ascii_lowercase()||c.is_ascii_digit()||b"_.+-".contains(&c)) &&
-                    host.bytes().all(|c|c.is_ascii_lowercase()||c.is_ascii_digit()||b".-".contains(&c)));
-                let mut credentials=HashSet::new();
-                if source.len()>16384 || source.split(';').any(|row| {
-                    let list: Vec<_> = row.split(',').collect();
-                    list.len()!=4 || !email(list[0]) || !id(list[1]) || !id(list[2]) ||
-                        !app.accounts.as_ref().unwrap().contains(&list[2].to_string()) ||
-                        !list[3].strip_prefix("PLAIN_WORKSPACE_TOKEN_").is_some_and(|v|!v.is_empty() &&
-                            v.len()<=48 && v.bytes().all(|c|c.is_ascii_uppercase()||c.is_ascii_digit()||c==b'_')) ||
-                        !credentials.insert(list[3]) ||
-                        !members.insert((list[0].to_string(),list[1].to_string()))
-                }) || members.len()>128 {
-                    return Err(fail("Workspaces need unique email,workspace,role,credential memberships using declared roles.".into(),marker));
-                }
-            }
-            let named = |e: &E| matches!(&e.k, Ex::Var(v) if v.name == name && v.scope == "global");
-            let mut known = HashSet::new();
-            let mut first_kind: Option<String> = None;
-            for stmt in &root {
-                if Rc::ptr_eq(stmt, marker) || matches!(&stmt.k, St::Eval(e) if app_marker(e, "app_keeps").is_some()) { continue; }
-                if let St::AddTo { target, expr, .. } = &stmt.k {
-                    if named(target) {
-                        let bad = || fail("Initialize owned records with the same kind and every field as literal text.".into(), stmt);
-                        let Ex::New(kind,inits) = &expr.k else { return Err(bad()); };
-                        if first_kind.as_ref().is_some_and(|first| first != &kind.name)
-                            || [&key,&owner,&edit].iter().any(|name| !kind.fields.contains(name))
-                            || !tenant.is_empty() && !kind.fields.contains(&tenant)
-                            || kind.fields.iter().any(|f| !f.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-                                || !f.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c==b'_'))
-                            || kind.fields.iter().any(|f| !inits.iter().any(|(name,_)| name==f))
-                            || inits.iter().any(|(_,v)| !matches!(v.k, Ex::Text(_)))
-                        { return Err(bad()); }
-                        let value = |field: &str| inits.iter().find(|(f,_)| f==field).map(|(_,v)| text_value(v)).unwrap_or_default();
-                        let id = value(&key);
-                        let space=value(&tenant);
-                        if !tenant.is_empty() && !members.contains(&(value(&owner),space.clone())) {
-                            return Err(fail("A workspace record owner must be a member of its workspace.".into(),stmt));
-                        }
-                        if id.is_empty() || id.len()>64 || !id.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'_'||c==b'-')
-                            || !known.insert((space,id)) || value(&owner).is_empty()
-                        { return Err(fail("Each owned record needs a unique address key and a nonempty owner.".into(), stmt)); }
-                        first_kind = Some(kind.name.clone());
-                        continue;
-                    }
-                }
-                for st in walk(&[stmt.clone()]) {
-                    for expr in stmt_exprs(&st) {
-                        let mut all = Vec::new();
-                        walk_expr(&expr, &mut all);
-                        if all.iter().any(&named) {
-                            return Err(fail("An owned list can only be accessed through its generated record routes.".into(), &st));
-                        }
-                        if all.iter().any(|e| matches!(&e.k, Ex::Var(v) if
-                            &*st.file != "accounts.eng" && matches!(v.name.strip_prefix(USER), Some("email" | "role"))
-                            || !tenant.is_empty() && v.name.strip_prefix(USER)==Some("__workspace epoch")))
-                        {
-                            return Err(fail("An app with owned records reserves the session identity for built-in accounts.".into(), &st));
-                        }
-                    }
-                }
-            }
-            if known.is_empty() { return Err(fail("Initialize at least one owned record before the app starts.".into(), marker)); }
-        }
         // the app keeps shards: one list every visitor shares, empty at first
         let mut kept_root: Vec<S> = Vec::new();
         let mut stored: Vec<(E, E, Kind, S)> = Vec::new();
         let mut onlys: Vec<S> = Vec::new();
         let mut apis = Vec::new();
+        let mut records_apis: Vec<S> = Vec::new();
         let mut versions: Vec<(String, S)> = Vec::new();
         let mut index_nodes = Vec::<S>::new();
         let mut sockets = Vec::new();
@@ -7238,7 +7187,11 @@ impl<'a> Parser<'a> {
                     sockets.push(s.clone());
                     continue;
                 }
-                if app_marker(e, "app_api").is_some() || app_marker(e, "app_rest").is_some() || app_marker(e, "app_owned").is_some() || app_marker(e, "app_typed").is_some() {
+                if app_marker(e, "app_records").is_some() {
+                    records_apis.push(s.clone());
+                    continue;
+                }
+                if app_marker(e, "app_api").is_some() || app_marker(e, "app_typed").is_some() {
                     apis.push(s.clone());
                     continue;
                 }
@@ -7264,10 +7217,8 @@ impl<'a> Parser<'a> {
         }
         let mut indexes = IndexMap::<String, IndexMap<(bool, Vec<String>), S>>::new();
         if let Some(node) = index_nodes.first() {
-            let mutable_api = apis.iter().any(|s| matches!(&s.k, St::Eval(e)
-                if app_marker(e, "app_owned").is_some() || app_marker(e, "app_rest").is_some() || app_marker(e, "app_typed").is_some()));
-            if mutable_api {
-                return Err(fail("Model indexes are not combined with owned routes or mutable resources.".into(), node));
+            if apis.iter().any(|s| matches!(&s.k, St::Eval(e) if app_marker(e, "app_typed").is_some())) {
+                return Err(fail("Model indexes are not combined with checked API rules.".into(), node));
             }
         }
         for node in index_nodes {
@@ -7313,7 +7264,7 @@ impl<'a> Parser<'a> {
                 if app_marker(e, "app_socket").is_some() {
                     return Err(fail("A WebSocket room is declared outside screens, taps and commands.".into(), &st));
                 }
-                if ["app_api", "app_rest", "app_owned", "app_api_version", "app_typed"].iter().any(|name| app_marker(e, name).is_some()) {
+                if ["app_api", "app_records", "app_api_version", "app_typed"].iter().any(|name| app_marker(e, name).is_some()) {
                     return Err(fail("An app API is declared outside screens, taps and commands.".into(), &st));
                 }
             }
@@ -7337,6 +7288,9 @@ impl<'a> Parser<'a> {
         if screens.is_empty() {
             if let Some(node) = apis.iter().find(|s| matches!(&s.k, St::Eval(e) if app_marker(e,"app_typed").is_some())) {
                 return Err(fail("A checked API needs a Home screen.".into(),node));
+            }
+            if let Some(node) = records_apis.first() {
+                return Err(fail("An app that serves an API needs a screen too, like on the \"Home\" screen ... that's all.".into(), node));
             }
             if let Some(node) = taps.iter().chain(changes.iter()).chain(starts.iter()).next() {
                 return Err(fail("An app needs at least one screen: on the \"Home\" screen ... that's all.".into(), node));
@@ -7417,6 +7371,12 @@ impl<'a> Parser<'a> {
         let account_roles = self.app.as_ref().unwrap().accounts.clone();
         // ("screen" or "tap", its name) -> the roles that may ([] for anyone signed in)
         let mut guards: IndexMap<(String, String), Vec<String>> = IndexMap::new();
+        let address_of = |s: &S, name: &str| -> Option<String> {
+            let St::Eval(e) = &s.k else { return None };
+            Some(text_value(&app_marker(e, name)?[0]))
+        };
+        let served: Vec<String> = records_apis.iter().filter_map(|s| address_of(s, "app_records")).collect();
+        let addresses: Vec<String> = served.iter().cloned().chain(apis.iter().filter_map(|s| address_of(s, "app_api"))).collect();
         for s in &onlys {
             let args = match &s.k {
                 St::Eval(e) => app_marker(e, "app_only").unwrap().to_vec(),
@@ -7435,6 +7395,9 @@ impl<'a> Parser<'a> {
                 let all: Vec<String> = names.keys().cloned().collect();
                 return Err(fail(format!("There is no \"{}\" screen.{} The screens are: {}.", name, did_you_mean(&name, all.iter()), all.join(", ")), s));
             }
+            if kind == "use" && !addresses.contains(&name) || kind == "change" && !served.contains(&name) {
+                return Err(fail(format!("The app serves no \"{}\".{} Serve it like: the app serves \"/api/orders\" for an order in the orders by its code.", name, did_you_mean(&name, addresses.iter())), s));
+            }
             if kind == "screen" && (name == "Sign in" || name == "Sign up") {
                 return Err(fail(format!("Everyone can open the \"{}\" screen: it is how they sign in.", name), s));
             }
@@ -7445,20 +7408,13 @@ impl<'a> Parser<'a> {
             }
             if guards.contains_key(&(kind.clone(), name.clone())) {
                 return Err(fail(
-                    if kind == "screen" { format!("Who can open the \"{}\" screen is said twice: keep one.", name) } else { format!("Who can tap \"{}\" is said twice: keep one.", name) },
+                    if kind == "screen" { format!("Who can open the \"{}\" screen is said twice: keep one.", name) } else { format!("Who can {} \"{}\" is said twice: keep one.", kind, name) },
                     s,
                 ));
             }
             guards.insert((kind, name), roles);
         }
-        // whether the visitor may open the screen or tap the button
-        let allowed = |p: &mut Parser, roles: &[String]| -> E {
-            if roles.is_empty() {
-                return cmp("!=", p.app_var("email", "their email"), text(""));
-            }
-            let mut tests: Vec<E> = roles.iter().map(|r| cmp("==", p.app_var("role", "their role"), text(r))).collect();
-            if tests.len() == 1 { tests.remove(0) } else { logic("or", tests) }
-        };
+        let allowed = |p: &mut Parser, roles: &[String]| p.may(roles);
         let mut tap_allowed: IndexMap<String, E> = IndexMap::new();
         for ((kind, name), roles) in &guards {
             if kind == "tap" {
@@ -7610,12 +7566,6 @@ impl<'a> Parser<'a> {
             match &s.k {
                 St::Handler { cond, .. } => app_marker(cond, "app_layout").is_some_and(|a| matches!(&a[0].k, Ex::Text(t) if t == "tab")),
                 _ => false,
-            }
-        }
-        fn text_value(e: &E) -> String {
-            match &e.k {
-                Ex::Text(t) => t.clone(),
-                _ => String::new(),
             }
         }
         fn convert(
@@ -8966,6 +8916,9 @@ impl<'a> Parser<'a> {
             St::Handler { cond: builtin("web_is", vec![text("GET"), text("/")]), body: RefCell::new(vec![at(St::Eval(builtin("redirect", vec![text(&home_path)])), &homes[0])]) },
             &homes[0],
         );
+        for s in &records_apis {
+            made.extend(self.records_rules(s, &rest, &made, &guards, starts.first().map(|_| start_body.as_slice()), &mut refused)?);
+        }
         let mut out = rest;
         if inputs.values().flatten().any(|box_| box_.0 == "file box") {
             out.push(at(St::Eval(builtin("enable_uploads", vec![])), &homes[0]));
@@ -8976,9 +8929,9 @@ impl<'a> Parser<'a> {
         for (version, source) in &versions {
             let prefix = format!("/api/{version}");
             let child = format!("{prefix}/");
-            if !apis.iter().any(|s| {
+            if !apis.iter().chain(&records_apis).any(|s| {
                 let St::Eval(e) = &s.k else { unreachable!() };
-                let args = ["app_api", "app_rest", "app_owned", "app_typed"].iter().find_map(|name| app_marker(e, name)).unwrap();
+                let args = ["app_api", "app_records", "app_typed"].iter().find_map(|name| app_marker(e, name)).unwrap();
                 let path = text_value(&args[0]);
                 path == prefix || path.starts_with(&child)
             }) {
@@ -8986,9 +8939,6 @@ impl<'a> Parser<'a> {
             }
         }
         if !sockets.is_empty() {
-            if apis.iter().any(|s| matches!(&s.k, St::Eval(e) if app_marker(e, "app_owned").is_some())) {
-                return Err(fail("WebSocket rooms cannot share an app with owned or workspace record routes.".into(), &sockets[0]));
-            }
             let mut paths: Vec<String> = out.iter().filter_map(|st| {
                 let St::Handler { cond, .. } = &st.k else { return None; };
                 let args = app_marker(cond, "web_is")?;
@@ -9036,7 +8986,7 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        if apis.is_empty() {
+        if apis.is_empty() && records_apis.is_empty() {
             return Ok(out);
         }
         let mut links = String::new();
@@ -9067,14 +9017,6 @@ impl<'a> Parser<'a> {
                 ||text_value(&candidates[0].1[0])!="POST"||text_value(&candidates[0].1[1])!=path {
                 return Err(fail("A checked API needs exactly one matching ordinary POST rule and no overlapping POST rule.".into(),s));
             }
-            if apis.iter().any(|o| matches!(&o.k,St::Eval(e) if app_marker(e,"app_rest").is_some_and(|a|overlaps(&text_value(&a[0]))))) {
-                return Err(fail("A checked API cannot overlap a generated resource.".into(),s));
-            }
-            if apis.iter().any(|o| matches!(&o.k, St::Eval(e) if app_marker(e,"app_owned").is_some_and(|a| {
-                let base=text_value(&a[0]); overlaps(&base)||overlaps(&format!("{base}/{{_owned_key}}"))
-            }))) {
-                return Err(fail("A checked API cannot overlap a generated owned record route.".into(),s));
-            }
             typed_paths.insert(path.clone());
             let i=candidates[0].0;
             let r=out[i].clone();
@@ -9086,7 +9028,7 @@ impl<'a> Parser<'a> {
             if accounts.is_some(){
                 let roles=if role.is_empty(){vec![]}else{vec![role]};
                 let cond=allowed(self,&roles);
-                let deny=at(St::Eval(piece("rest denied",vec![])),s);
+                let deny=at(St::Eval(api_reply(403,"Forbidden",None)),s);
                 let mut auth=self.account_refresh(s);
                 auth.push(at(St::If{cond,then:body(guarded),else_:RefCell::new(Some(vec![deny]))},s));
                 guarded=auth;
@@ -9100,22 +9042,19 @@ impl<'a> Parser<'a> {
             let args = app_marker(cond, "web_is")?;
             Some((text_value(&args[0]), text_value(&args[1])))
         }).collect();
-        let authored_paths = paths.clone();
-        let mut api_route = |method: &str, path: &str, body: Vec<S>, source: &S, rest: bool| -> Res<()> {
+        let mut api_route = |path: &str, body: Vec<S>, source: &S| -> Res<()> {
             let path_parts: Vec<&str> = path.trim_matches('/').split('/').collect();
             if paths.iter().any(|(m, known)| {
-                if m != method && m != "*" { return false; }
+                if m != "GET" && m != "*" { return false; }
                 let parts: Vec<&str> = known.trim_matches('/').split('/').collect();
                 parts.len() == path_parts.len() && parts.iter().zip(&path_parts).all(|(a, b)| {
                     a == b || (a.len() > 2 && a.starts_with('{') && a.ends_with('}'))
                 })
             }) {
-                return Err(fail(format!("The app API address \"{}\" already has a {} rule.", path, method), source));
+                return Err(fail(format!("The app API address \"{}\" already has a GET rule.", path), source));
             }
-            paths.push((method.to_owned(), path.to_owned()));
-            let mut args = vec![text(method), text(path)];
-            if rest { args.push(text("rest-header-token")); }
-            let cond = builtin("web_is", args);
+            paths.push(("GET".to_owned(), path.to_owned()));
+            let cond = builtin("web_is", vec![text("GET"), text(path)]);
             out.push(at(St::Handler { cond, body: RefCell::new(body) }, source));
             Ok(())
         };
@@ -9123,90 +9062,6 @@ impl<'a> Parser<'a> {
         for s in &apis {
             let St::Eval(e) = &s.k else { unreachable!() };
             if app_marker(e,"app_typed").is_some(){continue;}
-            if let Some(args) = app_marker(e, "app_owned") {
-                let path = text_value(&args[0]);
-                let current = self.make_var(&text_value(&args[1]));
-                let declared = builtin(if args.len()==8 {"api_workspace"} else {"api_owned"}, vec![args[0].clone(), args[4].clone()]);
-                let mut inputs = vec![current.clone(), declared, args[2].clone(), args[3].clone(),
-                    args[4].clone(), self.app_var("email", "their email"), args[5].clone(), self.app_var("role", "their role")];
-                let data = if args.len()==8 {
-                    inputs.extend([args[6].clone(),args[7].clone(),self.app_var("__workspace epoch","their workspace epoch")]);
-                    builtin("workspace_acl",inputs)
-                } else {builtin("owned_acl",inputs)};
-                let ui = format!("/owned{}", &path[4..]);
-                let conflicts = |a: &str, b: &str| {
-                    let a: Vec<&str> = a.trim_matches('/').split('/').collect();
-                    let b: Vec<&str> = b.trim_matches('/').split('/').collect();
-                    a.len() == b.len() && a.iter().zip(&b).all(|(a,b)| a==b || a.starts_with('{') && a.ends_with('}') || b.starts_with('{') && b.ends_with('}'))
-                };
-                if args.len()==8 {
-                    for (route,methods) in [("/workspace",&["GET","POST","*"][..]),
-                                            ("/workspace/events/{_workspace_epoch}",&["GET","*"][..])] {
-                        if authored_paths.iter().any(|(_,p)| conflicts(route,p)) {
-                            return Err(fail("A workspace address conflicts with an existing route.".into(),s));
-                        }
-                        for verb in methods {
-                            let mut ops=self.account_refresh(s);
-                            ops.push(at(St::Eval(data.clone()),s));
-                            api_route(verb,route,ops,s,true)?;
-                        }
-                    }
-                    links.push_str("<li>GET/POST <a href=\"/workspace\">/workspace</a> (active workspace)</li>");
-                }
-                for (base,verb) in [(path.as_str(),"PATCH"),(ui.as_str(),"POST")] {
-                    let leaf = format!("{base}/{{_owned_key}}");
-                    if authored_paths.iter().any(|(_,p)| conflicts(base,p) || conflicts(&leaf,p)) {
-                        return Err(fail("An owned record address conflicts with an existing route.".into(),s));
-                    }
-                    for (route,methods) in [(base,&["GET","*"][..]),(leaf.as_str(),&["GET",verb,"*"][..])] {
-                        for method in methods {
-                            let action = if *method == verb {
-                                St::Assign { target: current.clone(), expr: data.clone() }
-                            } else { St::Eval(data.clone()) };
-                            let mut ops = self.account_refresh(s);
-                            ops.push(at(action,s));
-                            api_route(method,route,ops,s,true)?;
-                        }
-                    }
-                }
-                links.push_str(&format!("<li>GET <a href=\"{path}\">{path}</a> (owned records)</li>"));
-                continue;
-            }
-            if let Some(args) = app_marker(e, "app_rest") {
-                let path = text_value(&args[0]);
-                let role = text_value(&args[1]);
-                let accounts = self.app.as_ref().unwrap().accounts.is_some();
-                if !role.is_empty() && !accounts {
-                    return Err(fail("A resource role needs an app with accounts.".into(), s));
-                }
-                if !role.is_empty() && !self.app.as_ref().unwrap().accounts.as_ref().unwrap().contains(&role) {
-                    return Err(fail(format!("The resource role \"{role}\" is not declared by the app."),s));
-                }
-                let current = self.app_var(&format!("__rest {path}"), &format!("their resource at {path}"));
-                let access = if !role.is_empty() { format!("role: {role}") }
-                    else if accounts { "signed-in".into() } else { "session".into() };
-                for method in ["GET", "POST", "PUT", "PATCH", "DELETE", "*"] {
-                    let data = piece("rest resource", vec![current.clone(),
-                        builtin("api_resource", vec![text(&path), text(&access)])]);
-                    let action = if matches!(method, "GET" | "*") { St::Eval(data) }
-                        else { St::Assign { target: current.clone(), expr: data } };
-                    let mut ops = vec![at(action, s)];
-                    if accounts {
-                        let roles = if role.is_empty() { vec![] } else { vec![role.clone()] };
-                        let cond = allowed(self, &roles);
-                        let deny = at(St::Eval(piece("rest denied", vec![])), s);
-                        let mut auth = self.account_refresh(s);
-                        auth.push(at(St::If { cond, then: body(ops),
-                            else_: RefCell::new(Some(vec![deny])) }, s));
-                        ops = auth;
-                    }
-                    api_route(method, &path, ops, s, true)?;
-                    if method != "*" {
-                        links.push_str(&format!("<li>{method} <a href=\"{path}\">{path}</a></li>"));
-                    }
-                }
-                continue;
-            }
             let args = app_marker(e, "app_api").unwrap();
             let path = text_value(&args[0]);
             let value = &args[1];
@@ -9227,19 +9082,196 @@ impl<'a> Parser<'a> {
             }
             let data = builtin("api_data", vec![value.clone(), args[0].clone()]);
             first.push(reply(piece("api json", vec![data]), s));
-            api_route("GET", &path, first, s, false)?;
+            if let Some(roles) = guards.get(&("use".to_string(), path.clone())) {
+                let cond = allowed(self, roles);
+                let mut checked = self.account_refresh(s);
+                checked.push(at(St::If { cond, then: body(first), else_: RefCell::new(Some(vec![at(St::Eval(api_reply(403, "Forbidden", None)), s)])) }, s));
+                first = checked;
+            }
+            api_route(&path, first, s)?;
             links.push_str(&format!("<li>GET <a href=\"{0}\">{0}</a></li>", path));
         }
+        for path in &served {
+            links.push_str(&format!("<li>GET, POST <a href=\"{path}\">{path}</a>; GET, PUT, PATCH, DELETE {path}/{{key}}</li>"));
+        }
         let docs = format!("<!DOCTYPE html><html lang=\"en\"><meta charset=\"utf-8\"><title>API</title><h1>API</h1><ul>{}</ul><p><a href=\"/openapi.json\">OpenAPI document</a></p></html>", links);
-        let source = &apis[0];
-        api_route("GET", "/api", vec![reply(text(&docs), source)], source, false)?;
-        api_route("GET", "/openapi.json", vec![reply(piece("api json", vec![builtin("api_schema", vec![])]), source)], source, false)?;
+        let source = apis.iter().chain(&records_apis).next().unwrap();
+        api_route("/api", vec![reply(text(&docs), source)], source)?;
+        api_route("/openapi.json", vec![reply(piece("api json", vec![builtin("api_schema", vec![])]), source)], source)?;
         for (version, source) in &versions {
-            api_route("GET", &format!("/api/{version}/openapi.json"),
+            api_route(&format!("/api/{version}/openapi.json"),
                 vec![reply(piece("api json", vec![builtin("api_schema", vec![text(version)])]), source)],
-                source, false)?;
+                source)?;
         }
         Ok(out)
+    }
+
+    /// the app serves "/api/orders" for an order in the orders by its code: its rules, written with the sentences of
+    /// any other rule, so what a list kept in a database, a rule that fails or an open page does is the same here.
+    fn records_rules(&mut self, s: &S, rest: &[S], made: &[S], guards: &IndexMap<(String, String), Vec<String>>, start: Option<&[S]>,
+                     refused: &mut HashMap<*const Stmt, Vec<S>>) -> Res<Vec<S>> {
+        let fail = |msg: String| EngError::new(msg, s.line, &s.file);
+        let St::Eval(marker) = &s.k else { unreachable!() };
+        let args = app_marker(marker, "app_records").unwrap().to_vec();
+        let (address, rec, items, key, cond) = (text_value(&args[0]), args[1].clone(), args[2].clone(), text_value(&args[3]), args.get(4).cloned());
+        let thing = rec.var().unwrap().display.clone();
+        let listv = items.var().unwrap();
+        let Some(kind) = self.kinds.by_name.get(&thing).cloned() else {
+            return Err(fail(format!("There is no kind \"{thing}\". Say what the things of the list are, like: for an order in the orders, where an order has a code.")));
+        };
+        if !kind.parent.is_empty() || !kind.members.is_empty() || self.kinds.by_name.values().any(|o| o.parent == kind.name) {
+            return Err(fail(format!("An app API serves things of one kind, and a {thing} is one of several.")));
+        }
+        let key_said = self.kinds.display_of(&key);
+        if !kind.fields.contains(&key) {
+            return Err(fail(format!("The {thing} has no {key_said}, so its address can't be made from it.")));
+        }
+        let app = self.app.as_ref().unwrap();
+        let accounts = app.accounts.is_some();
+        if accounts && listv.name == "accounts" {
+            return Err(fail("An app API can't publish the accounts list. Make a list with just the public fields first.".into()));
+        }
+        if let Some(said) = listv.name.strip_prefix(USER).and_then(|n| app.keeps.get(n)).filter(|_| listv.scope == "user") {
+            return Err(fail(format!("The app keeps {said} for every visitor, so they are no one's own: write the {said}, not their {said}.")));
+        }
+        let own_list = listv.scope == "user";
+        let whole = format!("{address}/{{_key}}");
+        for route in [&address, &whole] {
+            let a: Vec<&str> = route.trim_matches('/').split('/').collect();
+            let wild = |x: &str| x.starts_with('{') && x.ends_with('}');
+            if rest.iter().chain(made).any(|r| {
+                let St::Handler { cond, .. } = &r.k else { return false };
+                let Some(args) = app_marker(cond, "web_is") else { return false };
+                let known = text_value(&args[1]);
+                let b: Vec<&str> = known.trim_matches('/').split('/').collect();
+                a.len() == b.len() && (a.iter().zip(&b).all(|(x, y)| x == y || wild(x)) || a.iter().zip(&b).all(|(x, y)| x == y || wild(y)))
+            }) {
+                return Err(fail(format!("The app API address \"{route}\" already has a rule.")));
+            }
+        }
+        let at = |k: St| -> S { Rc::new(Stmt { line: s.line, file: s.file.clone(), written: false, k }) };
+        let mut own = |name: &str, display: &str| -> E { // each address has its own: another's things may be of another kind
+            let name = format!("__api {name} {address}");
+            self.globals.entry(name.clone()).or_insert_with(|| display.to_string());
+            self.make_var(&name)
+        };
+        let (found, sent, new, other) = (own("found", "found"), own("sent", "what was sent"), own("new", "the new one"),
+                                         own("other", "the other one"));
+        let piece = |kind: &str, parts: Vec<E>| -> E { builtin("app_piece", vec![text(kind), ex(Ex::ListLit(parts))]) };
+        let set = |v: &E, e: E| at(St::Assign { target: v.clone(), expr: e });
+        let yes = |cond: E, then: Vec<S>, no: Option<Vec<S>>| at(St::If { cond, then: body(then), else_: RefCell::new(no) });
+        let refuse = |status: u32, error: &str| at(St::Eval(api_reply(status, error, None)));
+        let shown = |v: &E| ex(Ex::Concat(vec![field(v.clone(), &key, &key_said)]));
+        let json_of = |v: &E| builtin("to_json", vec![v.clone()]);
+        let same = cmp("==", shown(&rec), builtin("form_value", vec![text("_key")]));
+        let mine = match &cond { Some(c) => logic("and", vec![same, c.clone()]), None => same };
+        let reading = guards.get(&("use".to_string(), address.clone())).cloned();
+        let writing = guards.get(&("change".to_string(), address.clone())).cloned();
+        let access = |roles: &Option<Vec<String>>| match roles {
+            _ if !accounts => "session".to_string(),
+            Some(r) if !r.is_empty() => format!("role: {}", r.join(", ")),
+            _ => "signed-in".to_string(),
+        };
+        let key_word = key_said.replace(' ', "_");
+        let some = match &cond {
+            Some(c) => ex(Ex::Comprehension { var: rec.clone(), items: items.clone(), expr: None, cond: Some(c.clone()) }),
+            None => items.clone(),
+        };
+        let listed = builtin("api_records", vec![some, text(&address), text(&key_word), text(&access(&reading)),
+            text(&access(if writing.as_ref().is_some_and(|w| !w.is_empty()) { &writing } else { &reading }))]);
+        let one = |status: u32, more: Option<E>| {
+            let mut parts = vec![text(&status.to_string()), json_of(&rec)];
+            parts.extend(more);
+            at(St::Eval(piece("api reply", parts)))
+        };
+        let read = |now: E| set(&sent, builtin("api_read", vec![items.clone(), now, text(&key_word)]));
+        let ready = || cmp("!=", sent.clone(), text(""));
+        let as_kind = || ex(Ex::FromJson(sent.clone(), Spec::Kind(kind.clone()), Default::default()));
+        let change = || {                          // the new fields, unless the thing would no longer be one of these
+            let mut now: Vec<S> = kind.fields.iter().filter(|f| **f != key).map(|f| {
+                let said = self.kinds.display_of(f);
+                at(St::Assign { target: field(rec.clone(), f, &said), expr: field(new.clone(), f, &said) })
+            }).collect();
+            let done = one(200, None);
+            let changed = if let Some(c) = &cond {
+                now.push(yes(logic("not", vec![c.clone()]), vec![at(St::Fail(vec![text("Not allowed")], "not allowed".into()))], None));
+                let undo = at(St::Eval(builtin("as_one_undo", vec![])));
+                let no = yes(cmp("==", builtin("error_kind", vec![]), text("not allowed")), vec![refuse(403, "Not allowed")],
+                             Some(vec![at(St::Eval(builtin("fail_on", vec![])))]));
+                let together = at(St::Try { body: body(now), handler: RefCell::new(Some(vec![undo])) });
+                vec![at(St::Try { body: body(vec![together, done]), handler: RefCell::new(Some(vec![no])) })]
+            } else {
+                now.push(done);
+                now
+            };
+            let wrong = at(St::Eval(piece("api field", vec![text(&key_word)])));
+            yes(ready(), vec![set(&new, as_kind()), yes(cmp("==", shown(&new), shown(&rec)), changed, Some(vec![wrong]))], None)
+        };
+        let with_one = |mut then: Vec<S>| {
+            then.insert(0, set(&found, num(1)));
+            then.push(at(St::Break));
+            vec![set(&found, num(0)),
+                 at(St::ForEach { var: rec.clone(), items: items.clone(), body: body(vec![yes(mine.clone(), then, None)]), kind: RefCell::new(String::new()) }),
+                 yes(cmp("==", found.clone(), num(0)), vec![refuse(404, "Not found")], None)]
+        };
+        let href = builtin("join", vec![ex(Ex::ListLit(vec![text(&format!("{address}/")), builtin("path_part", vec![shown(&rec)])])), text("")]);
+        let mut add = vec![at(St::AddTo { target: items.clone(), expr: rec.clone(), create: false, kind: RefCell::new(String::new()) }), one(201, Some(href))];
+        if let Some(c) = &cond {
+            add = vec![yes(c.clone(), add, Some(vec![refuse(403, "Not allowed")]))];
+        }
+        let create = vec![read(text("")), yes(ready(), vec![
+            set(&rec, as_kind()), set(&found, num(0)),
+            at(St::ForEach { var: other.clone(), items: items.clone(), body: body(vec![
+                yes(cmp("==", shown(&other), shown(&rec)), vec![set(&found, num(1)), at(St::Break)], None)]), kind: RefCell::new(String::new()) }),
+            yes(cmp("==", found.clone(), num(1)), vec![refuse(409, "Already exists")], Some(add))], None)];
+        let not_here = |allow: &str| vec![at(St::Eval(api_reply(405, "Method not allowed", Some(allow))))];
+        let rules = vec![
+            ("GET", &address, vec![at(St::Reply { parts: vec![piece("api json", vec![listed])], buttons: vec![] })], false),
+            ("POST", &address, create, true),
+            ("*", &address, not_here("GET, POST"), false),
+            ("GET", &whole, with_one(vec![one(200, None)]), false),
+            ("PUT", &whole, with_one(vec![read(text("")), change()]), true),
+            ("PATCH", &whole, with_one(vec![read(json_of(&rec)), change()]), true),
+            ("DELETE", &whole, with_one(vec![at(St::RemoveValue { items: items.clone(), value: rec.clone() }),
+                                             at(St::Eval(piece("api reply", vec![text("204"), text("")])))]), true),
+            ("*", &whole, not_here("GET, PUT, PATCH, DELETE"), false),
+        ];
+        let mut out = Vec::new();
+        for (method, path, mut ops, changes) in rules {
+            if changes {                           // the token first: another site can't make the browser do it
+                ops = vec![yes(cmp("==", piece("api token", vec![]), text("ok")), ops, None)];
+            }
+            if let Some(start) = start.filter(|_| own_list) {
+                let started = self.app_var("__started", "their start");
+                let mut first = vec![set(&started, num(1))];
+                first.extend(start.iter().cloned());
+                ops.insert(0, yes(cmp("==", started, num(0)), first, None));
+            }
+            if accounts {
+                let mut may = self.may(reading.as_deref().unwrap_or(&[]));
+                if let Some(w) = writing.as_ref().filter(|_| changes) {
+                    may = logic("and", vec![may, self.may(w)]);
+                }
+                let mut checked = self.account_refresh(s);
+                checked.push(yes(may, ops, Some(vec![refuse(403, "Forbidden")])));
+                ops = checked;
+            }
+            let rule = at(St::Handler { cond: builtin("web_is", vec![text(method), text(path), text("rest-header-token")]), body: body(ops) });
+            if changes {
+                refused.insert(Rc::as_ptr(&rule), vec![refuse(409, "Already exists")]);
+            }
+            out.push(rule);
+        }
+        Ok(out)
+    }
+
+    /// Whether the visitor may open the screen, tap the button or use the address.
+    fn may(&mut self, roles: &[String]) -> E {
+        if roles.is_empty() {
+            return cmp("!=", self.app_var("email", "their email"), text(""));
+        }
+        let mut tests: Vec<E> = roles.iter().map(|r| cmp("==", self.app_var("role", "their role"), text(r))).collect();
+        if tests.len() == 1 { tests.remove(0) } else { logic("or", tests) }
     }
 
     /// At the start of each screen and tap of an app with accounts: the visitor's account as it is now (an admin may
@@ -9280,25 +9312,17 @@ impl<'a> Parser<'a> {
         refresh
     }
 
+    /// The kind that a word for many of its things names: orders -> order, boxes -> box, entries -> entry.
+    fn kind_of_many(&self, word: &str) -> Option<Kind> {
+        [word.strip_suffix('s').map(str::to_string), word.strip_suffix("es").map(str::to_string), word.strip_suffix("ies").map(|w| format!("{w}y"))]
+            .into_iter().flatten().find_map(|one| self.kinds.by_name.get(&one).cloned())
+    }
+
     /// The kind of the things in a list kept in a database: shards are shard, boxes box, entries entry.
     fn stored_kind(&self, name: &str, said: &str, node: &S) -> Res<Kind> {
         let last = name.split(' ').last().unwrap_or(name);
-        let mut cands = Vec::new();
-        if let Some(c) = last.strip_suffix('s') {
-            cands.push(c.to_string());
-        }
-        if let Some(c) = last.strip_suffix("es") {
-            cands.push(c.to_string());
-        }
-        if let Some(c) = last.strip_suffix("ies") {
-            cands.push(format!("{}y", c));
-        }
-        for c in cands {
-            if !c.is_empty() {
-                if let Some(k) = self.kinds.by_name.get(&c) {
-                    return Ok(k.clone());
-                }
-            }
+        if let Some(kind) = self.kind_of_many(last) {
+            return Ok(kind);
         }
         let one = last.strip_suffix('s').unwrap_or(last);
         Err(EngError::new(

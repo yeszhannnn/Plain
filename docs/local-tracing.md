@@ -18,22 +18,17 @@ app-authored logs are not copied into the capture or sanitized by this feature.
 
 - Incoming HTTP uses a single valid [W3C version 00 traceparent](https://www.w3.org/TR/trace-context-1/).
   Missing, duplicate, malformed and unsupported values start a fresh trace. Baggage and tracestate are not
-  recorded or forwarded. Early protocol rejections and streaming lifetimes are not part of this preview.
+  recorded or forwarded. Requests refused before a rule and the life of open streams have no span.
 - Within the request, SQLite query, kept-list load/save and ordinary background work can produce child spans.
   An explicit paired SQLite write is timed as one operation, including commit or rollback.
   Synchronous outbound HTTP is timed. Plain adds context only on its existing no-redirect custom-header
   HTTP path to literal IPv4 loopback (`http://127.0.0.1`), without a proxy or overriding an authored
-  traceparent. This avoids forwarding context through redirects or external services in the preview.
+  traceparent. This avoids forwarding context through redirects or external services.
 - A program that a service starts continues the service's trace: pass the current W3C traceparent to it as
   `PLAIN_TRACEPARENT`.
 
-This is a local preview, not an arbitrary OTLP service exporter, a sampler, or propagation for the
-experimental native HTTP reactor or specialized suspended job modes. The authored Dispatch integration
-test uses a local consumer, real authenticated assignment, SQLite, and a program that the consumer starts.
-
-The preview does not add instrumentation to the Redis/shared-memory coordinator, signing in with other
-services, or uploaded-object storage. Account and workspace protections remain unchanged. PostgreSQL and
-mixed deployment compositions are not covered by this acceptance test.
+Tracing writes a file: it neither samples nor sends spans to a service, so let a collector read the file. There are no
+spans for Redis, for signing in with other services or for uploads in S3 storage.
 
 Slow-query logging is independent: `PLAIN_SLOW_QUERY_MS` emits a thresholded,
 source-located stderr record, while `PLAIN_TRACE_FILE` emits a correlated

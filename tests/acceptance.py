@@ -58,8 +58,6 @@ CHECKS = {
     "typed_request_native.py": "{rust}",
     "websocket_room_native.py": "{playwright} {rust}",
     "window_browser.py": "CHROMIUM={chromium} {playwright} {rs:examples/apps/window.eng}",
-    "workspace_cache_native.py": "{py:examples/workspaces/dispatch.eng} {rs:examples/workspaces/dispatch.eng} "
-                                 "{redis-server} {redis-cli}",
     "xlsx_roundtrip.py": "{openpyxl} {rust}",
 }
 

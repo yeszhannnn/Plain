@@ -1,4 +1,4 @@
-# Local module documentation preview
+# Documentation of a module
 
 From the repository root, use a trusted, standalone explicit module (SPEC section 7):
 
