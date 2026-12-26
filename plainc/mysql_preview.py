@@ -82,6 +82,8 @@ def cell(value):
             value += f".{fraction:06}"
     if not isinstance(value,str):
         raise failure("MySQL result type is not supported")
+    if len(value.encode("utf-8")) > 16 * 1024 * 1024:
+        raise failure("MySQL column exceeds preview size limit")
     if "\0" in value:
         raise failure("Embedded NUL cannot be represented as Plain Text")
     return quote(value)

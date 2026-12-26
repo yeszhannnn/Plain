@@ -36,6 +36,25 @@ class MySQLPreviewControls(unittest.TestCase):
                          "-92233720368547758.08")
         self.assertEqual(mysql_preview.param(True,"Bool"),1)
 
+    def test_text_cell_limit_counts_utf8_bytes_not_characters(self):
+        limit = 16 * 1024 * 1024
+        for value in ("a" * limit, "é" * (limit // 2)):
+            with self.subTest(characters=len(value)):
+                result = mysql_preview.cell(value)
+                self.assertTrue(result == '"' + value + '"')
+                self.assertEqual(len(result.encode("utf-8")), limit + 2)
+                with self.assertRaisesRegex(mysql_preview.Error,
+                                            "MySQL column exceeds preview size limit"):
+                    mysql_preview.cell(value + "a")
+
+    def test_large_binary_cell_remains_null(self):
+        value = b"a" * (16 * 1024 * 1024 + 1)
+        for binary in (value, bytearray(value), memoryview(value)):
+            self.assertEqual(mysql_preview.cell(binary), "null")
+        self.assertEqual(mysql_preview.cell(None), "null")
+        self.assertEqual(mysql_preview.cell(Decimal("1234567890123456.1234567890")),
+                         "1234567890123456.1234567890")
+
     def test_configuration_does_not_permit_transport_fallback(self):
         with patch.dict(os.environ,{},clear=True):
             with self.assertRaisesRegex(mysql_preview.Error,"Configure one MySQL host"):
