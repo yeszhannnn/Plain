@@ -7,10 +7,12 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 import warnings
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import release_set
 from release_set import inspect, stage
 from release_version import TARGETS, exe_name, metadata
 
@@ -141,6 +143,57 @@ class ReleaseSet(unittest.TestCase):
                     else:
                         with self.assertRaises((ValueError, zipfile.BadZipFile)):
                             inspect(TAG,"x86_64-windows",path,inventory=inventory)
+
+    def test_inspect_does_not_hash_one_archive_and_parse_an_incoming_replacement(self):
+        for fmt in ("tar.gz", "zip"):
+            with self.subTest(fmt=fmt), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp)
+                path=package(root,"x86_64-windows",fmt)
+                replacement=root/"replacement"
+                path.rename(replacement)
+                path.write_bytes(b"not an archive")
+                invalid=hashlib.sha256(path.read_bytes()).hexdigest()
+                path.with_name(path.name+".sha256").write_text(f"{invalid} *{path.name}\n")
+                real_digest=release_set.digest
+                first=True
+
+                def swap(stream):
+                    nonlocal first
+                    value=real_digest(stream)
+                    if first:
+                        first=False
+                        self.assertEqual(value,invalid)
+                        replacement.replace(path)
+                    return value
+
+                with patch.object(release_set,"digest",side_effect=swap):
+                    with self.assertRaises((ValueError, OSError, zipfile.BadZipFile, tarfile.TarError)):
+                        inspect(TAG,"x86_64-windows",path)
+
+    def test_stage_rechecks_the_sidecar_copied_after_inspection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            inputs=root/"inputs"
+            for target in TARGETS:
+                d=inputs/target
+                d.mkdir(parents=True)
+                package(d,target,"tar.gz")
+                if target.endswith("-windows"):
+                    package(d,target,"zip")
+            real_inspect=release_set.inspect
+
+            def swap_sidecar(tag,target,path,inventory=False):
+                result=real_inspect(tag,target,path,inventory=inventory)
+                if target=="x86_64-linux":
+                    side=path.with_name(path.name+".sha256")
+                    side.write_text(f"{'0'*64} *{path.name}\n")
+                return result
+
+            out=root/"dist"
+            with patch.object(release_set,"inspect",side_effect=swap_sidecar):
+                with self.assertRaises(ValueError):
+                    stage(TAG,inputs,out)
+            self.assertFalse(out.exists())
 
     def test_hash_and_path(self):
         with tempfile.TemporaryDirectory() as tmp:

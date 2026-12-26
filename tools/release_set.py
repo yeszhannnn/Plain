@@ -1,7 +1,9 @@
 """Inspect release layout and digest without executing binaries or claiming signature verification."""
 import argparse
 import gzip
+import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -97,36 +99,52 @@ def inspect_members(archive, tag, target, root, iszip, inventory=False):
         return contents
 
 
+def verified_sidecar(path, checksum):
+    sidecar = path.with_name(path.name + ".sha256")
+    demand(sidecar.is_file() and not sidecar.is_symlink(), "expected ordinary SHA-256 sidecar")
+    with sidecar.open("rb") as record:
+        raw = record.read(512)
+    match = re.fullmatch(rb"([0-9a-fA-F]{64}) [ *]([^\r\n]+)\r?\n", raw)
+    demand(len(raw) < 512 and match and match[2] == path.name.encode("ascii") and
+           match[1].decode().lower() == checksum, "wrong archive checksum or name")
+    return raw
+
+
 def inspect(tag, target, path, inventory=False):
     from_tag(tag)
     root = f"plain-{tag}-{target}"
     iszip = path.name.endswith(".zip")
     demand(target in TARGETS and (not iszip or target.endswith("-windows")), "unexpected platform or format")
     demand(path.name == root + (".zip" if iszip else ".tar.gz"), "wrong archive name")
-    sidecar = path.with_name(path.name + ".sha256")
-    demand(path.is_file() and not path.is_symlink() and path.stat().st_size <= MAX_ARCHIVE and
-           sidecar.is_file() and not sidecar.is_symlink() and sidecar.stat().st_size < 512,
-           "expected bounded ordinary archive and sidecar")
-    with path.open("rb") as f:
-        checksum = digest(f)
-    record = re.fullmatch(rb"([0-9a-fA-F]{64}) [ *]([^\r\n]+)\r?\n", sidecar.read_bytes())
-    demand(record and record[2] == path.name.encode("ascii") and record[1].decode().lower() == checksum,
-           "wrong archive checksum or name")
-    if iszip:
-        with zipfile.ZipFile(path) as archive:
-            contents = inspect_members(archive, tag, target, root, True, inventory)
-            if not inventory:
-                demand(archive.testzip() is None, "ZIP member CRC mismatch")
-    else:
-        with gzip.open(path, "rb") as source, tempfile.TemporaryFile() as plain:
-            total = 0
-            for chunk in iter(lambda: source.read(1 << 20), b""):
-                total += len(chunk)
-                demand(total <= MAX_TAR, "expanded archive exceeds limit")
-                plain.write(chunk)
-            plain.seek(0)
-            with tarfile.open(fileobj=plain, mode="r:") as archive:
-                contents = inspect_members(archive, tag, target, root, False, inventory)
+    demand(path.is_file() and not path.is_symlink(), "expected ordinary archive")
+    # Hash and parse the same open file, never a replacement at its path.
+    with path.open("rb") as source:
+        before = os.fstat(source.fileno())
+        demand(stat.S_ISREG(before.st_mode) and before.st_size <= MAX_ARCHIVE,
+               "expected bounded ordinary archive")
+        checksum = digest(source)
+        verified_sidecar(path, checksum)
+        source.seek(0)
+        if iszip:
+            with zipfile.ZipFile(source) as archive:
+                contents = inspect_members(archive, tag, target, root, True, inventory)
+                if not inventory:
+                    demand(archive.testzip() is None, "ZIP member CRC mismatch")
+        else:
+            with gzip.GzipFile(fileobj=source, mode="rb") as compressed, tempfile.TemporaryFile() as plain:
+                total = 0
+                for chunk in iter(lambda: compressed.read(1 << 20), b""):
+                    total += len(chunk)
+                    demand(total <= MAX_TAR, "expanded archive exceeds limit")
+                    plain.write(chunk)
+                plain.seek(0)
+                with tarfile.open(fileobj=plain, mode="r:") as archive:
+                    contents = inspect_members(archive, tag, target, root, False, inventory)
+        after = os.fstat(source.fileno())
+        demand(not path.is_symlink() and os.path.samestat(after, path.stat()) and
+               (before.st_size, before.st_mtime_ns, before.st_ctime_ns) ==
+               (after.st_size, after.st_mtime_ns, after.st_ctime_ns),
+               "release artifact changed while inspecting")
     return (checksum, contents) if inventory else checksum
 
 
@@ -154,8 +172,9 @@ def stage(tag, inputs, destination):
             else:
                 checksum = inspect(tag, target, path)
             sidecar = path.with_name(path.name + ".sha256")
-            with sidecar.open("rb") as record:
-                sidecar_checksum = digest(record)
+            # Re-check the exact record whose bytes will be copied. It may
+            # have changed after the archive inspection.
+            sidecar_checksum = hashlib.sha256(verified_sidecar(path, checksum)).hexdigest()
             paths.extend(((path, checksum), (sidecar, sidecar_checksum)))
     destination.mkdir()
     try:
