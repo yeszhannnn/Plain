@@ -1,0 +1,18 @@
+a score has a label and a points.
+set scores to an empty list.
+add a new score with label "first", points 7 to scores.
+set other scores to scores.
+add a new score with label "second", points 7 to other scores.
+add a new score with label "third", points 10 to scores.
+sort other scores by points from highest to lowest.
+say the label of s for every s in scores.
+say the label of (the score in scores with the smallest points).
+say the label of (the score in scores with the highest points).
+
+set numbers to 1 and 2.
+for each n in numbers
+  say n.
+  if n is 2, add 3 to numbers.
+that's all.
+say numbers.
+say the length of "Café🌿".

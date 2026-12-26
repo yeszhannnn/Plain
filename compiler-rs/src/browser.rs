@@ -383,7 +383,7 @@ type Frame = HashMap<String,Datum>;
 #[derive(Clone)]
 enum Datum {
     Nothing, Money(i64, Currency), MoneyPart(i64, i64, Currency),
-    JsonBool(bool), JsonDecimal(f64), Ratio(i64, i64), Decimal(f64), Int(i64), Text(String), List(Vec<Datum>), Record(crate::core::Kind, Frame), Closure(E,Frame),
+    JsonBool(bool), JsonDecimal(f64), Ratio(i64, i64), Decimal(f64), Int(i64), Text(String), List(std::rc::Rc<std::cell::RefCell<Vec<Datum>>>), Record(crate::core::Kind, Frame), Closure(E,Frame),
 }
 use Datum::*;
 fn key(e:&E)->Option<String>{
@@ -397,7 +397,32 @@ fn condition(d: Datum) -> Option<bool> {
         _ => None,
     }
 }
-fn list(d:Datum)->Option<Vec<Datum>>{if let List(l)=d{Some(l)}else{None}}
+fn list(d:Datum)->Option<Vec<Datum>>{if let List(l)=d{Some(l.borrow().clone())}else{None}}
+fn new_list(items: Vec<Datum>) -> Datum { List(std::rc::Rc::new(std::cell::RefCell::new(items))) }
+// Safe key expressions: no command/function invocation or list mutation.
+fn preview_order_key(e: &E) -> bool {
+    match &e.k {
+        Ex::Var(_) | Ex::Num(_) | Ex::Dec(_) | Ex::Text(_) => true,
+        Ex::Field { obj, .. } => preview_order_key(obj),
+        Ex::Builtin(name, args) if name == "length" && args.len() == 1 => preview_order_key(&args[0]),
+        _ => false,
+    }
+}
+fn scalar_order(a: &Datum, b: &Datum) -> Option<std::cmp::Ordering> {
+    match (a, b) {
+        (Int(x), Int(y)) => Some(x.cmp(y)),
+        (Decimal(x), Decimal(y)) if x.is_finite() && y.is_finite() => x.partial_cmp(y),
+        _ => None,
+    }
+}
+fn safe_decimal_text(n: f64) -> Option<String> {
+    // Restrict to ordinary fixed notation and at most 12 significant digits,
+    // where Python and C's 12g formatting agree with shortest-roundtrip text.
+    if !n.is_finite() || n.abs() >= 1e6 || (n != 0. && n.abs() < 1e-4) { return None; }
+    let text = crate::pyfmt::float_repr(n);
+    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+    (digits.trim_start_matches('0').trim_end_matches('0').len() <= 12).then_some(text)
+}
 fn ratio_parts(d: Datum) -> Option<(i128, i128)> {
     match d {
         Ratio(n, d) => Some((n.into(), d.into())),
@@ -451,8 +476,7 @@ fn show(d:Datum)->Option<String>{
         MoneyPart(..) => return None,
         Nothing => "nothing".into(),
         Ratio(n, d) => exact_text(n, d),
-        Decimal(n) if n.abs() < 1e6 && (n * 2.).fract() == 0. => crate::pyfmt::float_repr(n),
-        Decimal(_) => return None,
+        Decimal(n) => safe_decimal_text(n)?,
         JsonBool(v)=>v.to_string(),JsonDecimal(v)=>format!("{v:.1}"),Int(n)=>n.to_string(),Text(t)=>t,Closure(..)=>"function".into(),
         Record(kind, fields) if kind.parent.is_empty() && kind.members.is_empty() => {
             let mut parts = Vec::new();
@@ -466,6 +490,7 @@ fn show(d:Datum)->Option<String>{
         }
         Record(..)=>return None,
         List(l)=>{
+            let l = l.borrow().clone();
             if l.is_empty(){return None}
             let mut s=String::new();
             let n=l.len();
@@ -626,7 +651,7 @@ fn json_preview(raw: &str, path: &str, op: &str) -> Option<Result<Datum, String>
                 if rest.starts_with(']') { break; }
                 tail = json_ws(rest.strip_prefix(',')?);
             }
-            Some(List(items))
+            Some(new_list(items))
         }
         "json_text" => Some(Text(serde_json::from_str(fragment).ok()?)),
         "json_json" => Some(Text(fragment.to_owned())),
@@ -639,7 +664,7 @@ fn json_preview(raw: &str, path: &str, op: &str) -> Option<Result<Datum, String>
                 if rest.starts_with('}') { break; }
                 tail = json_ws(rest.strip_prefix(',')?);
             }
-            Some(List(keys))
+            Some(new_list(keys))
         }
         _ => None,
     };
@@ -934,7 +959,7 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
         Ex::Nothing => Nothing,
         Ex::Num(n)=>Int(*n), Ex::Text(t)=>Text(t.clone()),
         Ex::Var(_)=>f.get(&self.local_key(e)?)?.clone(),
-        Ex::ListLit(xs)=>List(xs.iter().map(|x|self.eval(x,f)).collect::<Option<_>>()?),
+        Ex::ListLit(xs)=>new_list(xs.iter().map(|x|self.eval(x,f)).collect::<Option<_>>()?),
         // Plain records with initialized scalar fields and absent optional Int/Text.
         // No inheritance or field mutation here.
         Ex::New(kind, values) if self.flat_leaf(kind) => {
@@ -955,7 +980,7 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
                 let optional = matches!(specs.get(field), Some(crate::core::Spec::Maybe(spec))
                     if matches!(spec.as_ref(), crate::core::Spec::Int | crate::core::Spec::Text));
                 if !(matches!(value, Int(_) | Text(_) | Money(..))
-                    || matches!(value, Decimal(n) if n.is_finite()) && matches!(specs.get(field), Some(crate::core::Spec::Float))
+                    || matches!(value, Decimal(n) if n.is_finite()) && self.types.kind_fields(kind).iter().any(|(name, t)| name == field && matches!(t, Ty::C(c) if c.name == "Float"))
                     || optional && matches!(value, Nothing))
                     || fields.insert(field.clone(), value).is_some() { return None; }
             }
@@ -1080,10 +1105,49 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
             } as i64)
         }
         Ex::Builtin(name, args) if name == "length" && args.len() == 1 => {
-            Int(list(self.eval(&args[0], f)?)?.len() as i64)
+            match self.eval(&args[0], f)? {
+                Text(t) if !t.contains('\0') => Int(t.chars().count() as i64),
+                List(items) => Int(items.borrow().len() as i64),
+                _ => return None,
+            }
         }
         Ex::Builtin(name,args) if name=="largest"=>{
             Int(list(self.eval(args.first()?,f)?)?.into_iter().map(number).collect::<Option<Vec<_>>>()?.into_iter().max()?)
+        }
+        Ex::Builtin(name, args) if name == "average" && args.len() == 1 => {
+            if !matches!(self.types.of(e), Ty::C(c) if c.name == "Float") { return None; }
+            let items = list(self.eval(&args[0], f)?)?;
+            if items.is_empty() { return self.raise("list", "There is no average of an empty list."); }
+            // Native and reference both use numeric accumulation. Reject risky
+            // rounding/cancellation outside a bounded decimal-tenths subset.
+            let mut sum = 0i64;
+            let mut sequential = 0.0;
+            for item in &items {
+                let Decimal(n) = item else { return None; };
+                if !n.is_finite() || n.abs() > 10000. || (n * 10.).fract() != 0. { return None; }
+                sum = sum.checked_add((n * 10.) as i64)?;
+                sequential += n;
+            }
+            let exact = sum as f64 / (10. * items.len() as f64);
+            let native = sequential / items.len() as f64;
+            if safe_decimal_text(native)? != safe_decimal_text(exact)? { return None; }
+            Decimal(native)
+        }
+        Ex::BestBy { var, items, key: by, largest } if preview_order_key(by) => {
+            let values = list(self.eval(items, f)?)?;
+            if values.is_empty() { return self.raise("list", format!("There is no {} item in an empty list.", if *largest {"largest"} else {"smallest"})); }
+            let mut best: Option<(Datum, Datum)> = None;
+            for item in values {
+                f.insert(self.local_key(var)?, item.clone());
+                let score = self.eval(by, f)?;
+                let replace = match &best {
+                    None => true,
+                    Some((_, previous)) => if *largest { scalar_order(&score, previous)?.is_gt() } else { scalar_order(&score, previous)?.is_lt() },
+                };
+                scalar_order(&score, &score)?;
+                if replace { best = Some((item, score)); }
+            }
+            best?.0
         }
         Ex::Call{func,args}=>{
             let fun=func.borrow();
@@ -1108,7 +1172,7 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
                 if let Some(c)=cond{if !condition(self.eval(c,&mut local)?)?{continue}}
                 result.push(if let Some(x)=expr{self.eval(x,&mut local)?}else{d});
             }
-            List(result)
+            new_list(result)
         }
         // Sequential reference semantics, not a browser thread pool.
         Ex::Parallel{items,value,keep}=>{
@@ -1117,7 +1181,7 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
                 if let Some(k)=keep{if !condition(self.invoke(self.eval(k,f)?,vec![d.clone()])?)?{continue}}
                 result.push(if let Some(v)=value{self.invoke(self.eval(v,f)?,vec![d])?}else{d});
             }
-            List(result)
+            new_list(result)
         }
         _=>return None
     })
@@ -1173,6 +1237,31 @@ fn block(&self, body:&[S],f:&mut Frame,out:&mut String,console:bool)->Option<Opt
             St::FuncDef(_)=>{},
             St::CallStmt(expr) if console => self.command(expr, f, out)?,
             St::Assign{target,expr}=>{let d=self.eval(expr,f)?;f.insert(self.local_key(target)?,d);}
+            St::AddTo{target,expr,kind,..} if console && kind.borrow().as_str() == "list" => {
+                let List(items) = self.eval(target,f)? else { return None; };
+                let value = self.eval(expr,f)?;
+                let Ty::C(t) = self.types.of(target) else { return None; };
+                if t.name != "List" { return None; }
+                let accepted = self.command_arg(value, t.args.first()?)?;
+                items.borrow_mut().push(accepted);
+            }
+            St::Sort {items, var: Some(var), key: Some(by), descending} if console && preview_order_key(by) => {
+                let List(items) = self.eval(items, f)? else { return None; };
+                let snapshot = items.borrow().clone();
+                let mut keyed = Vec::new();
+                for item in snapshot {
+                    f.insert(self.local_key(var)?, item.clone());
+                    let score = self.eval(by,f)?;
+                    scalar_order(&score,&score)?;
+                    if let Some((_, first)) = keyed.first() { scalar_order(&score, first)?; }
+                    keyed.push((item, score));
+                }
+                keyed.sort_by(|a,b| {
+                    let cmp = scalar_order(&a.1,&b.1).expect("validated key types");
+                    if *descending { cmp.reverse() } else { cmp }
+                });
+                *items.borrow_mut() = keyed.into_iter().map(|(item, _)| item).collect();
+            }
             St::AddTo{target,expr,..}=>{
                 let a = self.eval(target, f)?;
                 let b = self.eval(expr, f)?;
@@ -1202,7 +1291,12 @@ fn block(&self, body:&[S],f:&mut Frame,out:&mut String,console:bool)->Option<Opt
                 if let Some(d)=self.block(arm,f,out,console)?{return Some(Some(d))}
             }
             St::ForEach{var,items,body,..}=>{
-                for d in list(self.eval(items,f)?)?{
+                let List(values) = self.eval(items,f)? else { return None; };
+                let mut i = 0;
+                loop {
+                    let next = values.borrow().get(i).cloned();
+                    let Some(d) = next else { break; };
+                    i += 1;
                     f.insert(self.local_key(var)?,d);
                     if let Some(d)=self.block(&body.borrow(),f,out,console)?{return Some(Some(d))}
                 }
