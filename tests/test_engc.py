@@ -4184,8 +4184,9 @@ const { chromium } = require("playwright");
                                 "saved /shard/s%202 Shard · Ops", "card /shard/s-1 Shard · Ops"], why)
 
 
-@unittest.skipUnless(shutil.which("node") and os.path.exists("/usr/lib/wasm32-wasi/libc.a"),
-                     "the playground needs wasi-libc and node")
+@unittest.skipUnless(shutil.which("node") and os.path.exists(
+    os.getenv("PLAIN_TEST_WASI_LIBC", "/usr/lib/wasm32-wasi/libc.a")),
+    "the playground needs wasi-libc and node")
 class Playground(unittest.TestCase):
     """The site's playground: the server compiles, site/runner.js runs the program as a browser worker would."""
 
