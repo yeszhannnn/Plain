@@ -5,35 +5,21 @@
 
 Examples that can't be Windows programs (the network, sites, databases, Python) are left out, with the reason."""
 
-import glob
 import json
 import os
 import subprocess
 import sys
 
+from example_fixtures import example_goldens as classify_goldens
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EX = os.path.join(ROOT, "examples")
 # examples that are known to print something else on Windows, and why
 KNOWN = {"dates": "Windows has no time zone database, so only UTC and offsets like +05:00 work there"}
-# These are dedicated scenario/diagnostic expectations, not program stdout.
-NON_STDOUT_GOLDENS = {"workspaces/cache", "workspaces/dispatch", "type-errors/two"}
-SHARED_GOLDENS = {"python_worker/results": ("python_worker/scalar", "python_worker/batch")}
 
 
 def example_goldens():
-    paths = sorted(glob.glob(os.path.join(EX, "*.expected")) + glob.glob(os.path.join(EX, "*", "*.expected")))
-    cases = {}
-    for golden in paths:
-        name = os.path.relpath(golden[:-len(".expected")], EX).replace(os.sep, "/")
-        if name in NON_STDOUT_GOLDENS:
-            continue
-        for source in SHARED_GOLDENS.get(name, (name,)):
-            if not os.path.isfile(os.path.join(EX, *source.split("/")) + ".eng"):
-                raise ValueError(f"{name}.expected: missing source {source}.eng")
-            if source in cases:
-                raise ValueError(f"multiple golden files for {source}.eng")
-            cases[source] = golden
-    return cases
+    return classify_goldens(EX)
 
 
 def examples():

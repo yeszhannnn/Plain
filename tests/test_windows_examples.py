@@ -2,6 +2,7 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -9,7 +10,8 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("windows_examples", ROOT / "tools/windows_examples.py")
 windows = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(windows)
+with patch.object(sys, "path", [str(ROOT / "tools"), *sys.path]):
+    spec.loader.exec_module(windows)
 
 
 class WindowsExamplesTest(unittest.TestCase):
