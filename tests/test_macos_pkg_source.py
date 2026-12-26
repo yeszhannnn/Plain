@@ -4,6 +4,7 @@ import json
 import pathlib
 import os
 import sys
+import stat
 import tarfile
 import tempfile
 import unittest
@@ -67,6 +68,24 @@ class PrepareTests(unittest.TestCase):
                                  fixture(actual))
                 self.assertEqual(len(plan["inventory"]), 6)
                 self.assertIn("hostArchitectures=\"" + actual + "\"", (d/"stage/Distribution.xml").read_text())
+
+    @unittest.skipIf(os.name == "nt", "POSIX payload modes")
+    def test_private_umask_does_not_affect_installed_directory_modes(self):
+        for target, actual in (("x86_64-macos", "x86_64"), ("aarch64-macos", "arm64")):
+            with tempfile.TemporaryDirectory() as temp:
+                d = pathlib.Path(temp)
+                p, checksum = self.archive(d, target, actual)
+                previous = os.umask(0o077)
+                try:
+                    prepare("v1.0.0", target, p, checksum, "Developer ID Installer: TEST", "test", d/"stage")
+                finally:
+                    os.umask(previous)
+                self.assertEqual(stat.S_IMODE((d/"stage").stat().st_mode), 0o700)
+                payload = d/"stage/root"
+                for directory in (payload, *payload.rglob("*")):
+                    if not directory.is_symlink() and directory.is_dir():
+                        self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o755, str(directory))
+                self.assertEqual(stat.S_IMODE((payload/"usr/local/bin/plain").stat().st_mode), 0o755)
 
     def test_same_size_payload_change_rehashed_sidecar(self):
         with tempfile.TemporaryDirectory() as temp:

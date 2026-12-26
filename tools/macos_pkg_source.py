@@ -39,7 +39,7 @@ def prepare(tag, target, archive, trusted_sha, identity, notary_profile, destina
                 dst.write(chunk)
         with snapshot.open("rb") as f:
             demand(digest(f) == checksum, "archive changed while preparing")
-        destination.mkdir()
+        destination.mkdir(mode=0o700)
         try:
             payload = destination / "root"
             package_home = payload / PREFIX
@@ -73,6 +73,11 @@ def prepare(tag, target, archive, trusted_sha, identity, notary_profile, destina
             link = payload / LINK
             link.parent.mkdir(parents=True)
             link.symlink_to("../libexec/plain/bin/plain")
+            # pkgbuild archives payload modes, so a release operator's umask
+            # must not make system directories inaccessible to ordinary users.
+            for directory in (payload, *payload.rglob("*")):
+                if not directory.is_symlink() and directory.is_dir():
+                    directory.chmod(0o755)
             distribution = ET.Element("installer-gui-script", {"minSpecVersion": "2"})
             ET.SubElement(distribution, "title").text = "Plain " + version
             ET.SubElement(distribution, "options", {"hostArchitectures": ARCHES[target], "customize": "never"})
