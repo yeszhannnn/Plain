@@ -21,6 +21,11 @@ builds of this WiX 4 XML. Building the full package with WiX 4, signing it,
 and demonstrating clean native install, upgrade and uninstall with preserved
 projects and correct PATH remain separate release requirements.
 
+Component, file and directory identifiers use case-insensitive Windows path
+identity. A case-only rename preserves the component GUID and registry key
+path across releases; the authored file and directory spelling is retained.
+This source invariant is not a native upgrade acceptance test.
+
 The generated File source paths are relative, not private machine paths. On a trusted
 native build runner, regenerate against the exact verified extraction and invoke
 WiX with that extraction as its only intended bind path (for example,

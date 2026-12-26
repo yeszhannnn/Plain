@@ -14,7 +14,9 @@ from zipfile import ZipFile
 from xml.etree import ElementTree as X
 
 def ident(prefix, value):
-    return prefix + hashlib.sha256(value.encode()).hexdigest()[:32]
+    # On Windows a case-only path rename retains the same component GUID.
+    # Keep IDs and the HKCU key-path value stable for that identity as well.
+    return prefix + hashlib.sha256(value.casefold().encode()).hexdigest()[:32]
 
 def guid(value):
     return str(uuid.uuid5(uuid.NAMESPACE_URL, 'https://github.com/unindexed0/Plain/msi/' + value))

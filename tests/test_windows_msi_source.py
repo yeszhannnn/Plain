@@ -45,6 +45,29 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(ids["0.4.3","x64"],ids["0.4.4","x64"])
         self.assertNotEqual(ids["0.4.3","x64"],ids["0.4.3","arm64"])
 
+    def test_case_only_upgrade_keeps_component_and_registry_identity(self):
+        records=[]
+        for version, path in (("0.4.3","Docs/README.md"),("0.4.4","docs/readme.md")):
+            with tempfile.TemporaryDirectory() as t:
+                args=self.fixture(t,version,extras=(path,))
+                file=args[1]/path
+                file.parent.mkdir()
+                file.write_bytes(b"extra")
+                generate(*args)
+                doc=X.parse(args[2])
+                directory=next(x for x in doc.findall(".//{*}Directory")
+                               if x.get("Name").lower()=="docs")
+                component=directory.find("{*}Component")
+                registry=component.find("{*}RegistryValue")
+                payload=component.find("{*}File")
+                self.assertEqual(payload.get("Source"),path.replace("/",chr(92)))
+                self.assertEqual(payload.get("Name"),file.name)
+                self.assertEqual(registry.get("KeyPath"),"yes")
+                records.append((directory.get("Id"),component.get("Id"),component.get("Guid"),
+                                registry.get("Root"),registry.get("Key"),registry.get("Name"),
+                                payload.get("Id")))
+        self.assertEqual(records[0],records[1])
+
     @unittest.skipUnless(os.environ.get("PLAIN_WIX4_XSD"), "no offline WiX 4 schema supplied")
     def test_official_schema(self):
         from lxml import etree
