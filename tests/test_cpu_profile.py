@@ -50,23 +50,30 @@ class CpuProfile(unittest.TestCase):
                         ])
 
     def test_compute_and_wait(self):
-        for tool in TOOLS:
-            durations = []
-            for source in (PROGRAM.partition("wait 300")[0], PROGRAM):
-                result = self.cli(tool, source)
-                self.assertEqual(result.stdout, "207808717\n")
-                lines = result.stderr.splitlines()
-                self.assertIn("partial; cooperative main-thread", lines[0])
-                total, samples = map(int, re.search(r"(\d+) ns, (\d+) samples", lines[0]).groups())
-                self.assertGreater(samples, 100)
-                self.assertIn("case.eng:4  find the checksum of a limit", lines[1])
-                self.assertGreater(int(lines[1].split()[0]), total * 0.75)
-                for line in lines[1:]:
-                    if "case.eng:9 " in line:
-                        self.assertLess(int(line.split()[0]), 30_000_000)
-                durations.append(total)
-            # A 300 ms wall-clock sleep must not add 300 ms of measured CPU.
-            self.assertLess(abs(durations[1] - durations[0]), 100_000_000)
+        for compiler, tool in zip(("Python", "Rust"), TOOLS):
+            with self.subTest(compiler=compiler):
+                durations = []
+                reports = []
+                for mode, source in (("compute", PROGRAM.partition("wait 300")[0]),
+                                     ("wait", PROGRAM)):
+                    with self.subTest(mode=mode):
+                        result = self.cli(tool, source)
+                        reports.append(result.stderr)
+                        self.assertEqual(result.stdout, "207808717\n", result.stderr)
+                        lines = result.stderr.splitlines()
+                        self.assertIn("partial; cooperative main-thread", lines[0], result.stderr)
+                        total, samples = map(int, re.search(r"(\d+) ns, (\d+) samples", lines[0]).groups())
+                        durations.append(total)
+                        self.assertGreater(samples, 100, result.stderr)
+                        self.assertIn("case.eng:4  find the checksum of a limit", lines[1], result.stderr)
+                        self.assertGreater(int(lines[1].split()[0]), total * 0.75, result.stderr)
+                        for line in lines[1:]:
+                            if "case.eng:9 " in line:
+                                self.assertLess(int(line.split()[0]), 30_000_000, result.stderr)
+                # A 300 ms wall-clock sleep must not add 300 ms of measured CPU.
+                if len(durations) == 2:
+                    self.assertLess(abs(durations[1] - durations[0]), 100_000_000,
+                                    "\n".join(reports))
 
     def test_imported_function_uses_its_own_source_location(self):
         prefix, _, _ = PROGRAM.partition("say the checksum")
