@@ -530,12 +530,6 @@ short field, out-of-bounds position or unrepresentable value raises `buffer`
 without replacing the destination. A short field reports the starting
 position and required width. The standalone buffer restrictions still apply.
 
-### 5.5.4 Typed loopback sockets (preview)
-
-Linux console programs can use the opt-in [loopback socket operations](docs/loopback-sockets.md)
-to exchange byte buffers over TCP and UDP at bounded deadlines. Close handles explicitly.
-No ordinary 2026 syntax or off-host networking changes.
-
 ### 5.6 Tables
 
 ```text
@@ -2330,7 +2324,7 @@ set books to page as a list of books.
 set counts to page as a table of numbers.
 ```
 
-- `X as json` turns any value into JSON text. Fields of kinds are written with an underscore instead of a space: the field `first name` becomes the key `first_name`.
+- `X as json` turns any value into JSON text. Fields of kinds are written with an underscore instead of a space: the field `first name` becomes the key `first_name`. So a field is always written with spaces; `a first_name` in a kind is an error that says so.
 - `text as <type>` reads JSON straight into a type: `a book`, `a list of books`, `a table of numbers`, `a number`, `a decimal`, `text`, `a list of texts`. When reading, a field's key fits with an underscore or with a space.
 - A missing key or a value of another type gives the zero of its type, not an error. Text that is not JSON is the runtime error `The text is not valid JSON.`, and text nested more than 500 deep is `The JSON is nested more than 500 deep.` (both of the kind `json`)
 

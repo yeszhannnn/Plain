@@ -407,6 +407,10 @@ fn field_list(rest: &[Tok], name: &str, fail: &dyn Fn(String) -> EngError) -> Re
                 show(part)
             )));
         }
+        if part.iter().any(|t| t.value.contains('_')) {
+            return Err(fail(format!("Write the field \"{}\" with spaces: \"{}\". In JSON its name is still \"{}\".", show(part),
+                                    show(part).replace('_', " "), part.iter().map(|t| t.value.clone()).collect::<Vec<_>>().join("_"))));
+        }
         let key = part.iter().map(|t| t.value.clone()).collect::<Vec<_>>().join("_");
         if fields.contains(&key) {
             return Err(fail(format!("A {} already has a {}.", name, part.iter().map(|t| t.text.clone()).collect::<Vec<_>>().join(" "))));
@@ -3000,26 +3004,6 @@ impl<'a> Parser<'a> {
                         }
                     }
                 }
-            }
-        }
-
-        if n >= 3 && std::env::var("PLAIN_EXPERIMENTAL_SOCKETS").as_deref() == Ok("1")
-            && toks[0].is_word(&["socket"]) {
-            let op = toks[1].value.as_str();
-            let arity = match op {
-                "listen" | "udp" | "port" | "peer" | "close" => 1,
-                "connect" | "accept" => 2,
-                "send" | "receive" => 3,
-                "datagram" => 4,
-                _ => 0,
-            };
-            if arity != 0 {
-                let chunks = split_top(&toks[2..], &["COMMA"]);
-                if chunks.len() != arity {
-                    return self.err(format!("Socket {op} needs {arity} arguments."));
-                }
-                let args = chunks.into_iter().map(|chunk| self.one_expr(chunk, "the socket argument")).collect::<Res<Vec<_>>>()?;
-                return Ok(vec![builtin(&format!("sock_{op}"), args)]);
             }
         }
 

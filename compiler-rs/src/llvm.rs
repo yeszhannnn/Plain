@@ -18,7 +18,7 @@ mod windows_path;
 
 const DECLS: &str = include_str!("../../runtime/declarations.llvm"); // shared with plainc
 
-pub const RUNTIME: [(&str, &str); 44] = [
+pub const RUNTIME: [(&str, &str); 43] = [
     ("python.c", include_str!("../../runtime/python.c")),
     ("archive_runner.h", include_str!("../../runtime/archive_runner.h")),
     ("crypto.c", include_str!("../../runtime/crypto.c")),
@@ -51,7 +51,6 @@ pub const RUNTIME: [(&str, &str); 44] = [
     ("time.c", include_str!("../../runtime/time.c")),
     ("jsonpath.c", include_str!("../../runtime/jsonpath.c")),
     ("list.c", include_str!("../../runtime/list.c")),
-    ("socket_loopback.h", include_str!("../../runtime/socket_loopback.h")),
     ("map.c", include_str!("../../runtime/map.c")),
     ("files.c", include_str!("../../runtime/files.c")),
     ("json.c", include_str!("../../runtime/json.c")),
@@ -1243,14 +1242,6 @@ impl<'a> Gen<'a> {
                 let signature = ts.iter().map(|tp| llt(tp)).collect::<Vec<_>>().join(", ");
                 self.cdecls.insert(name.clone(), format!("declare {} @{name}({signature})", llt(t)));
                 let actual = ts.iter().zip(&vs).map(|(tp, v)| format!("{} {v}", llt(tp))).collect::<Vec<_>>().join(", ");
-                self.call(llt(t), &name, &actual)
-            }
-
-            _ if n.starts_with("sock_") => {
-                let name = format!("pl_{n}");
-                let actual = ts.iter().zip(&vs).map(|(tp, v)| format!("{} {}", llt(tp), v)).collect::<Vec<_>>().join(", ");
-                let kinds = ts.iter().map(llt).collect::<Vec<_>>().join(", ");
-                self.cdecls.insert(name.clone(), format!("declare {} @{}({})", llt(t), name, kinds));
                 self.call(llt(t), &name, &actual)
             }
 
@@ -3543,8 +3534,6 @@ pub fn temp_dir(tag: &str) -> PathBuf {
 
 /// What a program can't do on other platforms: (a call that shows it, what it does).
 const PLATFORM_LIMITS: &[(&str, &str)] = &[
-    ("call i64 @pl_sock_", "use loopback sockets"),
-    ("call ptr @pl_sock_", "use loopback sockets"),
     ("call ptr @pl_fetch", "fetch pages from the network"),
     ("call ptr @pl_post", "send to the network"),
     ("call void @pl_email(", "send email"),

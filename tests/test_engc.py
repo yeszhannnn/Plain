@@ -2293,6 +2293,11 @@ class Errors(unittest.TestCase):
         self.assertEqual(cm.exception.line, 2)
         self.assertIn("whole number", cm.exception.message)
 
+    def test_field_with_an_underscore(self):
+        with self.assertRaises(EngError) as cm:
+            engc.compile_source("an order has an amount_cents (number).")
+        self.assertIn('with spaces: "amount cents". In JSON its name is still "amount_cents"', cm.exception.message)
+
     def test_mixed_list(self):
         with self.assertRaises(EngError):
             engc.compile_source('set x to 1, "two" and 3.')

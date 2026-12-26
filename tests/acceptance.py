@@ -59,7 +59,6 @@ CHECKS = {
     "slow_query_native.py": "{postgres} --rust {rust}",
     "saving_choice_browser.py": "PLAIN_TEST_CHROMIUM={chromium} {playwright} {py:examples/apps/assignments.eng} "
                                 "{rs:examples/apps/assignments.eng}",
-    "socket_loopback_native.py": "{rust}",
     "status_motion_browser.py": "{playwright} {chromium} {py:examples/status-motion/order.eng} "
                                 "{rs:examples/status-motion/order.eng}",
     "typed_request_native.py": "{rust}",

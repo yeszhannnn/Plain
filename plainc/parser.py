@@ -282,6 +282,9 @@ def field_list(toks, name, fail):
             part = part[1:]
         if not part or any(t.kind != "WORD" for t in part):
             fail(f'"{show(part)}" can\'t be the name of a field: use plain words that are not part of the language.')
+        if any("_" in t.value for t in part):
+            fail(f'Write the field "{show(part)}" with spaces: "{show(part).replace("_", " ")}". In JSON its name is still '
+                 f'"{"_".join(t.value for t in part)}".')
         key = "_".join(t.value for t in part)
         if key in fields:
             fail(f'A {name} already has a {" ".join(t.text for t in part)}.')
@@ -1807,17 +1810,6 @@ class Parser:
                     for i in self.expr_full(toks[4:5]):
                         args = [self.make_var(toks[6].value), width, i, Text(toks[7].value)]
                         res += [Builtin(name, args)] if read else [Builtin(name, args + [v]) for v in self.expr_full(toks[9:])]
-
-        if (n >= 3 and os.environ.get("PLAIN_EXPERIMENTAL_SOCKETS") == "1"
-                and is_word(toks[0], "socket")):
-            op = toks[1].value
-            arity = {"listen": 1, "connect": 2, "accept": 2, "udp": 1, "port": 1,
-                     "peer": 1, "close": 1, "send": 3, "datagram": 4, "receive": 3}.get(op)
-            if arity:
-                chunks = split_top(toks[2:], ("COMMA",))
-                if len(chunks) != arity:
-                    self.err(f"Socket {op} needs {arity} arguments.")
-                return [Builtin("sock_" + op, [self.one_expr(chunk, "the socket argument") for chunk in chunks])]
 
         if (n >= 11 and is_word(toks[0], "c") and is_word(toks[1], "packet")
                 and toks[2].kind == "STR" and toks[3].kind == "FROM" and toks[4].kind == "STR"

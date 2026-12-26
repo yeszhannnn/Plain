@@ -351,8 +351,6 @@ ByteBuffer *pl_buffer_write_float(const ByteBuffer *b, int64_t width, int64_t po
     return binary_store(b, width, pos, little, bits);
 }
 
-#include "socket_loopback.h"
-
 /* The trusted C library owns its allocation until release. Plain copies the
  * result into an ordinary immutable buffer before any pointer can escape. */
 ByteBuffer *pl_call_c_packet(const ByteBuffer *input, int64_t tag, double scale,
