@@ -1088,10 +1088,13 @@ def _load_zone(name):
     z = None
     ok_name = (0 < len(name) <= 200 and name[0] != "/" and ".." not in name
                and all(c.isascii() and (c.isalnum() or c in "/_-+") for c in name))
-    try:
-        b = open("/usr/share/zoneinfo/" + name, "rb").read(1 << 20) if ok_name else b""
-    except OSError:
-        b = b""
+    b = b""
+    if ok_name:
+        try:
+            with open("/usr/share/zoneinfo/" + name, "rb") as f:
+                b = f.read(1 << 20)
+        except OSError:
+            b = b""
     be = lambda p, n: int.from_bytes(b[p:p + n], "big", signed=True)
     if len(b) >= 44 and b[:4] == b"TZif":
         version, pos = b[4], 0

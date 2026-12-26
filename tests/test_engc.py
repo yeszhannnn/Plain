@@ -3621,6 +3621,31 @@ class Dates(unittest.TestCase):
                 want = datetime.datetime.fromtimestamp(t, datetime.timezone.utc).astimezone(zi).utcoffset()
                 self.assertEqual(values._zone_offset(zone, t), want.total_seconds(), (name, t))
 
+    def test_time_zone_reader_closes_the_file(self):
+        import struct
+        from unittest.mock import patch
+        from plainc import values
+        # A fixed-offset TZif v1 file: no transitions, one UTC type.
+        tzif = (b"TZif" + bytes(16) + struct.pack(">6i", 0, 0, 0, 0, 1, 4) +
+                struct.pack(">iBB", 0, 0, 0) + b"UTC\0")
+        stream = io.BytesIO(tzif)
+        with patch.dict(values._ZONES, clear=True), patch("builtins.open", return_value=stream) as opened:
+            zone = values._load_zone("Test/Fixed")
+            self.assertIsNotNone(zone)
+            self.assertEqual(values._zone_offset(zone, 123456), 0)
+            self.assertTrue(stream.closed)
+            self.assertIs(values._load_zone("Test/Fixed"), zone)
+            opened.assert_called_once()
+
+        class BrokenReader(io.BytesIO):
+            def read(self, *args):
+                raise OSError("read failed")
+
+        stream = BrokenReader()
+        with patch.dict(values._ZONES, clear=True), patch("builtins.open", return_value=stream):
+            self.assertIsNone(values._load_zone("Test/Unreadable"))
+            self.assertTrue(stream.closed)
+
     def test_unavailable_and_invalid_time_zone_names(self):
         import zoneinfo
         from plainc import values
