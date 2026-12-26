@@ -5,7 +5,6 @@ from pathlib import Path
 import subprocess
 import sys
 import time
-import tempfile
 
 root = Path(__file__).resolve().parents[1]
 helper = root / "compiler-rs/src/windows_update.ps1"
@@ -64,6 +63,24 @@ def parent(pwsh, mode):
         print("PARENT_EXIT", flush=True, file=sys.stderr)
 
 
+def capture_rendezvous(command, parent_timeout=10, helper_timeout=15):
+    completed = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    try:
+        # Reap the actual parent before waiting for EOF: the inherited writer
+        # is held by the helper, which may be waiting for the parent to exit.
+        code = completed.wait(timeout=parent_timeout)
+    except subprocess.TimeoutExpired:
+        completed.kill()
+        completed.wait(timeout=parent_timeout)
+        completed.stderr.close()
+        raise
+    # EOF, not a line in a temporary file, proves that all inherited writers
+    # have closed. This also avoids deleting a still-open file on Windows.
+    _, diagnostics = completed.communicate(timeout=helper_timeout)
+    assert code == 0, diagnostics
+    return diagnostics.splitlines()
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "parent":
         parent(sys.argv[2], sys.argv[3])
@@ -77,20 +94,7 @@ if __name__ == "__main__":
         if os.name != "nt" and os.environ.get("OS") != "Windows_NT":
             modes.append("platform")
         for mode in modes:
-            with tempfile.TemporaryDirectory() as tmp:
-                log = Path(tmp) / "stderr"
-                with log.open("w") as sink:
-                    completed = subprocess.Popen([sys.executable, __file__, "parent", sys.argv[1], mode],
-                                                 stdout=subprocess.DEVNULL, stderr=sink)
-                    assert completed.wait(timeout=10) == 0, log.read_text()
-                # Reap the real parent before the PowerShell subprocess checks
-                # for exit. Waiting on its inherited stderr pipe would leave
-                # a zombie parent on Unix.
-                deadline = time.monotonic() + 15
-                expected_end = "This installer needs 64-bit Windows." if mode == "platform" else "WAIT_COMPLETE"
-                while mode in ("yes", "platform") and expected_end not in log.read_text() and time.monotonic() < deadline:
-                    time.sleep(0.02)
-                err = log.read_text().splitlines()
+            err = capture_rendezvous([sys.executable, __file__, "parent", sys.argv[1], mode])
             if mode == "yes":
                 assert err == ["PARENT_EXIT", "WAIT_COMPLETE"], err
             elif mode == "platform":
