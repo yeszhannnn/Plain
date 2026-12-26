@@ -102,6 +102,53 @@ class DesktopQt(unittest.TestCase):
                 self.assertEqual(sorted(x.name for x in directory.iterdir()), ["notebook.json", "qt-unit-runtime"])
                 print(reply, flush=True)
 
+    def test_external_restore_refuses_stale_draft_and_reopens(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            runtime = directory / "qt-unit-runtime"
+            runtime.mkdir(mode=0o700)
+            env = {**os.environ, "QT_QPA_PLATFORM": "offscreen", "XDG_RUNTIME_DIR": str(runtime),
+                   "PLAIN_NO_UPDATE_CHECK": "1", "XDG_CACHE_HOME": str(runtime / "cache")}
+            path = directory / "notebook.json"
+            path.write_text(json.dumps({"format": 1, "value": "Delivery café 📦 <b>literal</b> & intact"}),
+                            encoding="utf-8")
+            for phase, expected in (("external-change", "Restored backup"),
+                                    ("external-reopen", "Updated after reopening"),
+                                    ("external-final", "Updated after reopening")):
+                result = subprocess.run([sys.executable, str(EXAMPLE.with_name("probe.py")),
+                                         phase, EXAMPLE, directory], cwd=directory, env=env,
+                                        capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                reply = json.loads(result.stdout)
+                self.assertEqual((reply["screen"], reply["platform"]), ("Saved", "offscreen"))
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"format": 1, "value": expected})
+                self.assertEqual(sorted(x.name for x in directory.iterdir()), ["notebook.json", "qt-unit-runtime"])
+                print(reply, flush=True)
+
+    def test_external_create_or_delete_refuses_overwrite(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        from desktop_preview import LocalRecord
+        entry = compile_desktop(EXAMPLE.read_text(encoding="utf-8"), str(EXAMPLE)).entry
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "notebook.json"
+            record = LocalRecord(path, entry)
+            try:
+                path.write_bytes(b"another editor's data")
+                with self.assertRaisesRegex(OSError, "changed outside this editor"):
+                    record.save("Unsaved")
+                self.assertEqual(path.read_bytes(), b"another editor's data")
+            finally:
+                record.close()
+            path.write_text(json.dumps({"format": 1, "value": "Previously saved"}), encoding="utf-8")
+            record = LocalRecord(path, entry)
+            try:
+                path.unlink()
+                with self.assertRaisesRegex(OSError, "changed outside this editor"):
+                    record.save("Unsaved")
+                self.assertFalse(path.exists())
+            finally:
+                record.close()
+
     def test_corrupt_record_is_not_treated_as_an_empty_notebook(self):
         sys.path.insert(0, str(ROOT / "tools"))
         from desktop_preview import LocalRecord

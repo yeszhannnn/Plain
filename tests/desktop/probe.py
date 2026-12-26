@@ -61,7 +61,31 @@ def main():
                 assert "Could not lock" in str(error)
             else:
                 raise AssertionError("a second editor should not own the same record")
-        elif phase == "reload":
+        elif phase == "external-change":
+            assert record.value == text
+            backup = "Restored backup"
+            draft = "Keep this unsaved draft"
+            win.editor.setText(draft)
+            restored = json.dumps({"format": 1, "value": backup}).encode("utf-8")
+            path.write_bytes(restored)
+            QTest.mouseClick(win.save_button, Qt.MouseButton.LeftButton)
+            assert win.screen == "Edit" and win.editor.text() == draft
+            assert "changed outside this editor" in win.error.text()
+            assert path.read_bytes() == restored and record.value == text
+            QTest.mouseClick(win.links["Edit", "View saved note"], Qt.MouseButton.LeftButton)
+        elif phase == "external-reopen":
+            assert record.value == "Restored backup"
+            QTest.mouseClick(win.links["Edit", "View saved note"], Qt.MouseButton.LeftButton)
+            assert win.values[0].text() == "Restored backup"
+            QTest.mouseClick(win.links["Saved", "Back to edit"], Qt.MouseButton.LeftButton)
+            text = "Updated after reopening"
+            win.editor.setText(text)
+            QTest.mouseClick(win.save_button, Qt.MouseButton.LeftButton)
+            assert win.screen == "Saved" and record.value == text
+            assert json.loads(path.read_text(encoding="utf-8")) == {"format": 1, "value": text}
+        elif phase in ("reload", "external-final"):
+            if phase == "external-final":
+                text = "Updated after reopening"
             assert record.value == text
             before = path.read_bytes()
             QTest.mouseClick(win.links["Edit", "View saved note"], Qt.MouseButton.LeftButton)

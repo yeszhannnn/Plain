@@ -16,8 +16,10 @@ QLockFile prevents two active writers and QSaveFile replaces a valid record
 atomically with no direct-write fallback. Invalid input and unsuccessful
 saves retain the draft and the previous record. Malformed existing data is
 refused. If the record path becomes a nonregular file while the editor is
-open, the next save is refused before Qt opens it. This is not protection
-against races in an untrusted data directory. Use a trusted private data directory; saved text is not encrypted.
+open, the next save is refused before Qt opens it. A changed, created or
+deleted record also refuses a stale save; the user can reopen to see the new
+state, then save a new draft. This is not protection against races in an
+untrusted data directory. Use a trusted private data directory; saved text is not encrypted.
 
 ## Build and run locally
 

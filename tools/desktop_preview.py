@@ -36,13 +36,19 @@ class LocalRecord:
             self.close()
             raise
 
-    def _read(self):
+    def _read_bytes(self):
         try:
             if not stat.S_ISREG(self.path.lstat().st_mode):
                 raise OSError("The notebook data path is not an ordinary local file.")
             with self.path.open("rb") as f:
-                data = f.read(65537)
+                return f.read(65537)
         except FileNotFoundError:
+            return None
+
+    def _read(self):
+        data = self._read_bytes()
+        self._record_bytes = data
+        if data is None:
             return ""
         try:
             if len(data) > 65536:
@@ -60,14 +66,12 @@ class LocalRecord:
         if self.entry.problem(value):
             raise ValueError(self.entry.problem(value))
         data = (json.dumps({"format": 1, "value": value}, ensure_ascii=False) + "\n").encode("utf-8")
-        # QSaveFile follows a symlink. The record path may have changed
-        # since startup; refuse a nonregular destination again before saving.
-        # The enclosing data directory must still be trusted.
-        try:
-            if not stat.S_ISREG(self.path.lstat().st_mode):
-                raise OSError("The notebook data path is not an ordinary local file.")
-        except FileNotFoundError:
-            pass
+        # A backup restore, deletion or other external edit can occur even
+        # while the participating app holds its lock. Refuse stale saves and
+        # nonregular destinations before QSaveFile opens the path. The
+        # enclosing data directory must still be trusted.
+        if self._read_bytes() != self._record_bytes:
+            raise OSError("The saved notebook changed outside this editor. Close and reopen it before saving.")
         out = QSaveFile(str(self.path))
         out.setDirectWriteFallback(False)
         if not out.open(QIODevice.OpenModeFlag.WriteOnly):
@@ -77,6 +81,7 @@ class LocalRecord:
             raise OSError(out.errorString())
         if not out.commit():
             raise OSError(out.errorString())
+        self._record_bytes = data
         self.value = value
 
     def close(self):
