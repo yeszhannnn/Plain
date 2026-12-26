@@ -1,6 +1,6 @@
 // Read-only schema planning for the checked managed-list lowering.
 use crate::{core::{Ex, Spec, St}, syntax::EngError, Program};
-use std::{io::Write, path::Path, process::{Command, Stdio}};
+use std::{io::Write, process::Stdio};
 
 pub fn show(program: &Program, rename: Option<(&[String],bool)>) -> Result<(), EngError> {
     let invalid = || EngError::new("Unsupported managed database declaration.", 0, &program.file);
@@ -19,9 +19,9 @@ pub fn show(program: &Program, rename: Option<(&[String],bool)>) -> Result<(), E
         let Spec::Kind(kind) = item.as_ref() else { return Err(invalid()) };
         specs.push(serde_json::json!([file, table, kind.fields]));
     }
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plainc/db_migrations.py");
     let failed = |e| EngError::new(format!("Cannot run migration preview: {e}"), 0, &program.file);
-    let mut child = Command::new("python3").arg("-I").arg(script)
+    let tools = crate::reference::Tools::unpack().map_err(failed)?;
+    let mut child = crate::reference::python().arg("-I").arg(tools.path("plainc/db_migrations.py"))
         .stdin(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(failed)?;
     let request = if let Some((names,apply))=rename {
         serde_json::json!({"tables":specs,"rename":names,"apply":apply})

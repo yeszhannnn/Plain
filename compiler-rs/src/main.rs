@@ -27,6 +27,7 @@ mod parser;
 mod pattern;
 mod presence;
 mod pyfmt;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))] mod reference;
 mod servers;
 mod syntax;
 mod types;
@@ -155,15 +156,14 @@ fn finish_incremental_build(program: &Program, out: &str, root: &std::path::Path
 fn main() {
     let all: Vec<String> = std::env::args().skip(1).collect();
     if all.first().is_some_and(|cmd| cmd == "migrate-edition") {
-        let driver = std::env::var_os("PLAIN_MIGRATE_DRIVER").map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../engc.py"));
-        let python = std::env::var_os("PLAIN_PYTHON").filter(|v| !v.is_empty()).unwrap_or_else(|| "python3".into());
         let executable = std::env::current_exe().unwrap_or_else(|e| {
             eprintln!("Edition migration needs the running compiler path: {e}"); exit(1)
         });
-        match Command::new(python).arg(&driver).arg("_edition-migration").arg(executable).args(&all[1..]).status() {
+        let mut arguments = vec!["_edition-migration".into(), executable.into_os_string()];
+        arguments.extend(all[1..].iter().map(std::ffi::OsString::from));
+        match reference::engc("PLAIN_MIGRATE_DRIVER", arguments) {
             Ok(status) => exit(status.code().unwrap_or(1)),
-            Err(e) => { eprintln!("Edition migration needs Python and the matching checkout's engc.py (PLAIN_MIGRATE_DRIVER): {e}"); exit(1); }
+            Err(e) => { eprintln!("Edition migration needs Python 3 (PLAIN_PYTHON names another one): {e}"); exit(1); }
         }
     }
     if all.first().is_some_and(|cmd| cmd == "audit") { exit(audit::cli(&all[1..])); }
@@ -277,21 +277,10 @@ fn main() {
                 eprintln!("Write: plain dap");
                 exit(2);
             }
-            let driver = std::env::var_os("PLAIN_DAP_DRIVER").map(std::path::PathBuf::from)
-                .or_else(|| {
-                    let near = std::env::current_exe().ok()?.parent()?.join("engc.py");
-                    near.is_file().then_some(near)
-                })
-                .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../engc.py"));
-            if !driver.is_file() {
-                eprintln!("The reference DAP driver was not found. Set PLAIN_DAP_DRIVER to its engc.py.");
-                exit(1);
-            }
-            let python = std::env::var_os("PLAIN_PYTHON").filter(|v| !v.is_empty()).unwrap_or_else(|| "python3".into());
-            match Command::new(python).arg(driver).arg("dap").status() {
+            match reference::engc("PLAIN_DAP_DRIVER", ["dap"]) {
                 Ok(status) => exit(status.code().unwrap_or(1)),
                 Err(error) => {
-                    eprintln!("I couldn't start the reference DAP driver: {error}");
+                    eprintln!("Debugging in an editor needs Python 3 (PLAIN_PYTHON names another one): {error}");
                     exit(1);
                 }
             }
@@ -515,10 +504,11 @@ fn main() {
             if args.len()!=4 || args[2]!="--mixed-fixtures-preview" {
                 report(EngError::new("Use --mixed-fixtures-preview alone with its JSON manifest.",0,path));
             }
-            let helper=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../plainc/mixed_preview.py");
+            let tools=reference::Tools::unpack().unwrap_or_else(|e| report(EngError::new(format!("I couldn't unpack the test tools: {e}"),0,path)));
             let compiler=std::env::current_exe().unwrap_or_else(|_| exit(2));
-            let status=std::process::Command::new("python3").arg("-I").arg(helper)
+            let status=reference::python().arg("-I").arg(tools.path("plainc/mixed_preview.py"))
                 .arg(path).arg(&args[3]).arg(compiler).status();
+            drop(tools);
             match status {
                 Ok(status)=>exit(status.code().unwrap_or(2)),
                 Err(e)=>report(EngError::new(format!("Mixed fixture preview needs Python 3: {e}"),0,path)),

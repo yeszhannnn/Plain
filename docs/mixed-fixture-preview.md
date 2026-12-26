@@ -1,4 +1,4 @@
-# Linux mixed fixture preview (source checkout)
+# Linux mixed fixture preview
 
 `plain test FILE --mixed-fixtures-preview '{"notes":[{"name":"First","code":"A"}],"state":"fresh"}'`
 and the same option on `engc.py test` launch the finite notes+state preview.
@@ -17,7 +17,7 @@ from the finite checked source subset are allowed. Open/tap/screen app tests
 are supported. No imports, helpers, dynamic paths, append, foreign calls,
 extra databases, ambient network/actions, DB export, or VFS access.
 
-Uses a trusted source checkout, Linux procfs and sealed descriptors,
+Uses Linux procfs and sealed descriptors,
 Python 3.11+ (stdlib only, with SQLite serialize), Clang 19, LLD,
 system C headers, Boehm GC (headers and library), OpenSSL headers/libraries,
 libcurl headers/library, and the Linux libsqlite3.so.0 runtime exporting
@@ -25,11 +25,8 @@ sqlite3_deserialize. Libc/pthreads, libm and libdl are system link dependencies.
 No package fetch, network login, or remote runtime is used. Rust delegates only the sealed launch and
 report orchestration to the companion script: its actual Rust parser,
 type checker and LLVM lowerer emit the app. Python emits via the reference
-frontend. The Rust binary must be built from and kept paired with the same
-trusted source checkout; its compile-time Cargo manifest directory locates
-the companion, invoked with isolated Python startup (`python3 -I`). This is
-not an installed/distributable preview until the companion and runtime sources
-are packaged together. A Linux /proc/self/fd executable mapping and memfd
+frontend. The companion script and the reference
+frontend travel inside the Rust binary. A Linux /proc/self/fd executable mapping and memfd
 execution must be permitted by the host. Toolchain/bootstrap and private
 build source are trusted; user manifests provide only typed rows/text.
 Existing channel, scalar-step, task deadline, parallel debugger, HTTP, or nested cancel preview toggles conflict and

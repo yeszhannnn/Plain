@@ -60,9 +60,8 @@ observable effects before adopting a new edition.
 
 The Python CLI exposes the same command as `python3 engc.py migrate-edition ...`.
 The Rust CLI uses the shared source-preserving planner and calls its own Rust
-compiler for the old/new LLVM comparison. It needs Python 3 and the matching
-checkout; standalone binaries can set `PLAIN_MIGRATE_DRIVER` to the checkout's
-`engc.py` and optionally set `PLAIN_PYTHON`. There are no downloads.
+compiler for the old/new LLVM comparison. The planner travels inside the
+compiler, so it needs only Python 3 (`PLAIN_PYTHON` can name its executable). There are no downloads.
 
 The paired local fixture exercises imported declarations, same-line statements,
 UTF-8, CRLF, exact before/after output, repeated exports and refusal:
