@@ -109,9 +109,13 @@ function Get-PlainWindowsArchitecture([string]$ProcessArchitecture, [string]$Nat
             throw 'The download does not match its SHA-256. The installation was left in place.'
         }
 
-        & tar.exe -xzf $archive -C $work
+        $unpack = Join-Path $work 'payload'
+        New-Item -ItemType Directory -Path $unpack | Out-Null
+        & tar.exe -xzf $archive -C $unpack
         if ($LASTEXITCODE -ne 0) { throw 'I could not unpack the Plain release.' }
-        $bundle = Join-Path $work $name
+        $roots = @(Get-ChildItem -LiteralPath $unpack -Force)
+        if ($roots.Count -ne 1 -or $roots[0].Name -cne $name) { throw 'Unexpected archive root.' }
+        $bundle = Join-Path $unpack $name
         # The release may not supply installer-owned state or links.
         $pending = [Collections.Generic.Stack[string]]::new()
         $pending.Push($bundle)

@@ -118,6 +118,30 @@ fn powershell_utf16_encoding() {
 }
 
 #[cfg(any(windows, test))]
+fn windows_update_source(installer: &str, helper: &str) -> String {
+    // Git may check out PowerShell files with CRLF on Windows. Normalize line
+    // endings before UTF-16 encoding to preserve the command-line size budget.
+    format!("$script:PlainUpdateInstaller = {{\n{}\n}}\n{}",
+            installer.replace("\r\n", "\n"), helper.replace("\r\n", "\n"))
+}
+
+#[cfg(test)]
+#[test]
+fn windows_update_command_budget() {
+    let installer = include_str!("../../install.ps1");
+    let helper = include_str!("windows_update.ps1");
+    let lf = windows_update_source(&installer.replace("\r\n", "\n"), &helper.replace("\r\n", "\n"));
+    let crlf = windows_update_source(&with_crlf(installer), &with_crlf(helper));
+    assert_eq!(lf, crlf);
+    assert!(encode_powershell(&lf).len() <= 30000);
+}
+
+#[cfg(test)]
+fn with_crlf(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+#[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 fn launch_windows_update(root: &Path, repo: &str, tag: &str) -> Result<(), String> {
     use std::io::{BufRead, BufReader, Read, Write};
@@ -139,10 +163,7 @@ fn launch_windows_update(root: &Path, repo: &str, tag: &str) -> Result<(), Strin
     if !powershell.is_file() {
         return Err("Windows PowerShell is unavailable.".into());
     }
-    let source = format!(
-        "$script:PlainUpdateInstaller = {{\n{}\n}}\n{}",
-        include_str!("../../install.ps1"), include_str!("windows_update.ps1")
-    );
+    let source = windows_update_source(include_str!("../../install.ps1"), include_str!("windows_update.ps1"));
     let encoded = encode_powershell(&source);
     // Windows CreateProcess limits the complete UTF-16 command line to 32767
     // code units. Keep headroom for the absolute PowerShell path and flags.

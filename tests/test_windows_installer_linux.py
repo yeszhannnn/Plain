@@ -18,7 +18,7 @@ source = pathlib.Path(__file__).resolve().parents[1] / "install.ps1"
                      "needs Linux PowerShell, curl and tar")
 class WindowsInstallerLinuxFixtures(unittest.TestCase):
     def test_local_mirror_and_installer_owned_state(self):
-        for scenario in ("valid", "bad_hash", "marker_link", "marker_file", "payload_link"):
+        for scenario in ("valid", "bad_hash", "marker_link", "marker_file", "payload_link", "outside_ready_link"):
             with tempfile.TemporaryDirectory(prefix="plain update ") as w:
                 work = pathlib.Path(w)
                 install = work / "old Plain"
@@ -50,8 +50,9 @@ class WindowsInstallerLinuxFixtures(unittest.TestCase):
                         member.size = len(content)
                         member.mode = 0o755
                         tar.addfile(member, io.BytesIO(content))
-                    if scenario in ("marker_link", "payload_link"):
-                        m = tarfile.TarInfo(name+("/.plain-install" if scenario == "marker_link" else "/linked.eng"))
+                    if scenario in ("marker_link", "payload_link", "outside_ready_link"):
+                        m = tarfile.TarInfo("ready.eng" if scenario == "outside_ready_link" else
+                                            name+("/.plain-install" if scenario == "marker_link" else "/linked.eng"))
                         m.type = tarfile.SYMTYPE
                         m.linkname = str(project)
                         tar.addfile(m)
