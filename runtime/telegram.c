@@ -214,17 +214,8 @@ static char *memory_image(void) {
 
 static void save(void) {
     const char *image = memory_image();
-    Buf tmp = {0};
-    buf_puts(&tmp, persist_path);
-    buf_puts(&tmp, ".tmp");
-    FILE *f = fopen(tmp.p, "wb");
-    if (!f) {
+    if (!pl_memory_write_file(persist_path, image, strlen(image)))
         fprintf(stderr, "I can't save the memory to \"%s\".\n", persist_path);
-        return;
-    }
-    fwrite(image, 1, strlen(image), f);
-    fclose(f);
-    rename(tmp.p, persist_path);
 }
 
 int pl_shared_active(void) __attribute__((weak));

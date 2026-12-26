@@ -3,14 +3,73 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include <unistd.h>
+#include <fcntl.h>
+#elif defined(_WIN32)
+#include <windows.h>
+#include <io.h>
+#include <fcntl.h>
 #endif
 #include <stdlib.h>
+#include <errno.h>
 /* Files: read a whole file, write or add lines, check and delete. */
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 
 #include "plain_rt.h"
+
+/* Session snapshots are staged in the destination directory. A failed write
+ * or close must never replace the last successfully saved image. */
+int pl_memory_write_file(const char *path, const char *image, size_t n) {
+#ifdef __wasi__
+    (void)path; (void)image; (void)n;
+    return 0;
+#else
+    static const char suffix[] = ".tmp-XXXXXX";
+    size_t len = strlen(path);
+    if (len > SIZE_MAX - sizeof suffix) return 0;
+    char *stage = malloc(len + sizeof suffix);
+    if (!stage) return 0;
+    memcpy(stage, path, len);
+    memcpy(stage + len, suffix, sizeof suffix);
+#ifdef _WIN32
+    int fd = -1;
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        memcpy(stage + len, suffix, sizeof suffix);
+        if (_mktemp_s(stage, len + sizeof suffix)) break;
+        fd = _open(stage, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY | _O_NOINHERIT,
+                   _S_IREAD | _S_IWRITE);
+        if (fd >= 0 || errno != EEXIST) break;
+    }
+#else
+    int fd = mkstemp(stage);
+#endif
+    if (fd < 0) { free(stage); return 0; }
+    int ok = 0;
+#ifdef _WIN32
+    FILE *f = _fdopen(fd, "wb");
+#else
+    FILE *f = fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 ? NULL : fdopen(fd, "wb");
+#endif
+    if (!f) close(fd);
+    else {
+        ok = fwrite(image, 1, n, f) == n && !ferror(f);
+        if (fclose(f)) ok = 0;
+    }
+    if (ok) {
+#ifdef _WIN32
+        /* Like POSIX rename, replace on the same volume. Never copy or
+         * delete the old destination first. Match the CRT's path encoding. */
+        ok = MoveFileExA(stage, path, MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+        ok = rename(stage, path) == 0;
+#endif
+    }
+    if (!ok) remove(stage);
+    free(stage);
+    return ok;
+#endif
+}
 
 char *pl_file_read(const char *path) {
     FILE *f = fopen(nz(path), "rb");
