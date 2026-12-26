@@ -4,7 +4,7 @@ mod api;
 mod app_tests;
 mod channel_preview;
 mod project_tests;
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))] mod browser;
+#[cfg(any(test, all(target_arch = "wasm32", target_os = "unknown")))] mod browser;
 mod core;
 mod dates;
 mod definition;

@@ -334,6 +334,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn optional_contact_fields() {
+        let source = include_str!("../../tests/offline_optional.eng");
+        let expected = "Ana: 555 0100, nothing\n  next year: 1\nBob: nothing, 41\n  no phone, write a letter instead\n  next year: 42\n";
+        assert_eq!(action(source, 2).unwrap()["console"], expected);
+        let edited = source.replace("age 41", "age 0");
+        let expected = expected.replace("nothing, 41", "nothing, 0").replace("next year: 42", "next year: 1");
+        assert_eq!(action(&edited, 2).unwrap()["console"], expected);
+    }
+
+    #[test]
     fn authored_frontend_and_target() {
         let source = "set total to 3.\nrepeat 2 times:\n  set total to total plus 4.\nsay \"Total: \" and then total.\n";
         assert_eq!(action(source, 0).unwrap()["ok"], true);
@@ -372,7 +382,7 @@ impl Currency {
 type Frame = HashMap<String,Datum>;
 #[derive(Clone)]
 enum Datum {
-    Money(i64, Currency), MoneyPart(i64, i64, Currency),
+    Nothing, Money(i64, Currency), MoneyPart(i64, i64, Currency),
     JsonBool(bool), JsonDecimal(f64), Ratio(i64, i64), Decimal(f64), Int(i64), Text(String), List(Vec<Datum>), Record(crate::core::Kind, Frame), Closure(E,Frame),
 }
 use Datum::*;
@@ -439,6 +449,7 @@ fn show(d:Datum)->Option<String>{
             }
         }
         MoneyPart(..) => return None,
+        Nothing => "nothing".into(),
         Ratio(n, d) => exact_text(n, d),
         Decimal(n) if n.abs() < 1e6 && (n * 2.).fract() == 0. => crate::pyfmt::float_repr(n),
         Decimal(_) => return None,
@@ -804,22 +815,43 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
                 _ => return None,
             }
         }
+        Ex::Nothing => Nothing,
         Ex::Num(n)=>Int(*n), Ex::Text(t)=>Text(t.clone()),
         Ex::Var(v)=>f.get(&v.name)?.clone(),
         Ex::ListLit(xs)=>List(xs.iter().map(|x|self.eval(x,f)).collect::<Option<_>>()?),
-        // Only fully initialized records with scalar fields. No inheritance,
-        // default initialization, field assignment or command dispatch here.
-        Ex::New(kind, values) if kind.parent.is_empty() && kind.members.is_empty()
-            && values.len() == kind.fields.len() => {
+        // Plain records with initialized scalar fields and absent optional Int/Text.
+        // No inheritance, field mutation, or command dispatch here.
+        Ex::New(kind, values) if kind.parent.is_empty() && kind.members.is_empty() => {
             let mut fields = Frame::new();
+            let specs = kind.field_specs.borrow();
             for (field, value) in values {
                 if !kind.fields.contains(field) { return None; }
                 let value = self.eval(value, f)?;
-                if !matches!(value, Int(_) | Text(_) | Money(..)) || fields.insert(field.clone(), value).is_some() {
+                let optional = matches!(specs.get(field), Some(crate::core::Spec::Maybe(spec))
+                    if matches!(spec.as_ref(), crate::core::Spec::Int | crate::core::Spec::Text));
+                if !(matches!(value, Int(_) | Text(_) | Money(..)) || optional && matches!(value, Nothing))
+                    || fields.insert(field.clone(), value).is_some() { return None; }
+            }
+            for field in &kind.fields {
+                if fields.contains_key(field) { continue; }
+                if !matches!(specs.get(field), Some(crate::core::Spec::Maybe(spec))
+                    if matches!(spec.as_ref(), crate::core::Spec::Int | crate::core::Spec::Text)) {
                     return None;
                 }
+                fields.insert(field.clone(), Nothing);
             }
             Record(kind.clone(), fields)
+        }
+        Ex::Builtin(name, args) if name == "or_else" && args.len() == 2 => {
+            // The native and reference implementations evaluate both operands eagerly.
+            let value = self.eval(&args[0], f)?;
+            let default = self.eval(&args[1], f)?;
+            if !matches!(default, Int(_) | Text(_)) { return None; }
+            match (value, default) {
+                (Nothing, fallback) => fallback,
+                (value @ Int(_), Int(_)) | (value @ Text(_), Text(_)) => value,
+                _ => return None,
+            }
         }
         Ex::Field { obj, field, kind, .. } => {
             let Record(actual, fields) = self.eval(obj, f)? else { return None; };
@@ -875,6 +907,9 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
             let a=self.eval(left,f)?;
             let b=self.eval(right,f)?;
             Int(match (a,b){
+                (Nothing, Nothing) if matches!(op.as_str(), "==" | "!=") => op == "==",
+                (Nothing, Int(_) | Text(_)) | (Int(_) | Text(_), Nothing)
+                    if matches!(op.as_str(), "==" | "!=") => op == "!=",
                 (Text(x), Text(y)) if op == "==" && !x.contains('\0') && !y.contains('\0') => x == y,
                 (Text(x),Text(y)) if op=="starts" && x.is_ascii() && y.is_ascii()=>x.to_lowercase().starts_with(&y.to_lowercase()),
                 (Money(a, c), Money(b, d)) if c == d && op == "==" => a == b,

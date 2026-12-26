@@ -1,0 +1,9 @@
+a contact has a name, a phone (text or nothing) and an age (number or nothing).
+
+set ana to a new contact with name "Ana" and phone "555 0100".
+set bob to a new contact with name "Bob" and age 41.
+for every person in (ana and bob)
+  say the name of person and then ":" and then the phone of person and then "," and then the age of person.
+  if the phone of person is nothing, say "  no phone, write a letter instead".
+  say "  next year:" and then ((the age of person defaulting to 0) plus 1).
+that's all.
