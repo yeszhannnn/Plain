@@ -45,6 +45,8 @@ class StaticVersionDocs(unittest.TestCase):
                 static.verify(docs, root, [])
                 for path, before, after, error in [
                     ("development/source/example.eng", "say", "show", "source differs"),
+                    ("development/index.html", "example.eng say development", "example.eng say wrong-version",
+                     "search entry does not match"),
                     ("v0.5/assign-courier.html", "runtime-limitation", "wrong", "limitation"),
                     ("development/assign-courier.html", "../v0.5/assign-courier.html",
                      "../v0.5/index.html", "version selector"),

@@ -2,6 +2,9 @@ import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+from html.parser import HTMLParser
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("version_docs", ROOT / "tools/version_docs.py")
@@ -41,3 +44,47 @@ class VersionDocsSearch(unittest.TestCase):
             self.assertNotIn("Europe/Berlin", reference)
             self.assertIn("<p>Europe/Berlin &amp; more</p>", (archive / "reference.html").read_text())
             self.assertIn("America/New_York", (current / "source/SPEC.md").read_text())
+
+    def test_checked_source_terms_and_unavailable_version_do_not_mix(self):
+        versions = [dict(id=v, label=v, revision=v) for v in ("development", "v0.5")]
+        topics = [
+            dict(id="api", title="App JSON API", category="API", tags="endpoint", source="examples/api.eng"),
+            dict(id="new", title="New feature", category="Apps", tags="feature", source="examples/new.eng"),
+        ]
+        class Entries(HTMLParser):
+            def __init__(self, path):
+                super().__init__()
+                self.items = {}
+                self.terms = None
+                self.feed(path.read_text(encoding="utf-8"))
+            def handle_starttag(self, tag, attrs):
+                attrs = dict(attrs)
+                if tag == "li":
+                    self.terms = attrs.get("data-doc-search")
+                if tag == "a" and self.terms is not None:
+                    self.items[attrs["href"]] = self.terms
+                    self.terms = None
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            docs = root / "docs"
+            for v, route in zip(versions, ("/api/shards-v2", "/api/shards-v1")):
+                source = root / v["id"]
+                version_docs.put(source / "SPEC.md", "# Reference\n")
+                version_docs.put(source / "AGENTS.md", "# Guide\n")
+                version_docs.put(source / "examples/api.eng", f'the app answers "{route}" with "<&>" as json.\n')
+                if v["id"] == "development":
+                    version_docs.put(source / "examples/new.eng", 'say "feature-v2-only".\n')
+                with patch.object(version_docs.subprocess, "run", return_value=SimpleNamespace(stdout="ok", stderr="")):
+                    version_docs.render_version(docs, v, versions, topics, source, [["python"], ["rust"]], {}, [])
+            development = Entries(docs / "development/index.html").items
+            archive = Entries(docs / "v0.5/index.html").items
+            self.assertIn("/api/shards-v2", development["api.html"])
+            self.assertIn("examples/api.eng", development["api.html"])
+            self.assertIn('"<&>"', development["api.html"])
+            self.assertNotIn("/api/shards-v1", development["api.html"])
+            self.assertIn("/api/shards-v1", archive["api.html"])
+            self.assertNotIn("/api/shards-v2", archive["api.html"])
+            self.assertIn("feature-v2-only", development["new.html"])
+            self.assertNotIn("feature-v2-only", archive["new.html"])
+            self.assertNotIn("examples/new.eng", archive["new.html"])
+            self.assertIn("new feature", archive["new.html"])

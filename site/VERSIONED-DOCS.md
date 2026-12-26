@@ -1,8 +1,10 @@
 # Build versioned documentation
 
 The Plain site links to a generated documentation section. It has local
-search across selected, complete examples and the headings/excerpts from
-the Guide and Reference. An example's version switch keeps its topic; an
+search across the exact checked source text, source paths and descriptions of
+selected, complete examples, and the headings/excerpts from the Guide and
+Reference. Unavailable examples are searchable by title/topic but never borrow
+another version's source terms. An example's version switch keeps its topic; an
 older snapshot without a verifiable source displays an unavailable page.
 The Reference excerpts are navigation aids, not promises that isolated
 sentences are standalone programs. Known runtime limitations can be recorded per topic

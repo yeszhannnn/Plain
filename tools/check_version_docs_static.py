@@ -17,12 +17,22 @@ class Document(HTMLParser):
         self.links = []
         self.ids = set()
         self.search_terms = []
+        self.search_entries = []
+        self._search_term = None
         self.feed(path.read_text(encoding="utf-8"))
+
+    def handle_endtag(self, tag):
+        if tag == "li":
+            self._search_term = None
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
-        if "data-doc-search" in attrs:
-            self.search_terms.append(attrs["data-doc-search"])
+        if tag == "li" and "data-doc-search" in attrs:
+            self._search_term = attrs["data-doc-search"]
+            self.search_terms.append(self._search_term)
+        if tag == "a" and self._search_term is not None and "href" in attrs:
+            self.search_entries.append((attrs["href"], self._search_term))
+            self._search_term = None
         if "id" in attrs:
             self.ids.add(attrs["id"])
         for key in ("href", "src"):
@@ -51,14 +61,16 @@ def verify(docs, repository, snapshots):
         index = Document(folder / "index.html")
         for topic, record in zip(topics, report["examples"]):
             key, rel = topic["id"], topic["source"]
-            require((key + ".html", None, None) in index.links and
-                    any(topic["title"].lower() in terms for terms in index.search_terms),
+            require((key + ".html", None, None) in index.links,
                     f"{ident}/{key}: missing search entry")
             source = folder / "source" / rel
             page = Document(folder / (key + ".html"))
             require(record["source"] == rel, f"{ident}/{key}: wrong source path")
             result = version_docs.git(repository, "show", version["revision"] + ":" + rel)
             available = result.returncode == 0
+            expected_search = version_docs.topic_search_text(topic, result.stdout.decode("utf-8") if available else None)
+            require([terms for href, terms in index.search_entries if href == key + ".html"] == [expected_search],
+                    f"{ident}/{key}: search entry does not match this version's checked source")
             link = [(href, marker) for href, marker, _ in page.links if marker == "example-source"]
             limitation = topic.get("runtime_limitations", {}).get(ident)
             if available:

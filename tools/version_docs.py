@@ -155,6 +155,15 @@ def reference_entries(text):
     return headings
 
 
+def topic_search_text(topic, source_text=None):
+    """Index checked source, not only manually assigned tags. An absent
+    source must never borrow another version's contents or source path."""
+    terms = [topic["title"], topic["category"], topic["tags"]]
+    if source_text is not None:
+        terms += [topic["source"], source_text]
+    return " ".join(" ".join(terms).split()).lower()
+
+
 def render_version(destination, version, versions, topics, source, tools, env, names):
     output = destination / version["id"]
     index, evidence = [], []
@@ -166,6 +175,7 @@ def render_version(destination, version, versions, topics, source, tools, env, n
         title = escape(topic["title"])
         body = f"<h1>{title}</h1>"
         example = source / rel
+        source_text = None
         if example.is_file():
             data = example.read_bytes()
             text = data.decode("utf-8")
@@ -192,6 +202,9 @@ def render_version(destination, version, versions, topics, source, tools, env, n
             for asset in sorted((example.parent / "public").rglob("*")):
                 if asset.is_file():
                     put(output / "source" / asset.relative_to(source), asset.read_bytes())
+            # The search entry is populated only after this source passed the
+            # exact revision's two compiler checks.
+            source_text = text
             evidence.append(dict(topic=ident, source=rel.as_posix(), sha256=digest, result="checked with both compilers"))
             if limitation:
                 evidence[-1]["runtime_limitation"] = limitation
@@ -200,7 +213,7 @@ def render_version(destination, version, versions, topics, source, tools, env, n
             body += ("<p>This example is not available in this documented revision: "
                      "its source file is absent. Switch to another version to see whether it has a verified example.</p>")
             evidence.append(dict(topic=ident, source=rel.as_posix(), result="source absent"))
-        terms = escape(" ".join((topic["title"], topic["category"], topic["tags"])).lower(), quote=True)
+        terms = escape(topic_search_text(topic, source_text), quote=True)
         index.append(f'<li data-doc-search="{terms}"><a href="{ident}.html">{title}</a> '
                      f'<span class="badge">{escape(topic["category"])}</span></li>')
         put(output / f"{ident}.html", page(topic["title"], version, ident, versions, body))
