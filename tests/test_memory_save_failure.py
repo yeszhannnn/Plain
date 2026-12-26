@@ -15,6 +15,7 @@ if sys.platform.startswith("linux"):
     import resource
 
 ROOT = Path(__file__).resolve().parents[1]
+RUST = Path(os.environ.get("PLAIN_TEST_BINARY", ROOT / "compiler-rs/target/release/plain"))
 SOURCE = ('set visits to 0.\nremember everything in "state.json".\n'
           'when someone opens "/visit"\n'
           '  add 1 to visits.\n  reply visits.\nthat\'s all.\n')
@@ -23,12 +24,18 @@ SOURCE = ('set visits to 0.\nremember everything in "state.json".\n'
 @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux prlimit")
 class MemorySaveFailure(unittest.TestCase):
     def test_preserve_last_image_and_retry(self):
+        self.exercise([sys.executable, "-B", str(ROOT / "engc.py")])
+
+    @unittest.skipUnless(RUST.is_file(), "requires the native Rust compiler")
+    def test_rust_preserve_last_image_and_retry(self):
+        self.exercise([str(RUST.resolve())])
+
+    def exercise(self, driver):
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
             source, exe = folder / "site.eng", folder / "site"
             source.write_text(SOURCE)
-            built = subprocess.run([sys.executable, "-B", str(ROOT / "engc.py"),
-                                    "build", str(source), "-o", str(exe)],
+            built = subprocess.run([*driver, "build", str(source), "-o", str(exe)],
                                    capture_output=True, timeout=120)
             self.assertEqual(built.returncode, 0, built.stderr)
             proc = subprocess.Popen(
