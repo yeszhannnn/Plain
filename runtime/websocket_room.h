@@ -2,7 +2,8 @@
 enum { WS_CLIENTS=16, WS_QUEUE=8, WS_PAYLOAD=1024, WS_ROOM=192 };
 typedef struct { unsigned short n; unsigned char op,data[WS_PAYLOAD]; } WsMessage;
 typedef struct {
-    int used,fd,closing,account;
+    int used,closing,account;
+    pl_socket fd;
     long long visitor;
     size_t head,size;
     char room[WS_ROOM],accept[29];
@@ -115,7 +116,7 @@ static size_t ws_frame(unsigned char *out,unsigned op,const unsigned char *data,
     else{out[1]=126;out[2]=(unsigned char)(n>>8);out[3]=(unsigned char)n;h=4;}
     memcpy(out+h,data,n);return h+n;
 }
-static int ws_write(int fd,const unsigned char *data,size_t n,double until){
+static int ws_write(pl_socket fd,const unsigned char *data,size_t n,double until){
     while(n){
         if(monotonic_seconds()>=until)return 0;
         ssize_t got=send(fd,data,n,MSG_NOSIGNAL);
@@ -163,7 +164,7 @@ static int ws_read_frame(WsPeer *c,unsigned char *in,size_t *n){
 }
 static void *ws_peer(void *arg){
     WsPeer *c=arg;
-    const int fd=c->fd;
+    const pl_socket fd=c->fd;
     unsigned char in[WS_PAYLOAD+8],out[WS_PAYLOAD+4];
     char header[256];
     size_t n=0;
@@ -271,7 +272,7 @@ static char *ws_open(const char *room,int account){
         pthread_mutex_unlock(&ws_mu);return ws_error(503,"{\"error\":\"WebSocket unavailable\"}");
     }
     pthread_detach(t);
-    client=-1;handled=1;status=101;
+    client=PL_SOCKET_INVALID;handled=1;status=101;
     pthread_mutex_unlock(&ws_mu);
     return pl_strdup("");
 }

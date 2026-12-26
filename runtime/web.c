@@ -28,6 +28,7 @@
 #include <spawn.h>
 #include <sys/wait.h>
 
+#include "web_socket_port.h"
 #include "json.h"
 #define PL_WITH_TLS
 #include "libs.h"
@@ -68,7 +69,8 @@ void pl_account_app_stop(void);
 #endif
 int pl_valid_visitor_zone(const char *name);
 
-static int server = -1, left, stopped;
+static pl_socket server = PL_SOCKET_INVALID;
+static int left, stopped;
 static int stop_pipe[2];
 static int active_connections;
 static unsigned char csrf_key[32];
@@ -104,13 +106,13 @@ void pl_shared_web_key(const char *secret, int64_t live) {
 }
 
 static int is_app;               /* an app's page was drawn: /events is answered */
-typedef struct { int fd; SSL *ssl; } Watcher;
+typedef struct { pl_socket fd; SSL *ssl; } Watcher;
 static Watcher *watchers;
 static int nwatchers, watchers_room;   /* under mu */
 
 /* requests that have fully arrived, oldest first; answers still being sent */
 typedef struct Arrived {
-    int fd;
+    pl_socket fd;
     SSL *ssl;
     uint32_t address;
     double started;
@@ -134,7 +136,8 @@ typedef struct {
 #define MAX_UPLOAD 5000000
 
 typedef struct {
-    int client, handled, replies, status, nfields;
+    pl_socket client;
+    int handled, replies, status, nfields;
     SSL *ssl;
     uint32_t address;
     double started;
@@ -857,13 +860,13 @@ void pl_signin_result(const char *name, _Bool success) {
     signin_log(account, success ? "success" : "failure");
 }
 
-static void close_connection(int fd, SSL *ssl) {
+static void close_connection(pl_socket fd, SSL *ssl) {
     if (ssl) {
-        fcntl(fd, F_SETFL, O_NONBLOCK);
+        pl_socket_nonblocking(fd, 1);
         pl_tls.shutdown(ssl);
         pl_tls.free(ssl);
     }
-    close(fd);
+    pl_socket_close(fd);
     __atomic_sub_fetch(&active_connections, 1, __ATOMIC_RELAXED);
 }
 
@@ -913,32 +916,25 @@ void pl_web_start(int n, const char **names, const char **descs) {
         }
         pl_shared_web_key(dev_key, 0);
     }
-    server = socket(AF_INET, SOCK_STREAM, 0);
-    fcntl(server, F_SETFD, FD_CLOEXEC);
-    int one = 1;
-    setsockopt(server, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    struct sockaddr_in a = {0};
-    a.sin_family = AF_INET;
-    a.sin_port = htons(p && *p ? atoi(p) : 8080);
-    a.sin_addr.s_addr = htonl(left ? INADDR_LOOPBACK : INADDR_ANY);
-    if (bind(server, (struct sockaddr *)&a, sizeof a) || listen(server, 64)) {
-        fprintf(stderr, "I can't open port %d for the site. Is something else using it?\n", ntohs(a.sin_port));
+    unsigned short port = (unsigned short)(p && *p ? atoi(p) : 8080);
+    unsigned short actual_port;
+    server = pl_socket_listener(port, left != 0, &actual_port);
+    if (server == PL_SOCKET_INVALID) {
+        fprintf(stderr, "I can't open port %d for the site. Is something else using it?\n", (int)port);
         exit(1);
     }
-    socklen_t len = sizeof a;
-    getsockname(server, (struct sockaddr *)&a, &len);
-    snprintf(default_origin, sizeof default_origin, "https://localhost:%d", ntohs(a.sin_port));
+    snprintf(default_origin, sizeof default_origin, "https://localhost:%d", (int)actual_port);
 #ifdef PL_IGNORE_SIGPIPE
     signal(SIGPIPE, SIG_IGN);
 #else
     if (tls_context) signal(SIGPIPE, SIG_IGN);
 #endif
-    fprintf(stderr, "The site is running at %s://localhost:%d\n", tls_context ? "https" : "http", ntohs(a.sin_port));
+    fprintf(stderr, "The site is running at %s://localhost:%d\n", tls_context ? "https" : "http", (int)actual_port);
 }
 
-static void send_all(int fd, SSL *ssl, const char *s, size_t n) {
+static void send_all(pl_socket fd, SSL *ssl, const char *s, size_t n) {
     while (n) {
-        ssize_t w = ssl ? pl_tls.write(ssl, s, (int)n) : send(fd, s, n, MSG_NOSIGNAL);
+        ssize_t w = ssl ? pl_tls.write(ssl, s, (int)n) : pl_socket_send(fd, s, n);
         if (w < 0 && errno == EINTR && (!ssl || pl_tls.error(ssl, (int)w) == 5)) continue;
         if (w <= 0) return;
         s += w, n -= (size_t)w;
@@ -946,14 +942,14 @@ static void send_all(int fd, SSL *ssl, const char *s, size_t n) {
 }
 
 /* recv, again when the collector's signal cut it short (a socket with a time limit is not restarted by itself) */
-static ssize_t receive(int fd, SSL *ssl, char *into, size_t n) {
+static ssize_t receive(pl_socket fd, SSL *ssl, char *into, size_t n) {
     ssize_t got;
-    do got = ssl ? pl_tls.read(ssl, into, (int)n) : recv(fd, into, n, 0);
+    do got = ssl ? pl_tls.read(ssl, into, (int)n) : pl_socket_receive(fd, into, n, 0);
     while (got < 0 && errno == EINTR && (!ssl || pl_tls.error(ssl, (int)got) == 5));
     return got;
 }
 
-static void refuse_connection(int fd, SSL *ssl, const char *status_line, const char *extra) {
+static void refuse_connection(pl_socket fd, SSL *ssl, const char *status_line, const char *extra) {
     char reply[256];
     int n = snprintf(reply, sizeof reply, "HTTP/1.1 %s\r\nContent-Length: 0\r\nConnection: close\r\n%s\r\n",
                      status_line, extra);
@@ -985,7 +981,7 @@ static int within_rate(uint32_t address) {
     return ok;
 }
 
-static void redirect_to_https(int fd, const char *request, double started) {
+static void redirect_to_https(pl_socket fd, const char *request, double started) {
     const char *target = strchr(request, ' ');
     const char *end = target ? strchr(++target, ' ') : NULL;
     size_t n = end ? (size_t)(end - target) : 0;
@@ -1010,13 +1006,15 @@ static void redirect_to_https(int fd, const char *request, double started) {
 
 /* a whole request: the head, and as much body as Content-Length says (a visitor gets 15 seconds) */
 static void read_request(Arrived *a) {
-    struct timeval limit = {15, 0};
-    setsockopt(a->fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
-    setsockopt(a->fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof limit);
+    if (pl_socket_timeout(a->fd, 15000)) {
+        close_connection(a->fd, NULL);
+        GC_FREE(a);
+        return;
+    }
     if (tls_context) {
         unsigned char first;
         ssize_t n;
-        do n = recv(a->fd, &first, 1, MSG_PEEK);
+        do n = pl_socket_receive(a->fd, &first, 1, 1);
         while (n < 0 && errno == EINTR);
         if (n <= 0) {
             close_connection(a->fd, NULL);
@@ -1122,10 +1120,8 @@ static void accept_loop(void) {
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 || ready[0].revents || !(ready[1].revents & POLLIN)) break;
         struct sockaddr_in addr;
-        socklen_t len = sizeof addr;
-        int fd = accept(server, (struct sockaddr *)&addr, &len);
-        if (fd < 0) continue;
-        fcntl(fd, F_SETFD, FD_CLOEXEC);
+        pl_socket fd = pl_socket_accept(server, &addr);
+        if (fd == PL_SOCKET_INVALID) continue;
         if (__atomic_add_fetch(&active_connections, 1, __ATOMIC_RELAXED) > 256) {
             close_connection(fd, NULL);
             continue;
@@ -1147,7 +1143,8 @@ static void accept_loop(void) {
             pthread_mutex_unlock(&mu);
         }
     }
-    close(server);
+    pl_socket_close(server);
+    server = PL_SOCKET_INVALID;
     pthread_mutex_lock(&mu);
     stopped = 1;
     pthread_cond_broadcast(&arrived_cv);
@@ -1156,7 +1153,7 @@ static void accept_loop(void) {
 }
 
 typedef struct {
-    int fd;
+    pl_socket fd;
     SSL *ssl;
     Buf head;
     char *body;
@@ -1322,7 +1319,7 @@ static const char *fragment_response(const char *body, int *partial) {
 }
 
 static void respond(void) {
-    if (client < 0) return;
+    if (client == PL_SOCKET_INVALID) return;
     int partial = 0;
     const char *body = fragment_response(page.p ? page.p : "", &partial);
     const char *reason = status == 200 ? "OK" : status == 201 ? "Created" : status == 202 ? "Accepted" : status == 204 ? "No Content" :
@@ -1380,7 +1377,7 @@ static void respond(void) {
     pthread_t t;
     if (pthread_create(&t, NULL, send_answer, w) == 0) pthread_detach(t);
     else send_answer(w);
-    client = -1;
+    client = PL_SOCKET_INVALID;
 }
 
 /* under mu: to every open page; one that is gone is let go, one that is slow misses this (the next has the count) */
@@ -1455,7 +1452,7 @@ static void live_watch(void) {
     }
     watchers[nwatchers++] = (Watcher){client, rq->ssl};
     pthread_mutex_unlock(&mu);
-    client = -1;
+    client = PL_SOCKET_INVALID;
     handled = 1;
 }
 
@@ -1493,7 +1490,7 @@ static int take_request(void) {
         char *sp = strchr(req.p, ' '), *sp2 = sp ? strchr(sp + 1, ' ') : NULL;
         if (!sp || !sp2) {
             close_connection(client, rq->ssl);
-            client = -1;
+            client = PL_SOCKET_INVALID;
             continue;
         }
         method = pl_alloc_text((size_t)(sp - req.p) + 1);
@@ -2049,7 +2046,7 @@ static void serve_oidc(void) {
 static void *rule_thread(void *file) {
     pl_thread_begin(file);
     rq = GC_MALLOC_UNCOLLECTABLE(sizeof *rq);
-    client = -1;
+    client = PL_SOCKET_INVALID;
     while (take_request()) {
         PlTrace trace = {0};
         if (pl_trace_enabled())
@@ -2183,7 +2180,7 @@ static void *job_thread(void *arg) {
     Job *j = arg;
     pl_thread_begin(site_file);
     rq = GC_MALLOC_UNCOLLECTABLE(sizeof *rq);   /* a job has no request: no visitor, nothing to answer */
-    client = -1;
+    client = PL_SOCKET_INVALID;
     method = path = (char *)"";
     struct timespec t;
     clock_gettime(CLOCK_REALTIME, &t);
