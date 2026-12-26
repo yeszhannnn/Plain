@@ -3,9 +3,12 @@
 const vscode = require("vscode");
 const { LanguageClient } = require("vscode-languageclient/node");
 
+const { registerDebugging } = require("./debugging");
+
 let client;
 
 function activate(context) {
+  registerDebugging(vscode, context);
   const [command, ...args] = vscode.workspace.getConfiguration("plain").get("server");
   const cwd = vscode.workspace.workspaceFolders ? vscode.workspace.workspaceFolders[0].uri.fsPath : undefined;
   client = new LanguageClient("plain", "Plain", { command, args, options: { cwd } },

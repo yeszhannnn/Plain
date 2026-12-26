@@ -97,3 +97,24 @@ This preview is deliberately conservative: it requires ordinary local imports
 and a uniquely referenced function. It does not rename import aliases,
 packages, fields, dynamically dispatched functions or other binding forms.
 Existing alias navigation and references remain available.
+
+## Debug a command-line program
+
+In a trusted workspace, save an `.eng` file, set a breakpoint in its margin,
+and choose **Run and Debug > Plain: current file** (or press F5 and choose
+**Plain**). The adapter is `plain dap`. In user settings, set
+`plain.debugCommand` to an array containing the executable and its separate
+arguments if Plain is not on PATH. For the reference compiler, use the Python
+executable followed by the full path to `engc.py` and `dap`. The Rust launcher
+also needs Python and the matching reference compiler installed. No network
+debug port is used. Web apps and scheduled handlers are not supported.
+
+For a clean-profile check, open the repository and
+`examples/debug_adapter/main.eng`. Set breakpoints on line 2 of that file
+and on line 3 of the sibling `leaf.eng`. Start debugging and choose **Step
+Into** at the first stop. The current sentence should be line 3 of
+`outer.eng`. Continue to the second breakpoint: the call stack lists
+`leaf.eng`, `outer.eng`, then `main.eng`; Locals shows `number = 6` and
+`subtotal = 9`. Stop debugging and check that neither the adapter nor
+its reference worker remains. An explicit launch configuration can also
+specify `cwd`, string `args`, or `stopOnEntry`.
