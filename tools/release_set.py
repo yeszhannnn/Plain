@@ -52,7 +52,7 @@ def inspect_members(archive, tag, target, root, iszip, inventory=False):
         directory = row.is_dir() if iszip else row.isdir()
         length = row.file_size if iszip else row.size
         kind = stat.S_IFMT(row.external_attr >> 16) if iszip else None
-        regular = (kind in (0, stat.S_IFDIR if directory else stat.S_IFREG) and not (row.flag_bits & 1)) if iszip else row.isfile() or directory
+        regular = (kind in (0, stat.S_IFDIR if directory else stat.S_IFREG) and row.orig_filename == row.filename and not (row.flag_bits & 1)) if iszip else row.isfile() or directory
         check_member_name(name, root, target.endswith("-windows"))
         demand(len(entries) < MAX_ENTRIES and name.lower() not in entries and regular and
                0 <= length <= MAX_TAR, "duplicate, unsupported or oversized archive entry")

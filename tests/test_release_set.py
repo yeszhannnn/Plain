@@ -99,6 +99,25 @@ class ReleaseSet(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         inspect(TAG,"x86_64-windows",path)
 
+    def test_zip_embedded_nul_member(self):
+        # Raw replacement preserves the ZIP header lengths and member CRC.
+        # Python truncates filename at NUL but stores the actual name separately.
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            path=package(root,"x86_64-windows","zip",
+                         lambda rows: rows[:-1] + [(rows[-1][0]+"Xsuffix", rows[-1][1])])
+            payload=path.read_bytes()
+            self.assertEqual(payload.count(b"gc.hXsuffix"), 2)
+            path.write_bytes(payload.replace(b"gc.hXsuffix", b"gc.h\0suffix"))
+            path.with_name(path.name+".sha256").write_text(
+                f"{hashlib.sha256(path.read_bytes()).hexdigest()} *{path.name}\n")
+            with zipfile.ZipFile(path) as archive:
+                self.assertTrue(archive.infolist()[-1].filename.endswith("/gc.h"))
+                self.assertTrue(archive.infolist()[-1].orig_filename.endswith("\0suffix"))
+            for inventory in (False, True):
+                with self.subTest(inventory=inventory), self.assertRaises(ValueError):
+                    inspect(TAG,"x86_64-windows",path,inventory=inventory)
+
     def test_hash_and_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=package(Path(tmp),"x86_64-windows","zip")
