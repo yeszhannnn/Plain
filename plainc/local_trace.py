@@ -13,7 +13,7 @@ _TRACE = contextvars.ContextVar("plain_trace", default="")
 _TRACE_PATTERN = re.compile(r"00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}")
 _TRACE_OPS = {
     "http.server": 2, "http.client": 3, "db.query": 3, "db.load": 3, "db.keep": 3,
-    "job.run": 5, "queue.enqueue": 4, "queue.run": 5, "queue.db.commit": 3,
+    "job.run": 5,
 }
 
 

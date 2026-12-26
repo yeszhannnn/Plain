@@ -1,4 +1,4 @@
-"""06.16: genuine Dispatch tap, local HTTP consumer, SQLite and fresh durable worker."""
+"""One trace from a tap in the Dispatch app through its request to another service to the program that service starts."""
 import argparse
 from contextlib import closing, contextmanager
 from http.client import HTTPConnection
@@ -32,20 +32,23 @@ BAGGAGE = "secret=trace-fixture-baggage-z88"
 SECRET = "trace-fixture-local-auth-z17"
 PASSWORD = "trace-fixture-local-pass-z22"
 RECIPIENT = "trace-fixture-invoice-xyz123"
-KEY = "private-queue-idempotency-x19"
 MEDIA = "application/x-www-form-urlencoded"
 DISPATCH = ROOT / "examples/apps/dispatch.eng"
-INVOICE = ROOT / "examples/durable_invoice.eng"
+WORKER = """ask "" and remember the answer as raw.
+set total to (the number at the path "amount_cents" in raw) + 25.
+run the query "create table if not exists invoices (recipient, total)" on "worker.db".
+run the query "insert into invoices values (?, ?)" on "worker.db" with (the text at the path "recipient" in raw) and total.
+"""
 
 
-def cmd(program, env, cwd, *, deadline=90):
-    out = subprocess.run(program, env=env, cwd=cwd, text=True, capture_output=True, timeout=deadline)
+def cmd(program, env, cwd, *, deadline=90, text=None):
+    out = subprocess.run(program, env=env, cwd=cwd, text=True, input=text, capture_output=True, timeout=deadline)
     assert out.returncode == 0, out
     return out.stdout
 
 
 @contextmanager
-def gateway(queue, directory, env):
+def gateway(worker, directory, env):
     requests = []
     class Accept(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -61,9 +64,8 @@ def gateway(queue, directory, env):
             body = self.rfile.read(length).decode("utf-8")
             assert json.loads(body) == {"recipient": RECIPIENT, "amount_cents": 1250}
             with trace_span("http.server", context):
-                output = cmd([*queue, "enqueue", "invoice", KEY, body],
-                             dict(env, PLAIN_TRACEPARENT=current_trace()), directory, deadline=5)
-                requests.append((context, json.loads(output)))
+                cmd([worker], dict(env, PLAIN_TRACEPARENT=current_trace()), directory, deadline=5, text=body + "\n")
+                requests.append(context)
             self.send_response(200)
             self.send_header("Content-Length", "2")
             self.end_headers()
@@ -170,40 +172,33 @@ def verify_trace(tracefile, app_log, accepted):
     assert accepted.startswith(f"00-{TRACE}-{upstream}-"), accepted
     child(dispatcher, "db.keep")
     receiver = child(upstream, "http.server")
-    enqueue = child(receiver, "queue.enqueue")
-    worker = child(enqueue, "queue.run")
-    child(worker, "db.query")
-    child(worker, "queue.db.commit")
+    worker = [s for s in by_parent.get(receiver, []) if s["name"] == "db.query"]
+    assert len(worker) == 2, worker
     assert any(s["traceId"] == DENIED and s["name"] == "http.server" for s in all_spans)
-    assert not any(s["traceId"] == DENIED and s["name"] in ("http.client", "queue.enqueue") for s in all_spans)
+    assert not any(s["traceId"] == DENIED and s["name"] == "http.client" for s in all_spans)
     records = [json.loads(line) for line in app_log if line.startswith("{")]
     correlated = [x for x in records if x.get("trace_id") == TRACE]
     assert len(correlated) == 1 and correlated[0]["span_id"] == dispatcher, correlated
-    for sensitive in (SECRET, PASSWORD, RECIPIENT, KEY, INVALID_HEADER, BAGGAGE, "trace-fixture-local-query",
+    for sensitive in (SECRET, PASSWORD, RECIPIENT, INVALID_HEADER, BAGGAGE, "trace-fixture-local-query",
                       "dispatcher@example.test", "Eli Novak", "Fable Pharmacy", "/tap/assign-courier",
-                      "recipient", "amount_cents", "authorization", "select ", "sqlite", "worker.db",
-                      "trace_fixture_worker_query"):
+                      "recipient", "amount_cents", "authorization", "select ", "sqlite", "worker.db"):
         assert sensitive.lower() not in (capture + json.dumps(correlated)).lower(), sensitive
     return sorted(spans, key=lambda s: int(s["startTimeUnixNano"]))
 
 
-def exercise(label, app_cli, queue_cli, where, reference=False):
+def exercise(label, app_cli, build_cli, where, reference=False):
     where.mkdir()
     traces = where / "traces.jsonl"
     traces.touch(mode=0o600)
     base = {k:v for k,v in os.environ.items() if not k.startswith(("PLAIN_EXPERIMENTAL_", "PLAIN_OIDC_", "PLAIN_SOCIAL_"))}
     env = {**base, "PLAIN_TRACE_FILE": str(traces), "PLAIN_NO_UPDATE_CHECK": "1",
-           "PLAIN_EXPERIMENTAL_DURABLE_QUEUE": "1", "PORT": "0", "PLAIN_WEB_EXIT_AFTER": "80",
+           "PORT": "0", "PLAIN_WEB_EXIT_AFTER": "80",
            "PLAIN_LOG_FORMAT": "json", "PLAIN_LOG_LEVEL": "info", "TRACE_TEST_HEADER": SECRET}
     env.pop("PLAIN_TRACEPARENT", None)
-    queue = [*queue_cli, "queue", "--state", where / "queue"]
-    cmd([*queue, "init"], env, where)
-    invoice = where / "worker"
-    invoice_source = where / "invoice.eng"
-    invoice_source.write_text('run the query "select 1 as trace_fixture_worker_query" on "worker.db".\n'
-                              + INVOICE.read_text(encoding="utf-8"), encoding="utf-8")
-    cmd([*queue_cli, "build", invoice_source, "-o", invoice], env, where)
-    with gateway(queue, where, env) as (port, requests):
+    worker = where / "worker"
+    (where / "worker.eng").write_text(WORKER, encoding="utf-8")
+    cmd([*build_cli, "build", where / "worker.eng", "-o", worker], env, where)
+    with gateway(worker, where, env) as (port, requests):
         source = where / "dispatch.eng"
         hook = '    show a popup "Courier assigned".'
         addition = ('    send "{\\"recipient\\":\\"' + RECIPIENT + '\\",\\"amount_cents\\":1250}" '
@@ -253,16 +248,12 @@ def exercise(label, app_cli, queue_cli, where, reference=False):
         assert traces.read_bytes() == historical
         assert any('"event":"request"' in line and '"path":"/board"' in line
                    and '"trace_id"' not in line for line in fallback_logs), fallback_logs
-    # Fresh worker after both web services have stopped; only the persisted queue can supply the parent.
-    context, accepted = requests[0]
-    done = json.loads(cmd([*queue, "work", "--once", "--handler", invoice], env, where, deadline=8))
-    assert done["state"] == "done" and done["id"] == accepted["id"]
-    invoices = json.loads(cmd([*queue, "invoices"], env, where))
-    assert len(invoices) == 1 and invoices[0]["invoice"]["recipient"] == RECIPIENT
-    spans = verify_trace(traces, logs, context)
+    with closing(sqlite3.connect(where / "worker.db")) as con:
+        assert con.execute("SELECT * FROM invoices").fetchall() == [(RECIPIENT, 1275)]
+    spans = verify_trace(traces, logs, requests[0])
     elapsed = ", ".join(f"{s['name']}={(int(s['endTimeUnixNano'])-int(s['startTimeUnixNano']))/1e6:.3f}ms" for s in spans)
     print(f"{label}: {len(spans)} timed spans; Dispatch role denial, SQLite update, HTTP propagation, "
-          "fresh durable worker and redacted app log correlation", flush=True)
+          "the program it starts and redacted app log correlation", flush=True)
     print("  " + elapsed, flush=True)
 
 

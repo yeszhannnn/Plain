@@ -24,16 +24,12 @@ app-authored logs are not copied into the capture or sanitized by this feature.
   Synchronous outbound HTTP is timed. Plain adds context only on its existing no-redirect custom-header
   HTTP path to literal IPv4 loopback (`http://127.0.0.1`), without a proxy or overriding an authored
   traceparent. This avoids forwarding context through redirects or external services in the preview.
-- For an authorized local integration service invoking `plain queue ... enqueue`, pass the validated current
-  W3C traceparent to that invocation as `PLAIN_TRACEPARENT`. An opted-in queue stores only the trace parent
-  alongside its own metadata, not the HTTP request. A new worker after a restart links its execution and
-  result commit to that enqueue span. The native handler process inherits the worker context for its own
-  traced database and HTTP operations. Queue tracing is independent of the application database and does not
-  change its API. Without tracing, existing queue behavior and schema stay unchanged.
+- A program that a service starts continues the service's trace: pass the current W3C traceparent to it as
+  `PLAIN_TRACEPARENT`.
 
 This is a local preview, not an arbitrary OTLP service exporter, a sampler, or propagation for the
 experimental native HTTP reactor or specialized suspended job modes. The authored Dispatch integration
-test uses a local invoice consumer, real authenticated assignment, SQLite, and a new queue worker.
+test uses a local consumer, real authenticated assignment, SQLite, and a program that the consumer starts.
 
 The preview does not add instrumentation to the Redis/shared-memory coordinator, signing in with other
 services, or uploaded-object storage. Account and workspace protections remain unchanged. PostgreSQL and

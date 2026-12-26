@@ -485,7 +485,7 @@ wait for job.
 - The interpreter `engc.py run` does the work at once, so there cancelling does nothing and work is never late. The built program does it in a thread; the moment the work reads files or the network can differ.
 - `the result of x` is read this way only when `result` is not a name, table or the start of a function of your own.
 
-The [local durable queue preview](docs/durable-queue.md) is an independent opt-in operator scheduler; it does not change ordinary background work.
+Background work ends with the program. Work that must survive a restart is kept in a list with a database and done on a schedule, as in [the reminders example](examples/apps/reminders.eng).
 
 ### 5.5.3 Byte buffers
 

@@ -37,7 +37,6 @@ CHECKS = {
     "dispatch_map_browser.py": "{playwright} {chromium} {py:examples/dispatch-map/route.eng} "
                                "{rs:examples/dispatch-map/route.eng}",
     "distributed_trace_native.py": "--rust {rust}",
-    "durable_queue_native.py": "{rust}",
     "editor_neovim.py": "{nvim} {rust}",
     "editor_tree_sitter.py": "{tree-sitter} --plain {rust}",
     "field_quickfix_neovim.py": "{nvim} {rust} lsp",

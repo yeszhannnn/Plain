@@ -2320,7 +2320,7 @@ class ExampleFixtures(unittest.TestCase):
             return {os.path.relpath(program, EX).replace(os.sep, "/") for program, _ in example_pairs(formatting=formatting)}
         console = names(False)
         formatted = names(True)
-        self.assertIn("durable_invoice.eng", console)
+        self.assertIn("byte_buffer.eng", console)
         for name in ("python_worker/scalar.eng", "python_worker/batch.eng"):
             self.assertIn(name, console)
             self.assertIn(name, formatted)

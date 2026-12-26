@@ -1,0 +1,43 @@
+Note: Emails that are never lost. A tap only writes a reminder down; work on a schedule sends it, tries again
+Note: when the mail server is away, and gives up after five tries. The list is in a database, so a restart
+Note: loses nothing: what was not sent yet is sent by the next run.
+the app is called "Reminders".
+the app uses a light theme with the accent color teal.
+the navigation bar has "Reminders" with the icon "mail" and "New" with the icon "plus".
+a badge saying "Waiting" is amber, "Sent" is green, "Given up" is red.
+
+a reminder has a code, a recipient, a note, a state, attempts (number) and a problem.
+the app keeps reminders in the database "reminders.db".
+
+every 5 seconds
+  for every reminder in the reminders where the state of reminder is "Waiting"
+    try the following.
+      send an email to the recipient of reminder with the subject "Reminder" saying the note of reminder.
+      set the state of reminder to "Sent".
+    if something goes wrong
+      add 1 to the attempts of reminder.
+      set the problem of reminder to the error.
+      if the attempts of reminder is at least 5, set the state of reminder to "Given up".
+    that's all.
+  that's all.
+that's all.
+
+on the "Reminders" screen
+  show a heading "Reminders".
+  when the reminders are empty, say "Nothing to send yet.".
+  for every reminder in the reminders, show a card with the recipient of reminder, the note of reminder, the problem of reminder and the state of reminder as a badge.
+that's all.
+
+on the "New" screen
+  show a heading "New reminder".
+  show a text box "Email" as their recipient, required, like "[^@ ]+@[^@ ]+", or say "Like ana@example.com.".
+  show a text box "Note" as their note, required.
+  show a button "Remind".
+that's all.
+
+when someone taps "Remind"
+  add a new reminder with code (a new id), recipient their recipient, note their note, state "Waiting" to the reminders.
+  set their recipient to "".
+  set their note to "".
+  go to the "Reminders" screen.
+that's all.

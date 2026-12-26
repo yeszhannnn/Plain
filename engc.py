@@ -31,7 +31,6 @@ Usage:
     engc.py audit FILE --advisories LOCAL.json [--json]   audit locked named packages offline
     engc.py publish FILE --name N --version V --url U
                                       the registry entry for a file you have put online
-    engc.py queue --state DIR COMMAND  manage a local durable queue preview
     engc.py debug FILE [ARGS...]      run sentence by sentence: breakpoints, stepping, names
     engc.py debug FILE --parallel [ARGS...]  the same in the native plain, background work on its own threads
     engc.py dap                       local stdio Debug Adapter Protocol
@@ -144,9 +143,6 @@ def main(argv):
     if argv[:1] == ["docs"]:
         from plainc.package_docs import main as docs
         return docs(argv[1:])
-    if argv[:1] == ["queue"]:
-        from plainc.durable_queue_preview import main as queue
-        return queue(argv[1:])
     if argv == ["dap"]:
         import subprocess
         return subprocess.run([sys.executable, os.path.abspath(__file__), "_dap-worker"]).returncode

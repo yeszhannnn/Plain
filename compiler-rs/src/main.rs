@@ -61,7 +61,6 @@ Usage:
     plain test  FILE --return-coverage-preview  report authored screenless returns (Linux)
     plain test  FILE --source-coverage-preview  preview authored IF arms and selected statements (Linux)
     plain test  FILE --statement-coverage-preview  report authored screenless RETURN, PRINT, variable and field SET, collection REMOVE, FAIL, counted REPEAT, collection FOR EACH, numeric FOR RANGE, explicit UNTIL, direct WHILE, direct file reads/writes/appends/copies/deletes, list and scalar numeric ADD, scalar DOUBLE/HALVE, loop BREAK/CONTINUE, list SORT/REVERSE, block TRY, command calls, timed WAIT, and CANCEL PENDING (Linux)
-    plain queue --state DIR COMMAND  manage a local durable queue preview
     plain debug FILE [ARGS...]      build and step through the program sentence by sentence
     plain debug FILE --parallel [ARGS...]  the same with background work on its own threads (Linux)
     plain dap                       local stdio Debug Adapter Protocol
@@ -173,17 +172,6 @@ fn main() {
             Err(why) => { eprintln!("Package documentation: {why}"); exit(1); }
         }
         return;
-    }
-    if all.first().is_some_and(|cmd| cmd == "queue") {
-        const QUEUE: &str = concat!(include_str!("../../plainc/local_trace.py"), "\n",
-                                  include_str!("../../plainc/durable_queue_preview.py"));
-        match Command::new("python3").args(["-I", "-c", QUEUE]).args(&all[1..]).status() {
-            Ok(status) => exit(status.code().unwrap_or(1)),
-            Err(e) => {
-                eprintln!("The local durable queue preview needs Python 3 with SQLite: {e}");
-                exit(1);
-            }
-        }
     }
     if all == ["--internal-mixed-fixture-ir"] {
         use std::io::Read;
