@@ -88,6 +88,15 @@ def cell(value):
         raise failure("Embedded NUL cannot be represented as Plain Text")
     return quote(value)
 
+def result_columns(description):
+    from mysql.connector.constants import FieldType
+    # The pure 9.5 prepared binary decoder treats the two-byte YEAR field
+    # as length-coded text/bytes. It can silently consume bytes belonging
+    # to the next column. Reject by the public metadata before fetching.
+    if any(column[1] == FieldType.YEAR for column in description):
+        raise failure("MySQL YEAR results are not supported by the reference preview")
+    return tuple(column[0] for column in description)
+
 def query(db, sql, parameters):
     if os.environ.get("PLAIN_MYSQL_PREVIEW","0") != "1":
         raise Error("MySQL preview requires PLAIN_MYSQL_PREVIEW=1.")
@@ -117,7 +126,7 @@ def query(db, sql, parameters):
                 if not bound and cursor.rowcount == -1:
                     raise failure("Incorrect number of MySQL parameters")
                 return "[]"
-            cols = tuple(c[0] for c in cursor.description)
+            cols = result_columns(cursor.description)
             out = []
             # Iterate (not fetchall) so no additional full native result buffer.
             for row in cursor:

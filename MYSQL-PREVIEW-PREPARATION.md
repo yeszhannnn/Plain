@@ -73,6 +73,19 @@ are from Connector/Python 9.5.0 (
 https://github.com/mysql/mysql-connector-python/tree/9.5.0/mysql-connector-python
 ) and isolated local conversion controls, not a live MySQL result.
 
+The pinned pure Connector/Python 9.5.0 binary prepared-result decoder also
+omits YEAR from its fixed-width integer types. MySQL 8.0's client source
+handles YEAR as a two-byte integer. In isolated decoder controls, the
+pure decoder misreads YEAR as length-coded bytes; YEAR 0 followed by an
+integer 7 can be decoded as bytes and integer 1792. The reference preview
+now rejects a YEAR result column using the public cursor description
+before row iteration, including an empty result or a nullable YEAR column.
+The restriction applies to the pure reference preview until a supported
+decoder is validated, and does not affect ordinary integer or NULL results.
+The native preview's numeric YEAR handling is unchanged; live SQL parity
+is unverified. Selecting an explicit verified SQL cast is not performed
+implicitly by the driver.
+
 Queries are not pooled; a failed conversion
 does not roll back a statement that already executed under autocommit.
 
