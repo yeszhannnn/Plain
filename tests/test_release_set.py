@@ -31,6 +31,16 @@ def header(target):
             (0x8664 if x64 else 0xAA64).to_bytes(2, "little")+b"\0"*18+b"\x0b\x02")
 
 
+def gc_archive(target):
+    if not target.endswith("-windows"):
+        return b"!<arch>\n"
+    machine = 0x8664 if target.startswith("x86_64-") else 0xAA64
+    obj = machine.to_bytes(2, "little") + b"\x01\0" + b"\0" * 56
+    member = b"gc.o/".ljust(16) + b"0".ljust(12) + b"0".ljust(6) + b"0".ljust(6)
+    member += b"100644".ljust(8) + str(len(obj)).encode().ljust(10) + b"`\n"
+    return b"!<arch>\n" + member + obj
+
+
 def package(directory, target, fmt, mutate=lambda rows: rows):
     root = f"plain-{TAG}-{target}"
     path = directory / (root + "." + fmt)
@@ -38,7 +48,7 @@ def package(directory, target, fmt, mutate=lambda rows: rows):
     rows = [(root+"/release.json", json.dumps(metadata(TAG, target, hashlib.sha256(binary).hexdigest())).encode()),
             (root+"/"+exe_name(target), binary),
             (root+"/lib/plain/zig/zig"+(".exe" if target.endswith("-windows") else ""),binary),
-            (root+"/lib/plain/gc/lib/libgc.a",b"!<arch>\n"),
+            (root+"/lib/plain/gc/lib/libgc.a",gc_archive(target)),
             (root+"/lib/plain/gc/include/gc.h",b"header")]
     rows = mutate(rows)
     if fmt == "zip":
@@ -84,6 +94,18 @@ class ReleaseSet(unittest.TestCase):
             path.unlink()
             with self.assertRaises(ValueError):
                 stage(TAG,inputs,root/"bad")
+
+    def test_windows_gc_architecture(self):
+        for target, wrong in (("aarch64-windows", "x86_64-windows"),
+                              ("x86_64-windows", "aarch64-windows")):
+            for fmt in ("tar.gz", "zip"):
+                for data in (gc_archive(wrong), b"!<arch>\n",
+                             gc_archive(target)[:-1], gc_archive(target) + b"x"):
+                    with self.subTest(target=target, fmt=fmt, data=data[:8]), tempfile.TemporaryDirectory() as tmp:
+                        path = package(Path(tmp), target, fmt,
+                                       lambda rows: [(n, data if n.endswith("/libgc.a") else v) for n, v in rows])
+                        with self.assertRaises(ValueError):
+                            inspect(TAG, target, path)
 
     def test_member_failures(self):
         for fmt in ("tar.gz","zip"):

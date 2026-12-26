@@ -46,6 +46,48 @@ def check_binary(f, target):
     demand(ok, "wrong executable format or architecture")
 
 
+def check_windows_gc(f, target):
+    """The Windows release builds one COFF object, gc.o, into libgc.a."""
+    expected = 0xAA64 if target == "aarch64-windows" else 0x8664
+    demand(f.read(8) == b"!<arch>\n", "wrong GC archive format")
+    symbols = 0
+    object_seen = False
+    while True:
+        header = f.read(60)
+        if not header:
+            break
+        demand(len(header) == 60 and header[58:] == b"`\n", "invalid GC archive member")
+        name = header[:16].rstrip(b" ")
+        raw_size = header[48:58].strip()
+        demand(raw_size.isdigit(), "invalid GC archive member size")
+        size = int(raw_size)
+        demand(0 < size <= MAX_ARCHIVE, "invalid GC archive member size")
+        remaining = size
+        if name == b"/":
+            # GNU/COFF ar may emit one or two linker symbol tables.
+            symbols += 1
+            demand(not object_seen and symbols <= 2, "unexpected GC archive member")
+        elif name == b"gc.o/":
+            demand(not object_seen and size >= 20, "unexpected GC archive member")
+            object_seen = True
+            coff = f.read(20)
+            remaining -= 20
+            sections = int.from_bytes(coff[2:4], "little")
+            demand(len(coff) == 20 and int.from_bytes(coff[:2], "little") == expected
+                   and sections > 0 and size >= 20 + 40 * sections
+                   and coff[16:18] == b"\0\0",
+                   "wrong Windows GC object format or architecture")
+        else:
+            raise ValueError("unexpected GC archive member")
+        while remaining:
+            chunk = f.read(min(remaining, 1 << 20))
+            demand(bool(chunk), "truncated GC archive member")
+            remaining -= len(chunk)
+        if size % 2:
+            demand(f.read(1) == b"\n", "invalid GC archive member padding")
+    demand(object_seen, "missing GC object")
+
+
 def inspect_members(archive, tag, target, root, iszip, inventory=False):
     entries = {}
     size = 0
@@ -84,7 +126,10 @@ def inspect_members(archive, tag, target, root, iszip, inventory=False):
     with entry("lib/plain/zig/zig" + (".exe" if target.endswith("-windows") else ""), MAX_ARCHIVE) as f:
         check_binary(f, target)
     with entry("lib/plain/gc/lib/libgc.a", MAX_ARCHIVE) as f:
-        demand(f.read(8) == b"!<arch>\n", "wrong GC archive format")
+        if target.endswith("-windows"):
+            check_windows_gc(f, target)
+        else:
+            demand(f.read(8) == b"!<arch>\n", "wrong GC archive format")
     with entry("lib/plain/gc/include/gc.h", MAX_ARCHIVE):
         pass
     demand(type(observed) is dict and type(observed.get("schema")) is int and observed == expected,
