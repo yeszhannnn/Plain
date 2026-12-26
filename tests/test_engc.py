@@ -3432,13 +3432,34 @@ class Dates(unittest.TestCase):
     def test_time_zones_agree_with_zoneinfo(self):
         import random, zoneinfo, datetime
         from plainc import values
+        root = "/usr/share/zoneinfo"
+        if not os.path.isdir(root):
+            self.skipTest("the system time zone database is unavailable")
+        # Plain reads system TZif files, not Python's optional tzdata package.
+        # Use the same bytes for the oracle even if Python has newer zone data.
+        names = [name for name in sorted(zoneinfo.available_timezones())
+                 if os.path.isfile(os.path.join(root, name))]
+        self.assertTrue(names, "no system time zones to compare")
         rnd = random.Random(5)
-        for name in sorted(zoneinfo.available_timezones())[::7]:
-            zone, zi = values._load_zone(name), zoneinfo.ZoneInfo(name)
+        for name in names[::7]:
+            zone = values._load_zone(name)
+            self.assertIsNotNone(zone, name)
+            with open(os.path.join(root, name), "rb") as tzif:
+                zi = zoneinfo.ZoneInfo.from_file(tzif, key=name)
             for _ in range(40):
                 t = rnd.randint(-2000000000, 4500000000)
                 want = datetime.datetime.fromtimestamp(t, datetime.timezone.utc).astimezone(zi).utcoffset()
                 self.assertEqual(values._zone_offset(zone, t), want.total_seconds(), (name, t))
+
+    def test_unavailable_and_invalid_time_zone_names(self):
+        import zoneinfo
+        from plainc import values
+        root = "/usr/share/zoneinfo"
+        for name in sorted(zoneinfo.available_timezones()):
+            if not os.path.isfile(os.path.join(root, name)):
+                self.assertIsNone(values._load_zone(name), name)
+        for name in ("/UTC", "../zoneinfo/UTC", "Etc/../UTC", "No-Such-Time-Zone"):
+            self.assertIsNone(values._load_zone(name), name)
 
     def test_interpreter_and_native_agree(self):
         lines = []
