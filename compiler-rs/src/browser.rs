@@ -30,7 +30,7 @@ fn action(source: &str, mode: u32) -> Res<Value> {
         2 => {
             let mut emit = Emitter { types: &p.types, code: vec![], texts: vec![],
                 vars: HashMap::new(), locals: 0 };
-            if let Err(err)=emit.body(&p.prog) { return interpret(&p.prog).ok_or(err); }
+            if let Err(err)=emit.body(&p.prog) { return interpret(&p.prog, &p.types).ok_or(err); }
             let wasm = emit.finish();
             Ok(json!({"ok": true, "wasm": wasm, "texts": emit.texts}))
         }
@@ -454,6 +454,16 @@ fn show(d:Datum)->Option<String>{
         Decimal(n) if n.abs() < 1e6 && (n * 2.).fract() == 0. => crate::pyfmt::float_repr(n),
         Decimal(_) => return None,
         JsonBool(v)=>v.to_string(),JsonDecimal(v)=>format!("{v:.1}"),Int(n)=>n.to_string(),Text(t)=>t,Closure(..)=>"function".into(),
+        Record(kind, fields) if kind.parent.is_empty() && kind.members.is_empty() => {
+            let mut parts = Vec::new();
+            for field in &kind.fields {
+                let value = fields.get(field)?.clone();
+                if !matches!(value, Int(_) | Text(_) | Nothing)
+                    || matches!(&value, Text(t) if t.contains('\0')) { return None; }
+                parts.push(format!("{}: {}", kind.field_display.get(field)?, show(value)?));
+            }
+            format!("{} ({})", kind.name, parts.join(", "))
+        }
         Record(..)=>return None,
         List(l)=>{
             if l.is_empty(){return None}
@@ -488,6 +498,41 @@ fn json_member(s: &str) -> Option<(String, &str, &str)> {
     let (key, rest) = json_token::<String>(s)?;
     let (value, rest) = json_raw(json_ws(rest.strip_prefix(':')?))?;
     Some((key, value, rest))
+}
+
+// Restrict record conversion to flat, unique-key JSON objects and scalar fields.
+// The shared Python/native subset does not promise duplicate-key or coercion parity.
+fn simple_json_type(ty: &Ty) -> Option<(&str, bool)> {
+    if let Ty::C(con) = ty {
+        if matches!(con.name.as_str(), "Int" | "Text") { return Some((&con.name, false)); }
+        if con.name == "Maybe" {
+            if let Some(Ty::C(inner)) = con.args.first() {
+                if matches!(inner.name.as_str(), "Int" | "Text") {
+                    return Some((&inner.name, true));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn simple_json_object(raw: &str) -> Option<HashMap<String, &str>> {
+    if raw.len() > 4096 { return None; }
+    let (fragment, rest) = json_raw(json_ws(raw))?;
+    if !rest.is_empty() { return None; }
+    let mut tail = json_ws(fragment.strip_prefix('{')?);
+    let mut fields = HashMap::new();
+    while tail != "}" {
+        let (key, val, rest) = json_member(tail)?;
+        if key.contains('\0') || val.starts_with(['{', '[']) { return None; }
+        if val.starts_with('"') {
+            let text: String = serde_json::from_str(val).ok()?;
+            if text.contains('\0') { return None; }
+        }
+        if fields.insert(key, val).is_some() || fields.len() > 64 { return None; }
+        tail = if rest == "}" { rest } else { json_ws(rest.strip_prefix(',')?) };
+    }
+    Some(fields)
 }
 
 // The caller validates the entire document first, so an absent segment is
@@ -607,8 +652,8 @@ struct Fault {
     message: String,
 }
 
-#[derive(Default)]
-struct CoreRun {
+struct CoreRun<'a> {
+    types: &'a Types,
     line: std::cell::Cell<u32>,
     output_limit: std::cell::Cell<bool>,
     // Unsupported operations and preview resource limits never populate this.
@@ -616,7 +661,7 @@ struct CoreRun {
     caught_fault: std::cell::RefCell<Option<Fault>>,
 }
 
-impl CoreRun {
+impl CoreRun<'_> {
 fn raise<T>(&self, kind: &str, message: impl Into<String>) -> Option<T> {
     self.pending_fault.replace(Some(Fault {
         line: self.line.get(),
@@ -744,11 +789,55 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
             Text(text)
         }
         Ex::Builtin(op, args) if op == "to_json" && args.len() == 1 => {
-            let Money(n, currency) = self.eval(&args[0], f)? else { return None; };
-            let scale = currency.scale();
-            // Stay in the fixed-spelling intersection of Python JSON and the native writer.
-            if n.unsigned_abs() > 99999999 || (n != 0 && n % (scale * 10) == 0) { return None; }
-            Text(crate::pyfmt::float_repr(n as f64 / scale as f64))
+            match self.eval(&args[0], f)? {
+                Money(n, currency) => {
+                    let scale = currency.scale();
+                    // Stay in the fixed-spelling intersection of Python JSON and the native writer.
+                    if n.unsigned_abs() > 99999999 || (n != 0 && n % (scale * 10) == 0) { return None; }
+                    Text(crate::pyfmt::float_repr(n as f64 / scale as f64))
+                }
+                Record(kind, fields) if kind.parent.is_empty() && kind.members.is_empty() => {
+                    let mut items = Vec::new();
+                    for (field, ty) in self.types.kind_fields(&kind) {
+                        let (name, optional) = simple_json_type(&ty)?;
+                        let key = serde_json::to_string(&field).ok()?;
+                        let value = match fields.get(&field)? {
+                            Text(t) if name == "Text" && !t.contains('\0') => serde_json::to_string(t).ok()?,
+                            Int(n) if name == "Int" => n.to_string(),
+                            Nothing if optional => "null".into(),
+                            _ => return None,
+                        };
+                        items.push(format!("{key}: {value}"));
+                    }
+                    Text(format!("{{{}}}", items.join(", ")))
+                }
+                _ => return None,
+            }
+        }
+        Ex::FromJson(x, crate::core::Spec::Kind(kind), cast)
+            if !cast.get() && kind.parent.is_empty() && kind.members.is_empty() => {
+            let Text(raw) = self.eval(x, f)? else { return None; };
+            let object = simple_json_object(&raw)?;
+            let mut fields = Frame::new();
+            for (field, ty) in self.types.kind_fields(kind) {
+                let (name, optional) = simple_json_type(&ty)?;
+                let display = kind.field_display.get(&field)?;
+                let value = object.get(&field).or_else(|| object.get(display));
+                let data = match (value.copied(), name, optional) {
+                    (None | Some("null"), _, true) => Nothing,
+                    (None | Some("null"), "Int", false) => Int(0),
+                    (None | Some("null"), "Text", false) => Text(String::new()),
+                    (Some(raw), "Int", _) => Int(raw.parse::<i64>().ok()?),
+                    (Some(raw), "Text", _) => {
+                        let text: String = serde_json::from_str(raw).ok()?;
+                        if text.contains('\0') { return None; }
+                        Text(text)
+                    }
+                    _ => return None,
+                };
+                fields.insert(field, data);
+            }
+            Record(kind.clone(), fields)
         }
         Ex::Dec(n) => Decimal(*n),
         Ex::Builtin(op, args) if op == "to_exact" && args.len() == 1 => {
@@ -1048,9 +1137,9 @@ fn block(&self, body:&[S],f:&mut Frame,out:&mut String,console:bool)->Option<Opt
 }
 }
 
-fn interpret(body: &[S]) -> Option<Value> {
+fn interpret(body: &[S], types: &Types) -> Option<Value> {
     let mut out = String::new();
-    let run = CoreRun::default();
+    let run = CoreRun { types, line: Default::default(), output_limit: Default::default(), pending_fault: Default::default(), caught_fault: Default::default() };
     if run.block(body, &mut Frame::new(), &mut out, true).is_some() {
         Some(json!({"ok": true, "console": out}))
     } else {
