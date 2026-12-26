@@ -1,0 +1,94 @@
+==================
+Comment lines do not create keywords or stops
+==================
+Note: say "not a statement".
+# say 7.
+---
+(source_file (line (comment)) (line (comment)))
+
+==================
+Quoted punctuation, nested groups and decimal
+==================
+say "a:b, c." and then (2.5 + (3 * 4)).
+---
+(source_file
+  (line
+    (phrase (word) (string) (word) (word)
+      (group (number) (operator) (group (number) (operator) (number))))
+    (stop)))
+
+==================
+Clock and sentence colon are distinct
+==================
+at 10:30: say 'ready'.
+---
+(source_file (line (phrase (word) (clock)) (stop) (phrase (word) (string)) (stop)))
+
+==================
+Apostrophes stay inside words
+==================
+say user's name.
+---
+(source_file (line (phrase (word) (word) (word)) (stop)))
+
+==================
+A comma may continue quoted text
+==================
+say "one,
+  two.".
+---
+(source_file (line (phrase (word) (string)) (stop)))
+
+==================
+Unclosed group
+==================
+say (2.5 plus 1.
+---
+(source_file (line (phrase (word) (group (number) (word) (number) (MISSING ")"))) (stop)))
+
+==================
+Joining words can continue a quoted literal across blank and comment lines
+==================
+say "first and then
+  # a comment between physical lines
+  second".
+---
+(source_file (line (phrase (word) (string)) (stop)))
+
+==================
+Leading and then continues an open quote
+==================
+say "first
+  and then second".
+---
+(source_file (line (phrase (word) (string)) (stop)))
+
+==================
+Parenthesized continuation and seconds in a time
+==================
+say ("red" and then
+  "blue").
+say 09:30:15.
+---
+(source_file
+  (line
+    (phrase (word) (group (string) (continuation) (string))) (stop))
+  (line (phrase (word) (clock)) (stop)))
+
+==================
+Leading continuation across a comment inside parentheses
+==================
+say ("red"
+  Note: ignored text
+  and then "blue").
+---
+(source_file (line (phrase (word) (group (string) (continuation) (string))) (stop)))
+
+==================
+Unterminated quote reports an error without another continuation
+==================
+say "unterminated
+say "next".
+---
+(source_file
+  (line (phrase (word) (ERROR (UNEXPECTED 's')) (word) (string)) (stop)))

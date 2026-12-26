@@ -1,0 +1,1 @@
+{"grammars":[{"name":"plain","camelcase":"Plain","scope":"source.plain","path":".","file-types":["eng"],"highlights":"queries/highlights.scm"}],"metadata":{"version":"0.1.0","license":"MIT OR Apache-2.0","description":"Plain physical-line editor syntax"}}
