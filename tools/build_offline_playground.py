@@ -49,7 +49,7 @@ def main():
     shipped = examples()
     if [row["name"] for row in shipped] != EXAMPLES:
         parser.error("the shipped playground example files do not match its chooser")
-    rows = [{"name": row["name"], "source": row["source"], "run": row["name"] in RUNNABLE}
+    rows = [{"name": row["name"], "source": row["source"], "run": row["name"] in RUNNABLE, "transcript": row["name"] == "quiz"}
             for row in shipped]
     with tempfile.TemporaryDirectory(prefix="plain-browser-assets-") as target:
         # Use target-specific flags so a native build retains its ordinary behavior.

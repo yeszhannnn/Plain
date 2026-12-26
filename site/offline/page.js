@@ -2,12 +2,19 @@
 const byId = (id) => document.getElementById(id);
 const buttons = [byId("check"), byId("explain"), byId("run")];
 const source = byId("source"), status = byId("status"), output = byId("output"), stop = byId("stop");
+const stdin = byId("stdin");
+stdin.value = "";
+addEventListener("pagehide", () => {
+  stdin.value = "";
+  if (active) finish(active, "Stopped.");
+});
 const MAX_MS = 10000;
 let workerUrl, compiler, active = null;
 
 function controls(ready, busy) {
   for (const button of buttons) button.disabled = !ready || busy;
   stop.disabled = !busy;
+  stdin.disabled = !ready || busy;
 }
 
 function finish(job, message, suffix = "") {
@@ -24,6 +31,10 @@ function start(mode) {
   if (!compiler || active) return;
   if (source.value.length > 8192) {
     status.textContent = "The offline editor accepts at most 8192 UTF-8 bytes.";
+    return;
+  }
+  if (mode === 2 && stdin.value.length > 8192) {
+    status.textContent = "Offline prewritten input accepts at most 8192 UTF-8 bytes and 256 lines.";
     return;
   }
   output.textContent = "";
@@ -50,7 +61,10 @@ function start(mode) {
     finish(job, "The local worker failed.");
   };
   job.timer = setTimeout(() => finish(job, "Time limit reached.", "\n(stopped after 10 seconds)\n"), MAX_MS);
-  worker.postMessage({ compiler, source: source.value, mode });
+  // One-use input: a second Run never silently repeats prior answers.
+  const transcript = mode === 2 ? stdin.value : "";
+  if (mode === 2) stdin.value = "";
+  worker.postMessage({ compiler, source: source.value, mode, stdin: transcript });
 }
 
 buttons.forEach((button, index) => button.addEventListener("click", () => start(index)));
@@ -68,11 +82,12 @@ stop.addEventListener("click", () => finish(active, "Stopped.", "\n(stopped)\n")
     const select = byId("examples");
     packed.examples.forEach((example, index) => {
       select.add(new Option(example.name.replaceAll("_", " ") +
-        (example.run ? "" : " (check/explain only)"), String(index)));
+        (example.run ? "" : example.transcript ? " (prewritten input preview)" : " (check/explain only)"), String(index)));
     });
     select.addEventListener("change", () => {
       if (select.value === "") return;
       source.value = packed.examples[Number(select.value)].source;
+      stdin.value = "";
       select.value = "";
       source.focus();
     });

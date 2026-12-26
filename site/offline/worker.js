@@ -1,15 +1,27 @@
 "use strict";
 const MAX_SOURCE = 8192;
+const MAX_STDIN = 8192;
 const MAX_OUTPUT = 64 * 1024;
 const EXPECTED = ["number", "text", "line"];
 
-self.onmessage = async ({ data: { compiler, source, mode } }) => {
+self.onmessage = async ({ data: { compiler, source, mode, stdin = "" } }) => {
   try {
     const sourceBytes = new TextEncoder().encode(source);
     if (sourceBytes.length > MAX_SOURCE) throw new Error("The offline editor accepts at most 8192 UTF-8 bytes.");
+    if (typeof stdin !== "string") throw new Error("Prewritten input must be text.");
+    if (mode === 2 && stdin.length > MAX_STDIN) throw new Error("Offline prewritten input accepts at most 8192 UTF-8 bytes and 256 lines.");
+    const inputBytes = new TextEncoder().encode(mode === 2 ? stdin : "");
+    stdin = "";
+    if (inputBytes.length > MAX_STDIN) throw new Error("Offline prewritten input accepts at most 8192 UTF-8 bytes and 256 lines.");
     const { exports: e } = await WebAssembly.instantiate(compiler);
     new Uint8Array(e.memory.buffer).set(sourceBytes, e.plain_browser_input());
-    const size = e.plain_browser_request(sourceBytes.length, mode);
+    new Uint8Array(e.memory.buffer).set(inputBytes, e.plain_browser_stdin());
+    let size;
+    try {
+      size = e.plain_browser_request_with_input(sourceBytes.length, mode, inputBytes.length);
+    } finally {
+      inputBytes.fill(0);
+    }
     if (size > 256 * 1024) throw new Error("Compiler response exceeded its limit.");
     const answer = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(
       new Uint8Array(e.memory.buffer, e.plain_browser_output(), size)));

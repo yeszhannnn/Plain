@@ -1,0 +1,12 @@
+ask "Name?" and remember the answer as name.
+ask "Count?" and remember the answer as count.
+ask "Price?" and remember the answer as price.
+say "Name:" and then name.
+say "Count:" and then count plus 1.
+say "Price:" and then (price plus 0.25) with 2 decimals.
+try the following.
+  ask "Last?" and remember the answer as last.
+  say "Last:" and then last.
+if something goes wrong
+  say the error kind and then ":" and then the error.
+that's all.

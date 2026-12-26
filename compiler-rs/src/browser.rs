@@ -7,6 +7,8 @@ use std::collections::HashMap;
 
 const FILE: &str = "program.eng";
 const MAX_SOURCE: usize = 8 * 1024;
+const MAX_STDIN: usize = 8 * 1024;
+const MAX_STDIN_LINES: usize = 256;
 const MAX_CONSOLE_OUTPUT: usize = 64 * 1024;
 
 fn problem(line: u32, message: &str) -> EngError {
@@ -14,6 +16,18 @@ fn problem(line: u32, message: &str) -> EngError {
 }
 
 fn action(source: &str, mode: u32) -> Res<Value> {
+    action_with_input(source, mode, "")
+}
+fn action_with_input(source: &str, mode: u32, stdin: &str) -> Res<Value> {
+    if stdin.len() > MAX_STDIN || stdin.split_inclusive('\n').count() > MAX_STDIN_LINES {
+        return Err(problem(0, "Offline prewritten input accepts at most 8192 UTF-8 bytes and 256 lines."));
+    }
+    if stdin.contains('\0') || stdin.split_inclusive('\n').any(|line| {
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        line.strip_suffix('\r').unwrap_or(line).contains('\r')
+    }) {
+        return Err(problem(0, "Offline input requires text lines, without NUL or embedded carriage returns."));
+    }
     if source.len() > MAX_SOURCE {
         return Err(problem(0, "The offline editor accepts at most 8192 UTF-8 bytes."));
     }
@@ -30,7 +44,7 @@ fn action(source: &str, mode: u32) -> Res<Value> {
         2 => {
             let mut emit = Emitter { types: &p.types, code: vec![], texts: vec![],
                 vars: HashMap::new(), locals: 0 };
-            if let Err(err)=emit.body(&p.prog) { return interpret(&p.prog, &p.types).ok_or(err); }
+            if let Err(err)=emit.body(&p.prog) { return interpret(&p.prog, &p.types, stdin).ok_or(err); }
             let wasm = emit.finish();
             Ok(json!({"ok": true, "wasm": wasm, "texts": emit.texts}))
         }
@@ -94,7 +108,7 @@ impl Emitter<'_> {
     }
 
     fn unsupported(line: u32) -> EngError {
-        problem(line, "The offline Run target supports only a subset of whole-number, list, and function programs. No files, network, foreign code or input.")
+        problem(line, "The offline Run target supports only a subset of whole-number, list, and function programs. No files, network, foreign code or live input.")
     }
 
     fn integer(&mut self, e: &E, line: u32) -> Res<()> {
@@ -296,6 +310,7 @@ mod interface {
 
     thread_local! {
         static INPUT: RefCell<[u8; MAX_SOURCE]> = const { RefCell::new([0; MAX_SOURCE]) };
+        static STDIN: RefCell<[u8; MAX_STDIN]> = const { RefCell::new([0; MAX_STDIN]) };
         static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     }
 
@@ -305,13 +320,30 @@ mod interface {
     }
 
     #[no_mangle]
+    pub extern "C" fn plain_browser_stdin() -> *mut u8 {
+        STDIN.with(|p| p.borrow_mut().as_mut_ptr())
+    }
+
+    #[no_mangle]
     pub extern "C" fn plain_browser_request(size: usize, mode: u32) -> usize {
+        plain_browser_request_with_input(size, mode, 0)
+    }
+
+    #[no_mangle]
+    pub extern "C" fn plain_browser_request_with_input(size: usize, mode: u32, input_size: usize) -> usize {
         let result = INPUT.with(|p| {
             let p = p.borrow();
             let source = p.get(..size).and_then(|b| std::str::from_utf8(b).ok())
                 .ok_or_else(|| problem(0, "Invalid or oversized UTF-8 program."))?;
-            action(source, mode)
+            STDIN.with(|input| {
+                let input = input.borrow();
+                let stdin = input.get(..input_size).and_then(|b| std::str::from_utf8(b).ok())
+                    .ok_or_else(|| problem(0, "Invalid or oversized UTF-8 input."))?;
+                action_with_input(source, mode, stdin)
+            })
         });
+        // The explicit transcript is consumed by one request only.
+        STDIN.with(|p| p.borrow_mut().fill(0));
         let result = result.unwrap_or_else(|error| {
             json!({"ok": false, "line": error.line, "message": error.message})
         });
@@ -679,6 +711,7 @@ struct Fault {
 
 struct CoreRun<'a> {
     types: &'a Types,
+    stdin: std::cell::RefCell<std::str::SplitInclusive<'a, char>>,
     command_depth: std::cell::Cell<u32>,
     line: std::cell::Cell<u32>,
     output_limit: std::cell::Cell<bool>,
@@ -1337,6 +1370,52 @@ fn command(&self, expr: &E, caller: &mut Frame, out: &mut String) -> Option<()> 
     match result { Some(None) => Some(()), _ => None }
 }
 
+// Standard input is an explicitly supplied transcript, not a live prompt
+// service. Prompt and retry bytes match the native terminal with redirected
+// stdin (no terminal-driver echo of the typed answers).
+fn prompt_bytes(&self,out:&mut String,text:&str)->Option<()> {
+    if text.len()>MAX_CONSOLE_OUTPUT-out.len() {
+        self.output_limit.set(true); return None;
+    }
+    out.push_str(text);
+    Some(())
+}
+fn ask(&self,prompt:&str,ty:&Ty,out:&mut String)->Option<Datum> {
+    let Ty::C(con)=ty else {return None;};
+    if !matches!(con.name.as_str(),"Text"|"Int"|"Float") || prompt.contains('\0') {return None;}
+    let add_space=!prompt.is_empty()&&!prompt.ends_with([' ','\n']);
+    if prompt.len()+usize::from(add_space)>MAX_CONSOLE_OUTPUT { self.output_limit.set(true);return None; }
+    let mut display=prompt.to_owned();
+    if add_space {display.push(' ');}
+    loop {
+        self.prompt_bytes(out,&display)?;
+        let line=self.stdin.borrow_mut().next();
+        let Some(line)=line else {return self.raise("input","There is no more input to read.");};
+        let line=line.strip_suffix('\n').unwrap_or(line);
+        let line=line.strip_suffix('\r').unwrap_or(line);
+        if con.name=="Text" {return Some(Text(line.to_owned()));}
+        let text=line.trim_matches([' ','\t','\r','\n']);
+        let digits=text.strip_prefix(['+','-']).unwrap_or(text);
+        if con.name=="Int" {
+            if !digits.is_empty()&&digits.len()<=18&&digits.bytes().all(|b|b.is_ascii_digit()) {
+                return text.parse().ok().map(Int);
+            }
+            self.prompt_bytes(out,"Please type a whole number.\n")?;
+        } else {
+            let mut parts=digits.split('.');
+            let whole=parts.next()?;
+            let valid_digits=|part:&str|!part.is_empty()&&part.bytes().all(|b|b.is_ascii_digit());
+            if valid_digits(whole)&&parts.next().is_none_or(valid_digits)&&parts.next().is_none() {
+                // Native strtod truncates very long lexemes. Never guess those
+                // or expose non-finite results in this bounded preview.
+                if text.len()>128 {return None;}
+                let n=text.parse::<f64>().ok()?;
+                return n.is_finite().then_some(Decimal(n));
+            }
+            self.prompt_bytes(out,"Please type a number.\n")?;
+        }
+    }
+}
 fn block(&self, body:&[S],f:&mut Frame,out:&mut String,console:bool)->Option<Option<Datum>>{
     for s in body{
         self.line.set(s.line);
@@ -1378,6 +1457,12 @@ fn block(&self, body:&[S],f:&mut Frame,out:&mut String,console:bool)->Option<Opt
                     Int(number(a)?.wrapping_add(number(b)?))
                 };
                 f.insert(self.local_key(target)?, value);
+            }
+            St::Ask { prompt, target } if console => {
+                let name=self.local_key(target)?;
+                let display=show(self.eval(prompt,f)?)?;
+                let value=self.ask(&display,&self.types.of(target),out)?;
+                f.insert(name,value);
             }
             St::Print(parts) if console => {
                 let line = self.glue(parts, f, MAX_CONSOLE_OUTPUT - out.len())?;
@@ -1431,9 +1516,9 @@ fn block(&self, body:&[S],f:&mut Frame,out:&mut String,console:bool)->Option<Opt
 }
 }
 
-fn interpret(body: &[S], types: &Types) -> Option<Value> {
+fn interpret(body: &[S], types: &Types, stdin: &str) -> Option<Value> {
     let mut out = String::new();
-    let run = CoreRun { types, command_depth: Default::default(), line: Default::default(), output_limit: Default::default(), pending_fault: Default::default(), caught_fault: Default::default() };
+    let run = CoreRun { types, stdin: std::cell::RefCell::new(stdin.split_inclusive('\n')), command_depth: Default::default(), line: Default::default(), output_limit: Default::default(), pending_fault: Default::default(), caught_fault: Default::default() };
     if run.block(body, &mut Frame::new(), &mut out, true).is_some() {
         Some(json!({"ok": true, "console": out}))
     } else {

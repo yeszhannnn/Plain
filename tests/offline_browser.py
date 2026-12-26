@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools.playground import EXAMPLES, Handler
 
-RUNNABLE = {"hello_plain", "fizzbuzz", "parallel", "functions", "anyjson", "exact", "money", "choices"}
+RUNNABLE = {"hello_plain", "fizzbuzz", "parallel", "functions", "anyjson", "exact", "money", "choices", "library", "kinds", "patterns", "dates"}
 EDITED = """set total to 6.
 repeat 3 times:
   set total to total times 2.
@@ -44,7 +44,7 @@ def example_matrix(page, folder, native):
     out = page.locator("#output")
     names = chooser.locator("option").all_text_contents()[1:]
     assert names == [name.replace("_", " ") +
-        ("" if name in RUNNABLE else " (check/explain only)") for name in EXAMPLES], names
+        ("" if name in RUNNABLE else " (prewritten input preview)" if name == "quiz" else " (check/explain only)") for name in EXAMPLES], names
     path = folder / "program.eng"
     for index, name in enumerate(EXAMPLES):
         chooser.select_option(str(index))
@@ -81,6 +81,24 @@ def example_matrix(page, folder, native):
                     assert subprocess.check_output([native, "run", str(path)], text=True) == expected
                 assert out.text_content() == expected, (name, label)
                 print(f"{name:12} {label:7} CHECK/EXPLAIN/RUN matched ({len(expected.splitlines())} lines)")
+            elif name == "quiz":
+                expect(status).to_have_text("Stopped with a problem.")
+                expect(out).to_contain_text("There is no more input to read.")
+                stdin = page.locator("#stdin")
+                expect(stdin).to_have_value("")
+                # Test input only: the production page never supplies these.
+                supplied = (ROOT / "examples" / "quiz.input").read_text(encoding="utf-8")
+                stdin.fill(supplied)
+                page.locator("#run").click()
+                expect(status).to_have_text("Finished.")
+                expected = subprocess.check_output([*reference, "run", str(path)], text=True, input=supplied)
+                if native:
+                    assert subprocess.check_output([native, "run", str(path)], text=True, input=supplied) == expected
+                assert out.text_content() == expected
+                expect(stdin).to_have_value("")
+                page.locator("#run").click()
+                expect(status).to_have_text("Stopped with a problem.")
+                expect(out).to_contain_text("There is no more input to read.")
             else:
                 expect(status).to_have_text("Stopped with a problem.")
                 expect(out).to_contain_text("The offline Run target supports only")
