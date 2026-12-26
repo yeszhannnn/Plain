@@ -1,9 +1,10 @@
-//! Release lookup and updates for installations made by install.sh.
+//! Release lookup and updates for managed installations.
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub(crate) const PUBLIC_REPOSITORY: &str = include_str!("../../release-repository");
+#[cfg(not(windows))]
 const INSTALLER: &str = include_str!("../../install.sh");
 
 fn release_repository() -> Option<String> {
@@ -35,6 +36,7 @@ fn home() -> Option<PathBuf> {
     env::var_os("HOME").filter(|p| !p.is_empty()).map(PathBuf::from).filter(|p| p.is_absolute())
 }
 
+#[cfg(not(windows))]
 fn install_root() -> Option<PathBuf> {
     let exe = env::current_exe().ok()?.canonicalize().ok()?;
     let bin = exe.parent()?;
@@ -51,6 +53,141 @@ fn install_root() -> Option<PathBuf> {
         return None;
     }
     Some(root.to_path_buf())
+}
+
+#[cfg(windows)]
+fn install_root() -> Option<PathBuf> {
+    let exe = env::current_exe().ok()?.canonicalize().ok()?;
+    // Canonicalization on Windows yields a verbatim path. The native
+    // installer/toolchain expects an ordinary drive or UNC path.
+    let text = exe.to_str()?;
+    let ordinary = if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{unc}"))
+    } else if let Some(drive) = text.strip_prefix(r"\\?\") {
+        let bytes = drive.as_bytes();
+        if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic()
+            || bytes[1] != b':' || bytes[2] != b'\\'
+        {
+            return None;
+        }
+        PathBuf::from(drive)
+    } else {
+        exe
+    };
+    if !ordinary.ends_with("bin/plain.exe") {
+        return None;
+    }
+    let root = ordinary.parent()?.parent()?;
+    let marker = std::fs::read_to_string(root.join(".plain-install")).ok()?;
+    if marker.trim() != format!("v{}", version())
+        || !root.join("lib/plain/zig/zig.exe").is_file()
+        || !root.join("lib/plain/gc/lib/libgc.a").is_file()
+    {
+        return None;
+    }
+    Some(root.to_path_buf())
+}
+
+// Encode a fixed script for PowerShell's -EncodedCommand. Nothing from the
+// installation path, release repository, or tag is interpolated into the script.
+#[cfg(any(windows, test))]
+fn encode_powershell(source: &str) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes: Vec<u8> = source.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let a = chunk[0];
+        let b = chunk.get(1).copied().unwrap_or(0);
+        let c = chunk.get(2).copied().unwrap_or(0);
+        out.push(ALPHABET[(a >> 2) as usize] as char);
+        out.push(ALPHABET[(((a & 3) << 4) | (b >> 4)) as usize] as char);
+        out.push(if chunk.len() >= 2 { ALPHABET[(((b & 15) << 2) | (c >> 6)) as usize] as char } else { '=' });
+        out.push(if chunk.len() == 3 { ALPHABET[(c & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+#[cfg(test)]
+#[test]
+fn powershell_utf16_encoding() {
+    assert_eq!(encode_powershell(""), "");
+    assert_eq!(encode_powershell("a"), "YQA=");
+    assert_eq!(encode_powershell("ab"), "YQBiAA==");
+    assert_eq!(encode_powershell("abc"), "YQBiAGMA");
+    assert_eq!(encode_powershell("café"), "YwBhAGYA6QA=");
+}
+
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+fn launch_windows_update(root: &Path, repo: &str, tag: &str) -> Result<(), String> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let valid_repo = |part: &str| !part.is_empty()
+        && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    let Some((owner, repository)) = repo.split_once('/') else {
+        return Err("Invalid release repository.".into());
+    };
+    if !valid_repo(owner) || !valid_repo(repository) {
+        return Err("Invalid release repository.".into());
+    }
+    let system = env::var_os("SystemRoot").map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or("Windows system directory is unavailable.")?;
+    let powershell = system.join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    if !powershell.is_file() {
+        return Err("Windows PowerShell is unavailable.".into());
+    }
+    let source = format!(
+        "$script:PlainUpdateInstaller = {{\n{}\n}}\n{}",
+        include_str!("../../install.ps1"), include_str!("windows_update.ps1")
+    );
+    let encoded = encode_powershell(&source);
+    // Windows CreateProcess limits the complete UTF-16 command line to 32767
+    // code units. Keep headroom for the absolute PowerShell path and flags.
+    if encoded.len() > 30000 {
+        return Err("The Windows update helper is too large to start safely.".into());
+    }
+    let working_directory = root.parent().ok_or("Plain has no installation parent directory.")?;
+    let mut child = Command::new(powershell)
+        .current_dir(working_directory)
+        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded])
+        .env("PLAIN_HOME", root)
+        .env("PLAIN_REPO", repo)
+        .env("PLAIN_VERSION", tag)
+        .env("PLAIN_NO_MODIFY_PATH", "1")
+        .env("PLAIN_UPDATE_PARENT_ID", std::process::id().to_string())
+        .env("PLAIN_UPDATE_EXPECTED", version())
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit())
+        .spawn().map_err(|_| "I couldn't start the Windows Plain installer.")?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("The Windows update helper has no readiness pipe.".into());
+    };
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let ready = BufReader::new(stdout.take(64)).read_line(&mut line).is_ok()
+            && line.trim_end_matches(['\r', '\n']) == "PLAIN_UPDATE_READY";
+        let _ = sender.send(ready);
+    });
+    if receiver.recv_timeout(Duration::from_secs(20)) != Ok(true) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("The Windows update helper could not prepare safely.".into());
+    }
+    let acknowledged = child.stdin.take().is_some_and(|mut input| {
+        input.write_all(b"PLAIN_UPDATE_GO\n").is_ok()
+    });
+    if !acknowledged {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("The Windows update helper could not be acknowledged.".into());
+    }
+    println!("The Windows update is ready and will start after Plain exits.");
+    Ok(())
 }
 
 fn latest(timeout: &str, repo: &str) -> Result<String, String> {
@@ -76,6 +213,9 @@ fn newer(tag: &str) -> bool {
 }
 
 pub fn update() -> Result<(), String> {
+    #[cfg(windows)]
+    let root = install_root().ok_or("plain update works with a managed Windows release installed by install.ps1. Use your original installation method to update this copy.")?;
+    #[cfg(not(windows))]
     let root = install_root().ok_or("plain update works with a release installed by install.sh. Use your original installation method to update this copy.")?;
     let repo = release_repository().ok_or("This copy of Plain has no configured release repository.")?;
     let tag = latest("15", &repo)?;
@@ -83,6 +223,9 @@ pub fn update() -> Result<(), String> {
         println!("Plain {} is up to date.", version());
         return Ok(());
     }
+    #[cfg(windows)]
+    return launch_windows_update(&root, &repo, &tag);
+    #[cfg(not(windows))]
     let status = Command::new("sh")
         .args(["-c", INSTALLER, "plain update", "--update", &tag])
         .env("PLAIN_REPO", &repo)
@@ -90,6 +233,7 @@ pub fn update() -> Result<(), String> {
         .arg(version())
         .stdin(Stdio::null())
         .status().map_err(|_| "I couldn't start the Plain installer.")?;
+    #[cfg(not(windows))]
     if status.success() { Ok(()) } else { Err("Plain could not finish the update.".into()) }
 }
 

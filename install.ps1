@@ -1,5 +1,52 @@
 # Install the native Windows release. Uses the current user's PATH and needs no admin rights.
+param(
+    [switch]$Update,
+    [string]$ExpectedCurrentVersion
+)
 $ErrorActionPreference = 'Stop'
+$hasExpectedCurrentVersion = $PSBoundParameters.ContainsKey('ExpectedCurrentVersion')
+
+function Assert-PlainUpdateRequest([string]$Install, [string]$TargetTag, [string]$ExpectedVersion) {
+    $pattern = '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+    if (-not $Install -or $ExpectedVersion -cnotmatch $pattern -or
+        $TargetTag -cnotmatch ('^v' + $pattern.Substring(1))) {
+        throw 'Updating Plain needs its installation directory, target tag and current version.'
+    }
+    $previous = $ExpectedVersion.Split('.')
+    $target = $TargetTag.Substring(1).Split('.')
+    $comparison = 0
+    for ($i = 0; $i -lt 3; $i++) {
+        # The compiler accepts only canonical unsigned 64-bit version components.
+        $oldPart = [uint64]0
+        $newPart = [uint64]0
+        if (-not [uint64]::TryParse($previous[$i], [ref]$oldPart) -or
+            -not [uint64]::TryParse($target[$i], [ref]$newPart)) {
+            throw 'Plain update needs valid release version components.'
+        }
+        if ($comparison -eq 0) {
+            $comparison = $newPart.CompareTo($oldPart)
+        }
+    }
+    if ($comparison -le 0) {
+        throw 'The update target must be newer than the current Plain version.'
+    }
+}
+
+function Assert-PlainInstalledVersion([string]$Install, [string]$ExpectedVersion) {
+    $installedPlain = Join-Path $Install 'bin/plain.exe'
+    $marker = Join-Path $Install '.plain-install'
+    if (-not (Test-Path -LiteralPath $marker -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $installedPlain -PathType Leaf) -or
+        ([string](Get-Content -LiteralPath $marker -Raw)).Trim() -cne "v$ExpectedVersion") {
+        throw 'This Plain installation changed. Run plain update again.'
+    }
+    $installedVersion = & $installedPlain --version
+    if ($LASTEXITCODE -ne 0 -or @($installedVersion).Count -ne 1 -or
+        $installedVersion -cnotlike "plain $ExpectedVersion *") {
+        throw 'This Plain installation changed. Run plain update again.'
+    }
+}
+
 function Get-PlainWindowsArchitecture([string]$ProcessArchitecture, [string]$NativeArchitecture) {
     $machine = if ($NativeArchitecture) { $NativeArchitecture } else { $ProcessArchitecture }
     switch ($machine) {
@@ -8,9 +55,15 @@ function Get-PlainWindowsArchitecture([string]$ProcessArchitecture, [string]$Nat
         default { throw "Unsupported Windows architecture: $machine" }
     }
 }
+
 & {
     if ($env:OS -ne 'Windows_NT' -or -not [Environment]::Is64BitOperatingSystem) {
         throw 'This installer needs 64-bit Windows.'
+    }
+    if ($Update) {
+        Assert-PlainUpdateRequest $env:PLAIN_HOME $env:PLAIN_VERSION $ExpectedCurrentVersion
+    } elseif ($hasExpectedCurrentVersion) {
+        throw 'ExpectedCurrentVersion is only valid with Update.'
     }
     $repo = if ($env:PLAIN_REPO) { $env:PLAIN_REPO } else { 'unindexed0/Plain' }
     $version = $env:PLAIN_VERSION
@@ -40,6 +93,9 @@ function Get-PlainWindowsArchitecture([string]$ProcessArchitecture, [string]$Nat
     $work = Join-Path $parent ('.plain-stage-' + [Guid]::NewGuid().ToString('N'))
     $backup = Join-Path $work 'previous'
     try {
+        if ($Update) {
+            Assert-PlainInstalledVersion $install $ExpectedCurrentVersion
+        }
         New-Item -ItemType Directory -Path $work | Out-Null
         $archive = Join-Path $work "$name.tar.gz"
         $checksum = "$archive.sha256"
