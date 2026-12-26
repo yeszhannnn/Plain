@@ -5,6 +5,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -122,6 +123,23 @@ class RegistryDocumentation(unittest.TestCase):
                 self.cli(command, "get", "--locked", program)
                 self.assertEqual(before, lock.read_bytes())
                 self.assertEqual(self.cli(command, "run", program).stdout, expected)
+
+    def test_format_versioned_examples_with_restored_lock(self):
+        for version in VERSIONS:
+            original = (SAMPLES / version / "example.eng").read_text(encoding="utf-8")
+            for index, command in enumerate(self.commands):
+                with self.subTest(version=version, compiler=index):
+                    sandbox = self.root / f"format-{version}-{index}"
+                    sandbox.mkdir()
+                    program = sandbox / "example.eng"
+                    program.write_text(original, encoding="utf-8")
+                    self.cli(command, "get", program)
+                    lock = sandbox / "plain.lock"
+                    before = lock.read_bytes()
+                    program.write_text(re.sub(r"(?m)^[ \t]+", "", original).replace("\n", "  \n") + "\n\n\n", encoding="utf-8")
+                    self.cli(command, "fmt", program)
+                    self.assertEqual(program.read_text(encoding="utf-8"), original)
+                    self.assertEqual(lock.read_bytes(), before)
 
     def test_refuses_private_and_bad_documentation(self):
         for command in self.commands:

@@ -23,6 +23,95 @@ EX = os.path.join(ROOT, "examples")
 BOTS = os.path.join(ROOT, "tests", "fixtures", "bots")
 BUILD = tempfile.mkdtemp(prefix="plain-tests-")
 
+# These goldens describe scenarios or diagnostics, not console stdout. Their
+# dedicated tests exercise the relevant inputs and outcomes instead.
+NON_STDOUT_GOLDENS = {
+    "workspaces/cache.expected": (),       # tests/workspace_cache_native.py
+    "workspaces/dispatch.expected": ("dispatch",),  # tests/test_workspaces.py
+    "type-errors/two.expected": (),  # tests/test_type_errors.py and test_fmt_rejects_type_error
+}
+# Versioned examples need a restored package lock before formatting. The
+# registry tests exercise formatting in that real context.
+LOCKED_FORMAT_GOLDENS = {"package_docs/1.0.0/example.expected", "package_docs/1.1.0/example.expected"}
+REUSE_WORKER_CASES = {"restart.eng", "limit.eng", "rotate.eng", "timeout.eng"}
+
+
+def example_pairs(root=EX, *, formatting=False):
+    pattern = os.path.join(root, "**" if formatting else "*", "*.expected")
+    paths = sorted(set(glob.glob(os.path.join(root, "*.expected")) +
+                       glob.glob(pattern, recursive=formatting)))
+    for golden in paths:
+        name = os.path.relpath(golden, root).replace(os.sep, "/")
+        if formatting and name in LOCKED_FORMAT_GOLDENS:
+            continue
+        if name in NON_STDOUT_GOLDENS:
+            stems = NON_STDOUT_GOLDENS[name] if formatting else ()
+        elif name == "python_worker/results.expected":
+            stems = ("scalar", "batch")
+        else:
+            stems = (os.path.basename(golden)[:-len(".expected")],)
+        for stem in stems:
+            program = os.path.join(os.path.dirname(golden), stem + ".eng")
+            if not os.path.isfile(program):
+                raise AssertionError(f"{name}: missing source {stem}.eng")
+            yield program, golden
+
+
+def example_environment(program, root=EX):
+    env = os.environ.copy()
+    if os.path.dirname(os.path.relpath(program, root)) == "python_worker":
+        env["PYTHONPATH"] = os.path.dirname(program) + os.pathsep + env.get("PYTHONPATH", "")
+        env["PLAIN_PYTHON"] = sys.executable
+        env.pop("PLAIN_PYTHON_MODE", None)
+        if sys.platform.startswith("linux") and os.path.basename(program) not in ("scalar.eng", "batch.eng"):
+            env["PLAIN_PYTHON_MODE"] = "reuse"
+    elif os.path.dirname(os.path.relpath(program, root)) == "xlsx":
+        # The optional bridge is imported from the trusted repository stdlib.
+        env["PYTHONPATH"] = os.path.join(os.path.dirname(root), "stdlib") + os.pathsep + env.get("PYTHONPATH", "")
+        env["PLAIN_PYTHON"] = sys.executable
+        env.pop("PLAIN_PYTHON_MODE", None)
+    return env
+
+
+def example_requires_reuse(program, root=EX):
+    return (os.path.dirname(os.path.relpath(program, root)) == "python_worker"
+            and os.path.basename(program) in REUSE_WORKER_CASES)
+
+
+def example_skip_reason(program, root=EX):
+    if example_requires_reuse(program, root) and not sys.platform.startswith("linux"):
+        return "the reusable Python worker is available on Linux"
+    if os.path.dirname(os.path.relpath(program, root)) == "xlsx":
+        import importlib.util
+        missing = [name for name in ("openpyxl", "xlsxwriter") if importlib.util.find_spec(name) is None]
+        if missing:
+            return "optional Excel bridge requires " + ", ".join(missing)
+    return None
+
+
+def example_working_directory(program, root=EX):
+    folder = os.path.dirname(program)
+    if os.path.dirname(os.path.relpath(program, root)) == "xlsx":
+        work = tempfile.mkdtemp(prefix="plain-example-xlsx-", dir=BUILD)
+        shutil.copyfile(os.path.join(folder, "book.json"), os.path.join(work, "book.json"))
+        return work
+    return folder
+
+
+def example_input(golden):
+    path = golden[:-len(".expected")] + ".input"
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    return ""
+
+
+def run_example(case, command, *, timeout=60, **kwargs):
+    try:
+        return subprocess.run(command, capture_output=True, text=True, timeout=timeout, **kwargs)
+    except subprocess.TimeoutExpired as error:
+        raise AssertionError(f"{case} timed out after {timeout} seconds") from error
+
 
 def src(name):
     with open(os.path.join(EX, name), encoding="utf-8") as f:
@@ -2225,25 +2314,86 @@ class Errors(unittest.TestCase):
             self.assertTrue(a[1].startswith("prog.eng, line "), a[1])
 
 
+class ExampleFixtures(unittest.TestCase):
+    def test_example_fixture_classification(self):
+        def names(formatting):
+            return {os.path.relpath(program, EX).replace(os.sep, "/") for program, _ in example_pairs(formatting=formatting)}
+        console = names(False)
+        formatted = names(True)
+        self.assertIn("durable_invoice.eng", console)
+        for name in ("python_worker/scalar.eng", "python_worker/batch.eng"):
+            self.assertIn(name, console)
+            self.assertIn(name, formatted)
+        self.assertNotIn("workspaces/dispatch.eng", console)
+        self.assertIn("workspaces/dispatch.eng", formatted)
+        self.assertNotIn("type-errors/two.eng", console)
+        self.assertNotIn("type-errors/two.eng", formatted)
+        self.assertNotIn("workspaces/cache.eng", formatted)
+        for name in ("package_docs/1.0.0/example.eng", "package_docs/1.1.0/example.eng"):
+            self.assertNotIn(name, formatted)
+        with tempfile.TemporaryDirectory(prefix="plain-example-fixtures-") as folder:
+            with open(os.path.join(folder, "orphan.expected"), "w", encoding="utf-8") as f:
+                f.write("hello\n")
+            with self.assertRaisesRegex(AssertionError, r"orphan[.]expected: missing source orphan[.]eng"):
+                list(example_pairs(folder))
+
+    def test_example_timeout_and_worker_environment(self):
+        from unittest.mock import patch
+        with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("cmd", 60)):
+            with self.assertRaisesRegex(AssertionError, "fixture: interpreter timed out after 60 seconds"):
+                run_example("fixture: interpreter", ["cmd"])
+        with patch.dict(os.environ, {"PLAIN_PYTHON_MODE": "reuse", "PYTHONPATH": "existing"}):
+            scalar = example_environment(os.path.join(EX, "python_worker", "scalar.eng"))
+            self.assertNotIn("PLAIN_PYTHON_MODE", scalar)
+            self.assertEqual(scalar["PLAIN_PYTHON"], sys.executable)
+            self.assertEqual(scalar["PYTHONPATH"], os.path.join(EX, "python_worker") + os.pathsep + "existing")
+            restart = example_environment(os.path.join(EX, "python_worker", "restart.eng"))
+            self.assertEqual(restart.get("PLAIN_PYTHON_MODE"), "reuse" if sys.platform.startswith("linux") else None)
+        self.assertTrue(example_requires_reuse(os.path.join(EX, "python_worker", "restart.eng")))
+        self.assertFalse(example_requires_reuse(os.path.join(EX, "python_worker", "errors.eng")))
+        book = os.path.join(EX, "xlsx", "book.eng")
+        with patch.dict(os.environ, {"PLAIN_PYTHON_MODE": "reuse", "PYTHONPATH": "existing"}):
+            settings = example_environment(book)
+            self.assertEqual(settings["PYTHONPATH"], os.path.join(ROOT, "stdlib") + os.pathsep + "existing")
+            self.assertNotIn("PLAIN_PYTHON_MODE", settings)
+        work = example_working_directory(book)
+        try:
+            self.assertNotEqual(work, os.path.dirname(book))
+            with open(os.path.join(work, "book.json"), "rb") as f, open(os.path.join(EX, "xlsx", "book.json"), "rb") as original:
+                self.assertEqual(f.read(), original.read())
+        finally:
+            shutil.rmtree(work)
+        with patch("importlib.util.find_spec", return_value=None):
+            self.assertEqual(example_skip_reason(book), "optional Excel bridge requires openpyxl, xlsxwriter")
+
+
 class Examples(unittest.TestCase):
     """Every example: interpreter, native binary and the recorded output agree."""
 
     def test_examples(self):
-        paths = sorted(glob.glob(os.path.join(EX, "*.expected")) + glob.glob(os.path.join(EX, "*", "*.expected")))
+        paths = list(example_pairs())
         self.assertGreater(len(paths), 10)
-        for expected_path in paths:
-            program = expected_path[:-len(".expected")] + ".eng"
-            folder = os.path.dirname(program)
-            inp_path = expected_path[:-len(".expected")] + ".input"
-            inp = open(inp_path).read() if os.path.exists(inp_path) else ""
-            expected = open(expected_path, encoding="utf-8").read()
-            with self.subTest(program=os.path.relpath(program, EX)):
-                p = subprocess.run([sys.executable, os.path.join(ROOT, "engc.py"), "run", program], input=inp,
-                                   capture_output=True, text=True, cwd=folder)
+        for program, expected_path in paths:
+            folder = example_working_directory(program)
+            inp = example_input(expected_path)
+            with open(expected_path, encoding="utf-8") as f:
+                expected = f.read()
+            name = os.path.relpath(program, EX)
+            with self.subTest(program=name):
+                reason = example_skip_reason(program)
+                if reason:
+                    self.skipTest(reason)
+                env = example_environment(program)
+                tool = [sys.executable, os.path.join(ROOT, "engc.py")]
+                p = run_example(f"{name}: interpreter", [*tool, "run", program], input=inp, cwd=folder, env=env)
+                self.assertEqual(p.returncode, 0, p.stderr)
                 self.assertEqual(p.stdout, expected)
-                exe = os.path.join(BUILD, os.path.basename(program)[:-4])
-                engc.build(engc.compile_file(program), exe)
-                p = subprocess.run([exe], input=inp, capture_output=True, text=True, cwd=folder)
+                exe = os.path.join(BUILD, "py-" + name.replace(os.sep, "-")[:-4])
+                p = run_example(f"{name}: Python build", [*tool, "build", program, "-o", exe],
+                                timeout=120, cwd=folder, env=env)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                p = run_example(f"{name}: Python native", [exe], input=inp, cwd=folder, env=env)
+                self.assertEqual(p.returncode, 0, p.stderr)
                 self.assertEqual(p.stdout, expected)
 
     def test_todo_cli(self):
@@ -2875,8 +3025,7 @@ class Tools(unittest.TestCase):
     def test_fmt_restores_the_layout(self):
         """Every example loses its indentation and gets trailing spaces; fmt gives the original back."""
         import re
-        for program in sorted(glob.glob(os.path.join(EX, "**", "*.expected"), recursive=True)):
-            program = program[:-len(".expected")] + ".eng"
+        for program, _ in example_pairs(formatting=True):
             with open(program, encoding="utf-8") as f:
                 original = f.read()
             folder = tempfile.mkdtemp(dir=BUILD)
@@ -2892,11 +3041,32 @@ class Tools(unittest.TestCase):
                     if not tool:
                         continue
                     shutil.copy(path, path + ".work")
-                    p = subprocess.run([*tool, "fmt", path], capture_output=True, text=True, cwd=folder)
+                    p = run_example(f"{os.path.relpath(program, EX)}: formatter", [*tool, "fmt", path], cwd=folder)
                     self.assertEqual(p.returncode, 0, p.stderr)
                     with open(path, encoding="utf-8") as f:
                         self.assertEqual(f.read(), original)
                     shutil.copy(path + ".work", path)
+
+    def test_fmt_rejects_type_error(self):
+        # The diagnostic fixture is intentionally ill-typed: fmt must refuse
+        # it without rewriting the file instead of treating it as valid layout.
+        source = os.path.join(EX, "type-errors", "two.eng")
+        with open(source, "rb") as f:
+            original = f.read()
+        with tempfile.TemporaryDirectory(dir=BUILD) as folder:
+            program = os.path.join(folder, "two.eng")
+            tools = [[sys.executable, os.path.join(ROOT, "engc.py")]]
+            if os.path.exists(PLAIN_RS):
+                tools.append([PLAIN_RS])
+            for index, tool in enumerate(tools):
+                with self.subTest(compiler=index):
+                    with open(program, "wb") as f:
+                        f.write(original)
+                    p = run_example("type-error formatter", [*tool, "fmt", program], cwd=folder)
+                    self.assertEqual(p.returncode, 1, p.stderr)
+                    self.assertIn("\"stock\" holds a whole number, so it can't become text.", p.stderr)
+                    with open(program, "rb") as f:
+                        self.assertEqual(f.read(), original)
 
     def test_debugger(self):
         path = os.path.join(BUILD, "dbg.eng")
@@ -4675,17 +4845,23 @@ class RustCompiler(unittest.TestCase):
                 self.assertEqual((a.stdout, a.returncode), (b.stdout, b.returncode))
 
     def test_examples_run(self):
-        for expected_path in sorted(glob.glob(os.path.join(EX, "*.expected")) + glob.glob(os.path.join(EX, "*", "*.expected"))):
-            program = expected_path[:-len(".expected")] + ".eng"
-            folder = os.path.dirname(program)
-            inp_path = expected_path[:-len(".expected")] + ".input"
-            inp = open(inp_path).read() if os.path.exists(inp_path) else ""
+        for program, expected_path in example_pairs():
+            folder = example_working_directory(program)
+            inp = example_input(expected_path)
             with open(expected_path, encoding="utf-8") as f:
                 expected = f.read()
-            with self.subTest(program=os.path.relpath(program, EX)):
-                exe = os.path.join(BUILD, "rs-" + os.path.basename(program)[:-4])
-                subprocess.run([PLAIN_RS, "build", program, "-o", exe], check=True, capture_output=True)
-                p = subprocess.run([exe], input=inp, capture_output=True, text=True, cwd=folder)
+            name = os.path.relpath(program, EX)
+            with self.subTest(program=name):
+                reason = example_skip_reason(program)
+                if reason:
+                    self.skipTest(reason)
+                env = example_environment(program)
+                exe = os.path.join(BUILD, "rs-" + name.replace(os.sep, "-")[:-4])
+                p = run_example(f"{name}: Rust build", [PLAIN_RS, "build", program, "-o", exe],
+                                timeout=120, cwd=folder, env=env)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                p = run_example(f"{name}: Rust native", [exe], input=inp, cwd=folder, env=env)
+                self.assertEqual(p.returncode, 0, p.stderr)
                 self.assertEqual(p.stdout, expected)
 
     def test_run_and_check(self):
