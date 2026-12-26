@@ -2354,6 +2354,8 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None,
     _, runtime_flags, _ = native_flags(profile)
     if mfa:
         runtime_flags.append("-DPL_ACCOUNT_RUNTIME")
+    if web and not bot:
+        runtime_flags.append("-DPLAIN_WEB_MEMORY_ONLY")
     if scalar_steps or channel_steps:
         runtime_flags.append(_SCALAR_RUNTIME_DEFINE)
     if channel_steps:
@@ -2615,7 +2617,9 @@ def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli
         # libcurl and SQLite are loaded when first needed (runtime/libs.h)
         libs = ["-lgc", "-lm"] + (["-ldl"] if (bot or net or web or db) and sys.platform.startswith("linux") else []) + links
         app_flags, runtime_flags, link_flags = native_flags(profile)
-        objs = runtime_objects(bot and not web, net, web, db, py, profile, scalar_steps=scalar_steps, task_deadline=gen.deadline_ms is not None, _http_probe=preview, redis=redis)
+        bot_transport = any(isinstance(s, Handler) and not (isinstance(s.cond, Builtin) and
+                            s.cond.name == "web_is") for s in prog)
+        objs = runtime_objects(bot_transport, net, web, db, py, profile, scalar_steps=scalar_steps, task_deadline=gen.deadline_ms is not None, _http_probe=preview, redis=redis)
         inputs = None
         if (_partition_cache and not redis and not gen.http_probe and not scalar_steps and gen.deadline_ms is None and profile is None and not point
                 and os.environ.get("PLAIN_EXPERIMENTAL_CHANNELS", "0") in ("0", "")

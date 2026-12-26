@@ -3594,6 +3594,7 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
     parts.push(profile.unwrap_or("default"));
     if http_probe { parts.push("private-http-v2"); }
     if mfa { parts.push("private-account-runtime-v1"); }
+    if web && !bot { parts.push("web-memory-only-v1"); }
     parts.extend(flags.runtime.iter().copied());
     parts.extend(mode.flags().iter().copied());
     let key = tc.key();
@@ -3656,6 +3657,7 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
             if !mysql.is_empty() { cmd.arg("-DPLAIN_MYSQL_PREVIEW").arg("-I").arg(&include); }
             if http_probe && matches!(name, "core.c" | "net.c") { cmd.arg("-DPL_HTTP_PRIVATE"); }
             if mfa { cmd.arg("-DPL_ACCOUNT_RUNTIME"); }
+            if web && !bot && name == "telegram.c" { cmd.arg("-DPLAIN_WEB_MEMORY_ONLY"); }
             cmd.args(["-c", "-DPLAIN_TELEGRAM"]).arg(cache.join(name)).arg("-o").arg(&tmp);
             run(&mut cmd)?;
             std::fs::rename(&tmp, &obj).map_err(|e| EngError::new(e.to_string(), 0, ""))?;
@@ -4234,7 +4236,9 @@ fn build_native_units(prog: &[S], ir: &str, output: &Path, debug: bool, profile:
     let db = workspace || ir.contains("call ptr @pl_db_page(") || ir.contains("call ptr @pl_db_query_at(") || ir.contains("call ptr @pl_db_rows(");
     let py = ir.contains("call i64 @pl_py_call(");
     let redis = workspace || ir.contains(" @pl_redis_");
-    let objs = runtime_objects(&tc, bot && !web, net, web, db, py, debug, profile, &flags, mode, preview, redis)?;
+    let bot_transport = prog.iter().any(|s| matches!(&s.k, St::Handler { .. })
+        && !crate::parser::is_web_rule(s));
+    let objs = runtime_objects(&tc, bot_transport, net, web, db, py, debug, profile, &flags, mode, preview, redis)?;
     let mut cmd = tc.command();
     let mut inputs = Vec::new();
     #[cfg(target_os = "linux")]

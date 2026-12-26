@@ -1,7 +1,9 @@
-/* Telegram Bot API over libcurl, per-user memory for "their ..." and saving memory to disk.
- * Built only for bots (programs with "when someone sends ..."). */
+/* Per-user memory and saving to disk, shared by web sites and Telegram bots.
+ * A web-only build has no Telegram HTTP dependency. */
+#ifndef PLAIN_WEB_MEMORY_ONLY
 #define PL_WITH_CURL
 #include "libs.h"
+#endif
 #define GC_THREADS
 #include <gc.h>
 #include <pthread.h>
@@ -15,6 +17,7 @@
 
 char *pl_out_take(void);
 
+#ifndef PLAIN_WEB_MEMORY_ONLY
 /* ── HTTP ── */
 
 static const char *api_base, *token;
@@ -58,6 +61,8 @@ static J *api(const char *method, const char *body) {
     }
     return root;
 }
+
+#endif
 
 /* ── memory: per-user variables and saving to disk ── */
 
@@ -320,8 +325,9 @@ void pl_persist(const char *path, const Global *table, int n) {
 
 /* ── the bot loop ── */
 
-static long long offset;
 static char *cur_text, *cur_name;
+#ifndef PLAIN_WEB_MEMORY_ONLY
+static long long offset;
 static J *pending;
 static int pending_i, handled;
 static char **buttons;
@@ -384,6 +390,8 @@ int pl_bot_next(void) {
     }
 }
 
+#endif
+
 const char *pl_msg_text(void) { return nz(cur_text); }
 const char *pl_msg_name(void) { return nz(cur_name); }
 int pl_msg_is_number(void) { return pl_match_int(cur_text, NULL); }
@@ -395,10 +403,15 @@ long long pl_msg_number(void) {
 
 void pl_button(const char *s) {
     if (pl_reply_hook) return;
+#ifdef PLAIN_WEB_MEMORY_ONLY
+    (void)s;
+    pl_fail_kind("site", "A web-only runtime cannot send a bot message.");
+#else
     char **grown = GC_MALLOC((nbuttons + 1) * sizeof *grown);
     if (buttons) memcpy(grown, buttons, nbuttons * sizeof *buttons);
     buttons = grown;
     buttons[nbuttons++] = pl_strdup(s);
+#endif
 }
 
 void pl_out_reply(void) {
@@ -407,6 +420,9 @@ void pl_out_reply(void) {
         pl_reply_hook(text);
         return;
     }
+#ifdef PLAIN_WEB_MEMORY_ONLY
+    pl_fail_kind("site", "A web-only runtime cannot send a bot message.");
+#else
     Buf b = {0};
     char head[64];
     snprintf(head, sizeof head, "{\"chat_id\":%lld,\"text\":", cur_chat);
@@ -427,4 +443,5 @@ void pl_out_reply(void) {
     }
     buf_putc(&b, '}');
     jfree(api("sendMessage", b.p));
+#endif
 }
