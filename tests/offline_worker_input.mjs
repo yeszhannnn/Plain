@@ -39,6 +39,30 @@ for (const bad of ['a\0b','a\rb','a\r\r\n']) {
     assert.match((await run(textOnly,bad)).at(-1).error,/without NUL or embedded carriage returns/);
 }
 
+// A successful fallback trigger is not the location of a later refusal.
+const mixedRepeat = `ask "Count?" and remember the answer as count.\nrepeat 2 times\n  say count plus 1.\nthat's all.\n`;
+assert.equal((await run(mixedRepeat,"4\n",0)).at(-1).done, 'No problems found.\n');
+assert.ok((await run(mixedRepeat,"4\n",1)).at(-1).done);
+const mixedResult = (await run(mixedRepeat,"4\n")).at(-1);
+assert.match(mixedResult.error, /^line 2: The offline Run target supports only a subset/);
+assert.equal(mixedResult.out, undefined);
+const nestedRepeat = `to find the edited count of a number
+  repeat 2 times
+    set the number to the number plus 1.
+  that's all.
+  give back the number.
+that's all.
+ask "Count?" and remember the answer as count.
+say the edited count of count.
+`;
+assert.equal((await run(nestedRepeat,"4\n",0)).at(-1).done, 'No problems found.\n');
+assert.match((await run(nestedRepeat,"4\n")).at(-1).error, /^line 2: The offline Run target supports only a subset/);
+// The same construct stays supported by the direct whole-number target.
+const directRepeat = `repeat 2 times\n  say 5.\nthat's all.\n`;
+const direct = await run(directRepeat);
+assert.equal(direct.filter(m=>m.out).map(m=>m.out).join(''), '5\n5\n');
+assert.equal(direct.at(-1).done,true);
+
 // Verify explicit request storage is wiped, not replayed by the old export.
 const {exports:e}=await WebAssembly.instantiate(compiler);
 const encoder=new TextEncoder(), decoder=new TextDecoder();

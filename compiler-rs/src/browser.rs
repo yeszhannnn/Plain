@@ -77,7 +77,11 @@ fn action_with_resources(source: &str, mode: u32, stdin: &str, virtual_file: Opt
         2 => {
             let mut emit = Emitter { types: &p.types, code: vec![], texts: vec![],
                 vars: HashMap::new(), locals: 0 };
-            if let Err(err)=emit.body(&p.prog) { return interpret(&p.prog, &p.types, stdin, virtual_file).ok_or(err); }
+            if let Err(err)=emit.body(&p.prog) {
+                return interpret(&p.prog, &p.types, stdin, virtual_file).map_err(|line| {
+                    if line == 0 { err } else { Emitter::unsupported(line) }
+                });
+            }
             let wasm = emit.finish();
             Ok(json!({"ok": true, "wasm": wasm, "texts": emit.texts}))
         }
@@ -783,6 +787,7 @@ struct CoreRun<'a> {
     virtual_file: Option<VirtualFile<'a>>,
     command_depth: std::cell::Cell<u32>,
     line: std::cell::Cell<u32>,
+    unsupported_line: std::cell::Cell<u32>,
     output_limit: std::cell::Cell<bool>,
     // Unsupported operations and preview resource limits never populate this.
     pending_fault: std::cell::RefCell<Option<Fault>>,
@@ -1496,6 +1501,16 @@ fn ask(&self,prompt:&str,ty:&Ty,out:&mut String)->Option<Datum> {
     }
 }
 fn block(&self, body:&[S],f:&mut Frame,out:&mut String,console:bool)->Option<Option<Datum>>{
+    let result = self.block_inner(body, f, out, console);
+    if result.is_none() && self.pending_fault.borrow().is_none() && !self.output_limit.get()
+        && self.unsupported_line.get() == 0 {
+        // Capture before a caller restores its own line. The direct emitter's
+        // refusal often only identifies why the Core fallback was selected.
+        self.unsupported_line.set(self.line.get());
+    }
+    result
+}
+fn block_inner(&self, body:&[S],f:&mut Frame,out:&mut String,console:bool)->Option<Option<Datum>>{
     for s in body{
         self.line.set(s.line);
         match &s.k{
@@ -1595,20 +1610,20 @@ fn block(&self, body:&[S],f:&mut Frame,out:&mut String,console:bool)->Option<Opt
 }
 }
 
-fn interpret(body: &[S], types: &Types, stdin: &str, virtual_file: Option<VirtualFile<'_>>) -> Option<Value> {
+fn interpret(body: &[S], types: &Types, stdin: &str, virtual_file: Option<VirtualFile<'_>>) -> Result<Value,u32> {
     let mut out = String::new();
-    let run = CoreRun { types, stdin: std::cell::RefCell::new(stdin.split_inclusive('\n')), virtual_file, command_depth: Default::default(), line: Default::default(), output_limit: Default::default(), pending_fault: Default::default(), caught_fault: Default::default() };
+    let run = CoreRun { types, stdin: std::cell::RefCell::new(stdin.split_inclusive('\n')), virtual_file, command_depth: Default::default(), line: Default::default(), unsupported_line: Default::default(), output_limit: Default::default(), pending_fault: Default::default(), caught_fault: Default::default() };
     if run.block(body, &mut Frame::new(), &mut out, true).is_some() {
-        Some(json!({"ok": true, "console": out}))
+        Ok(json!({"ok": true, "console": out}))
     } else {
         if run.output_limit.get() {
-            return Some(json!({
+            return Ok(json!({
                 "ok": true, "console": out,
                 "runtime_error": "The program exceeded the output limit."
             }));
         }
-        let fault = run.pending_fault.take()?;
-        Some(json!({
+        let fault = run.pending_fault.take().ok_or_else(|| run.unsupported_line.get())?;
+        Ok(json!({
             "ok": true, "console": out,
             "runtime_error": format!("line {}: {}", fault.line, fault.message)
         }))
