@@ -101,6 +101,23 @@ class KeptSQLiteRetry(unittest.TestCase):
             self.assertEqual((result.returncode, result.stderr), (0, b""))
             self.assertEqual(result.stdout, b"failed reload preserved identity\n")
 
+    def test_ignored_kept_writes_do_not_publish_false_success(self):
+        fixture = Path(__file__).with_name("sqlite_kept_ignored_write.c")
+        runtime = ROOT / "runtime"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "ignored-write"
+            subprocess.run(
+                [os.environ.get("CC", "clang"), "-std=gnu11", "-O2", "-ffunction-sections",
+                 "-fdata-sections", "-Wl,--gc-sections", "-I", runtime, fixture,
+                 *(runtime / name for name in ("core.c", "json.c", "list.c", "crypto.c")),
+                 "-lgc", "-ldl", "-lm", "-pthread", "-o", executable],
+                check=True, timeout=30,
+            )
+            result = subprocess.run([executable, root / "case.db"], capture_output=True, timeout=10)
+            self.assertEqual((result.returncode, result.stderr), (0, b""))
+            self.assertEqual(result.stdout, b"ignored writes roll back and retry preserves identity\n")
+
     def test_kept_write_reads_live_schema_under_transaction(self):
         fixture = Path(__file__).with_name("sqlite_kept_live_schema.c")
         runtime = ROOT / "runtime"

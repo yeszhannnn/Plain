@@ -1778,6 +1778,12 @@ class Interpreter:
                 out.append((k, v))
             return out
 
+        def write_row(sql, params):
+            cursor = con.execute(sql, params)
+            if cursor.rowcount != 1:
+                raise sqlite3.OperationalError("A kept row write did not affect exactly one row")
+            return cursor
+
         owns_connection = con is None
         if owns_connection:
             con = self.kept_open(file)
@@ -1801,17 +1807,17 @@ class Interpreter:
                 r = rows[pre + i]
                 vs = values(items[pre + i])
                 if vs:
-                    con.execute(f"UPDATE {q(table)} SET " + ", ".join(f"{q(k)} = ?" for k, _ in vs) + " WHERE _id = ?",
+                    write_row(f"UPDATE {q(table)} SET " + ", ".join(f"{q(k)} = ?" for k, _ in vs) + " WHERE _id = ?",
                                 [v for _, v in vs] + [r[0]])
                 out.append([r[0], r[1], items[pre + i]])
             for i in range(both, olds):              # taken out
-                con.execute(f"DELETE FROM {q(table)} WHERE _id = ?", (rows[pre + i][0],))
+                write_row(f"DELETE FROM {q(table)} WHERE _id = ?", (rows[pre + i][0],))
             before = out[-1][1] if out else 0
             after = rows[n - post][1] if post else None
             for i in range(both, news):              # added
                 order = (before + after) / 2 if after is not None else before + 1
                 vs = values(items[pre + i])
-                cur = con.execute(f'INSERT INTO {q(table)} ("_order"' + "".join(", " + q(k) for k, _ in vs) +
+                cur = write_row(f'INSERT INTO {q(table)} ("_order"' + "".join(", " + q(k) for k, _ in vs) +
                                   ") VALUES (?" + ", ?" * len(vs) + ")", [float(order)] + [v for _, v in vs])
                 out.append([cur.lastrowid, order, items[pre + i]])
                 before = order

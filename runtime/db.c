@@ -632,6 +632,10 @@ static void bind_value(void *ctx, const char *key, J *v, const char *raw, size_t
 
 static void kept_step(Writing *w) {
     if (sqlite3_step(w->st) != SQLITE_DONE) writing_fail(w);
+    /* An ignored trigger or stale row identity can return SQLITE_DONE
+       without writing anything. Do not publish a false cache update. */
+    if (sqlite3_changes(w->h) != 1)
+        writing_error(w, "A kept row write did not affect exactly one row");
     sqlite3_finalize(w->st);
     w->st = NULL;
 }

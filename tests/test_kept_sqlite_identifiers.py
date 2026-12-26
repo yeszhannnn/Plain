@@ -61,3 +61,44 @@ class KeptSQLiteIdentifiers(unittest.TestCase):
             with closing(sqlite3.connect(file)) as db:
                 self.assertEqual(db.execute("SELECT _id,name FROM items ORDER BY _id").fetchall(),
                                  [(41, "new")])
+
+    def test_ignored_writes_are_not_reported_as_saved(self):
+        from plainc.interpreter import EngError
+        app = compile_source("say 1.\n", "case.eng")
+        vm = Interpreter(app.prog, app.types)
+        with tempfile.TemporaryDirectory() as directory:
+            file = str(Path(directory) / "items.db")
+            with closing(sqlite3.connect(file, isolation_level=None)) as db:
+                db.execute("CREATE TABLE items (_id INTEGER PRIMARY KEY, _order REAL, name TEXT)")
+                db.execute("INSERT INTO items VALUES (41, 1, 'old')")
+                vm.db_keep(file, "items", vm.db_rows(file, "items"))
+                cases = (
+                    ("UPDATE", [(41, "old")], '[{"name":"new"}]', [(41, "new")]),
+                    ("INSERT", [(41, "new")], '[{"name":"new"},{"name":"extra"}]', [(41, "new"),(42,"extra")]),
+                    ("DELETE", [(41, "new"),(42,"extra")], '[{"name":"new"}]', [(41, "new")]),
+                )
+                for operation, before, requested, expected in cases:
+                    with self.subTest(operation=operation):
+                        db.execute(f"CREATE TRIGGER stopper BEFORE {operation} ON items BEGIN SELECT RAISE(IGNORE); END")
+                        try:
+                            with self.assertRaises(EngError):
+                                vm.db_keep(file, "items", requested)
+                            self.assertEqual(db.execute("SELECT _id,name FROM items ORDER BY _id").fetchall(), before)
+                        finally:
+                            db.execute("DROP TRIGGER stopper")
+                        vm.db_keep(file, "items", requested)
+                        self.assertEqual(db.execute("SELECT _id,name FROM items ORDER BY _id").fetchall(), expected)
+
+                db.execute("CREATE TABLE journal (_id INTEGER PRIMARY KEY, _order REAL, name TEXT)")
+                db.execute("INSERT INTO journal VALUES (71, 1, 'old')")
+                vm.db_keep(file, "journal", vm.db_rows(file, "journal"))
+                db.execute("CREATE TRIGGER stopper BEFORE UPDATE ON journal BEGIN SELECT RAISE(IGNORE); END")
+                requested = '[{"name":"paired"}]'
+                with self.assertRaises(EngError):
+                    vm.db_keep_pair(file, "items", requested, "journal", requested)
+                self.assertEqual(db.execute("SELECT _id,name FROM items").fetchall(), [(41,"new")])
+                self.assertEqual(db.execute("SELECT _id,name FROM journal").fetchall(), [(71,"old")])
+                db.execute("DROP TRIGGER stopper")
+                vm.db_keep_pair(file, "items", requested, "journal", requested)
+                self.assertEqual(db.execute("SELECT _id,name FROM items").fetchall(), [(41,"paired")])
+                self.assertEqual(db.execute("SELECT _id,name FROM journal").fetchall(), [(71,"paired")])
