@@ -3758,50 +3758,111 @@ class Schedules(unittest.TestCase):
             self.assertIn(line, got)
 
     def test_work_on_a_schedule_in_every_mode(self):
-        """A job every second, one at a time of day two seconds from now, and one that fails each time: the site
-        keeps answering, the failure is reported, and every mode gives the same."""
+        """Periodic jobs, a future daily job, and repeatedly failing jobs keep the site answering."""
         import datetime
+        import queue
         import time
         import urllib.request
-        at = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=3)).strftime("%H:%M:%S")
-        text = ('set ticks to 0.\nset rang to "no".\nset nought to 0.\n'
-                'every second, add 1 to ticks.\n'
-                f'at {at} every day\n  set rang to "yes".\nthat\'s all.\n'
-                'every 2 seconds, say 1 / nought.\n'
-                'when someone opens "/state", reply ticks and then rang.\n')
+
+        # Time-of-day jobs use authored literals, chosen before native builds.
+        # Offer bounded candidate times, then choose one still in the future
+        # after each server is actually answering. An expired daily time would
+        # otherwise correctly run the next day, making compilation time a race.
+        utc = datetime.timezone.utc
+        anchor = datetime.datetime.now(utc).replace(microsecond=0)
+        targets = [anchor + datetime.timedelta(seconds=offset) for offset in range(5, 61, 5)]
+        markers = [f"marker{i}" for i in range(len(targets))]
+        text = ('set ticks to 0.\nset nought to 0.\n' +
+                ''.join(f'set {name} to "no".\n' for name in markers) +
+                'every second, add 1 to ticks.\n' +
+                ''.join(f'at {target.strftime("%H:%M:%S")} every day, set {name} to "yes".\n'
+                        for target, name in zip(targets, markers)) +
+                'every 2 seconds, say 1 / nought.\n' +
+                'when someone opens "/state", reply ticks and then ' + ' and then '.join(markers) + '.\n')
         path = os.path.join(BUILD, "jobs.eng")
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8") as f:
             f.write(text)
-        commands = [[sys.executable, os.path.join(ROOT, "engc.py"), "run", path]]
+        tool = [sys.executable, os.path.join(ROOT, "engc.py")]
+        commands = [("interpreter", [*tool, "run", path])]
         exe = os.path.join(BUILD, "jobs")
-        engc.build(engc.compile_file(path), exe)
-        commands.append([exe])
+        p = run_example("scheduled Python build", [*tool, "build", path, "-o", exe], timeout=120)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        commands.append(("Python native", [exe]))
         if shutil.which("cargo") and os.path.exists(PLAIN_RS):
-            subprocess.run([PLAIN_RS, "build", path, "-o", exe + "-rs"], check=True, capture_output=True)
-            commands.append([exe + "-rs"])
+            p = run_example("scheduled Rust build", [PLAIN_RS, "build", path, "-o", exe + "-rs"], timeout=120)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            commands.append(("Rust native", [exe + "-rs"]))
         env = dict(os.environ, PORT="0", NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost")
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        procs = [subprocess.Popen(c, env=env, stderr=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=BUILD)
-                 for c in commands]
+        procs = []
         try:
-            ports = [p.stderr.readline().strip().rsplit(":", 1)[-1] for p in procs]
-            seen = {}
-            end = time.time() + 20
-            while len(seen) < len(procs) and time.time() < end:
-                time.sleep(0.25)
-                for k, port in enumerate(ports):
-                    if k not in seen:
-                        ticks, rang = opener.open(f"http://127.0.0.1:{port}/state", timeout=10).read().decode().split()
-                        if rang == "yes" and int(ticks) >= 4:
-                            seen[k] = True
-            self.assertEqual(len(seen), len(procs), "every job ran in every mode")
+            for name, command in commands:
+                proc = subprocess.Popen(command, env=env, stderr=subprocess.PIPE,
+                                        stdout=subprocess.DEVNULL, text=True, cwd=BUILD)
+                ready = queue.Queue()
+                errors = []
+
+                def collect(process=proc, lines=errors, first=ready):
+                    line = process.stderr.readline()
+                    if line:
+                        lines.append(line)
+                    first.put(line)
+                    for line in process.stderr:
+                        lines.append(line)
+
+                reader = threading.Thread(target=collect, daemon=True)
+                procs.append((name, proc, reader, ready, errors))
+                reader.start()
+            startup_end = time.monotonic() + 15
+            states = {}
+            for name, proc, _, ready, errors in procs:
+                try:
+                    line = ready.get(timeout=max(0.1, startup_end - time.monotonic()))
+                except queue.Empty:
+                    self.fail(f"{name} did not announce its port before the readiness deadline")
+                self.assertTrue(line, f"{name} exited before announcing its port: {''.join(errors)}")
+                port = line.strip().rsplit(":", 1)[-1]
+                self.assertTrue(port.isdigit(), f"{name} did not announce a numeric port: {line}")
+                url = f"http://127.0.0.1:{port}/state"
+                with opener.open(url, timeout=3) as response:
+                    ticks, *values = response.read().decode().split()
+                self.assertEqual(len(values), len(markers), name)
+                now = datetime.datetime.now(utc)
+                selected = next((i for i, target in enumerate(targets)
+                                 if target >= now + datetime.timedelta(seconds=2)), None)
+                self.assertIsNotNone(selected, f"{name} exhausted the authored readiness horizon")
+                self.assertEqual(values[selected], "no", f"{name} daily job ran before its authored time")
+                states[name] = (url, selected, errors)
+            end = time.monotonic() + 20
+            seen = set()
+            failure_line = text.splitlines().index('every 2 seconds, say 1 / nought.') + 1
+            diagnostic = f"jobs.eng, line {failure_line}:\nDivision by zero.\n"
+            while len(seen) < len(procs) and time.monotonic() < end:
+                for name, (url, selected, errors) in states.items():
+                    if name in seen:
+                        continue
+                    with opener.open(url, timeout=min(3, max(0.1, end - time.monotonic()))) as response:
+                        ticks, *values = response.read().decode().split()
+                    self.assertEqual(len(values), len(markers), name)
+                    now = datetime.datetime.now(utc)
+                    if values[selected] == "yes":
+                        self.assertGreaterEqual(now, targets[selected], f"{name} daily job ran early")
+                        if int(ticks) >= 4 and ''.join(errors).count(diagnostic) >= 2:
+                            seen.add(name)
+                if len(seen) != len(procs):
+                    time.sleep(0.2)
+            self.assertEqual(seen, set(states), "periodic, daily, and repeatedly failing jobs in every mode")
         finally:
-            outs = []
-            for p in procs:
-                p.terminate()
-                outs.append(p.communicate(timeout=10)[1])
-        for err in outs:
-            self.assertIn("jobs.eng, line 8:\nDivision by zero.\n", err)
+            for _, proc, reader, _, _ in procs:
+                if proc.poll() is None:
+                    proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=3)
+                reader.join(timeout=3)
+                proc.stderr.close()
 
 
 class Ids(unittest.TestCase):
