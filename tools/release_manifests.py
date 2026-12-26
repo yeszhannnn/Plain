@@ -137,6 +137,10 @@ def assets(inventory, directory):
                 if suffix == ".zip":
                     stream.seek(0)
                     with zipfile.ZipFile(stream) as win:
+                        # A matching artifact hash can describe a broken ZIP.
+                        # Verify local headers and CRCs for every member before
+                        # publishing manifest candidates, not just executable headers.
+                        demand(win.testzip() is None, "ZIP member CRC or local header mismatch")
                         for rel in ("bin/plain.exe", "lib/plain/zig/zig.exe"):
                             with win.open(f"{folder}/{rel}") as binary:
                                 hdr = binary.read(64)
@@ -159,7 +163,7 @@ def assets(inventory, directory):
                                            "unexpected macOS executable architecture")
                                 expected.remove(member.name)
                     demand(not expected, "missing macOS executable")
-            except (tarfile.TarError, EOFError, zipfile.BadZipFile, OSError) as error:
+            except (tarfile.TarError, EOFError, zipfile.BadZipFile, OSError, RuntimeError) as error:
                 raise ManifestError(f"cannot read the archive layout: {basename}") from error
         result[target] = (folder, f"{base}/{tag}/{basename}", digest)
     return tag[1:], result

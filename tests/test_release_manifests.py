@@ -4,6 +4,7 @@ import io
 import json
 import os
 import stat
+import struct
 from pathlib import Path
 import subprocess
 import sys
@@ -230,6 +231,30 @@ class ReleaseManifests(unittest.TestCase):
                 self.save()
                 self.run_manifest(1)
                 self.assertFalse(self.output.exists())
+
+    def test_digest_matching_corrupt_resource_crc_is_rejected(self):
+        target = "x86_64-windows"
+        archive = self.artifacts / f"plain-{TAG}-{target}.zip"
+        member = f"plain-{TAG}-{target}/lib/plain/gc/include/gc.h"
+        with zipfile.ZipFile(archive) as z:
+            row = z.getinfo(member)
+            crc, local = row.CRC, row.header_offset
+        raw = bytearray(archive.read_bytes())
+        # Both local and central headers declare the same incorrect CRC.
+        central = raw.index(b"PK\x01\x02")
+        while raw[central+46:central+46+len(member)] != member.encode():
+            central = raw.index(b"PK\x01\x02", central+4)
+        self.assertEqual(struct.unpack_from("<I", raw, local+14)[0], crc)
+        self.assertEqual(struct.unpack_from("<I", raw, central+16)[0], crc)
+        struct.pack_into("<I", raw, local+14, crc^1)
+        struct.pack_into("<I", raw, central+16, crc^1)
+        archive.write_bytes(raw)
+        self.expected["sha256"][target] = hashlib.sha256(raw).hexdigest()
+        self.save()
+        with zipfile.ZipFile(archive) as z:
+            self.assertEqual(z.testzip(), member)
+        self.assertIn("ZIP member CRC", self.run_manifest(1)["error"])
+        self.assertFalse(self.output.exists())
 
     def test_digest_matching_nul_zip_member_is_rejected(self):
         target = "x86_64-windows"
