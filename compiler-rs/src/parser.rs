@@ -1901,6 +1901,9 @@ impl<'a> Parser<'a> {
             match t.value.as_str() {
                 "linknonce" => return Ok(vec![(builtin("link_nonce", vec![]), i + 1)]),
                 "accountlinkorigin" => return Ok(vec![(builtin("account_link_origin", vec![]), i + 1)]),
+                "siteorigin" => return Ok(vec![(builtin("site_origin", vec![]), i + 1)]),
+                "signinaddress" | "signinperson" => return Ok(self.tight(toks, i + 1)?.into_iter()
+                    .map(|(x, j)| (builtin(if t.value == "signinaddress" { "signin_address" } else { "signin_person" }, vec![x]), j)).collect()),
                 "linkdigest" | "linkstage" => return Ok(self.tight(toks, i + 1)?.into_iter()
                     .map(|(x,j)| (builtin(if t.value == "linkdigest" { "link_digest" } else { "link_stage" }, vec![x]), j)).collect()),
                 _ => {}
@@ -4655,6 +4658,7 @@ fn quoted_list(xs: &[String]) -> String {
 }
 
 const ACCOUNTS: &str = include_str!("../../runtime/accounts.eng");
+const ACCOUNT_PROVIDERS: &str = include_str!("../../runtime/account_providers.eng");
 const ACCOUNT_EMAIL_LINKS: &str = include_str!("../../runtime/account_email_links.eng");
 /// What a password is checked against when the email has no account: the same work, so the time tells nothing.
 const UNKNOWN_HASH: &str = "pbkdf2-sha256$600000$143635bfb56787484c896cab2a11f0ca$d5f5ed249b68f4f53fbdcc4dd30eaa01eca425c753905f84797ee54c7b74cbe3";
@@ -4707,40 +4711,126 @@ fn accounts_source(text: &str) -> Option<String> {
             break;
         }
     }
-    let mut roles = Vec::new();
+    let words = source_words(&chars[..cut]);
+    let by = (0..words.len().saturating_sub(1))
+        .find(|&i| words[i].eq_ignore_ascii_case("signing") && words[i + 1].eq_ignore_ascii_case("in")).unwrap_or(words.len());
+    let mut roles: Vec<&str> = words[..by].iter().filter(|w| w.starts_with('"')).map(|w| unquoted(w)).collect();
+    if roles.is_empty() {
+        roles.push("member");
+    }
+    let linked = words.get(4..7).is_some_and(|p| p.iter().zip(["with", "email", "links"]).all(|(a, b)| a.eq_ignore_ascii_case(b)));
+    let template = if linked { ACCOUNT_EMAIL_LINKS.to_string() }
+        else if by < words.len() { with_providers(ACCOUNTS, &words[by + 2..]) }
+        else { ACCOUNTS.to_string() };
+    Some(template.replace("{first role}", roles[0]).replace("{role}", roles[roles.len() - 1]).replace("{unknown}", UNKNOWN_HASH))
+}
+
+/// The words of a sentence as they are written; a quoted text is one, with its quotes.
+fn source_words(chars: &[char]) -> Vec<String> {
+    let mut out = Vec::new();
     let mut i = 0;
-    while i < cut {
+    while i < chars.len() {
+        let mut j = i + 1;
         if chars[i] == '"' {
-            let mut j = i + 1;
-            let mut role = String::new();
-            let mut closed = false;
-            while j < chars.len() {
-                if chars[j] == '\\' && j + 1 < chars.len() {
-                    role.push(chars[j]);
-                    role.push(chars[j + 1]);
-                    j += 2;
-                } else if chars[j] == '"' {
-                    closed = true;
-                    break;
-                } else {
-                    role.push(chars[j]);
-                    j += 1;
-                }
+            while j < chars.len() && chars[j] != '"' {
+                j += if chars[j] == '\\' { 2 } else { 1 };
             }
-            if !closed || j >= cut {
-                break;
+            if j < chars.len() {
+                out.push(chars[i..=j].iter().collect());
+                j += 1;
+            } else {
+                j = i + 1;
             }
-            roles.push(role);
-            i = j + 1;
-        } else {
-            i += 1;
+        } else if is_word_char(chars[i]) {
+            while j < chars.len() && is_word_char(chars[j]) {
+                j += 1;
+            }
+            out.push(chars[i..j].iter().collect());
+        }
+        i = j;
+    }
+    out
+}
+
+fn unquoted(word: &str) -> &str {
+    &word[1..word.len() - 1]
+}
+
+/// The name a way to sign in has in addresses and settings: "Acme Login" is acme-login.
+fn provider_slug(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.to_lowercase().chars() {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
         }
     }
-    if roles.is_empty() {
-        roles.push("member".to_string());
+    out.trim_end_matches('-').to_string()
+}
+
+/// Where the known ways to sign in are (GitHub has its own protocol: runtime/sign_in.h).
+fn known_provider(slug: &str) -> Option<&'static str> {
+    match slug {
+        "google" => Some("https://accounts.google.com"),
+        "gitlab" => Some("https://gitlab.com"),
+        "github" => Some("https://github.com"),
+        _ => None,
     }
-    let template = if words.get(4..7).is_some_and(|p| p.iter().zip(["with", "email", "links"]).all(|(a,b)| a.eq_ignore_ascii_case(b))) { ACCOUNT_EMAIL_LINKS } else { ACCOUNTS };
-    Some(template.replace("{first role}", &roles[0]).replace("{role}", roles.last().unwrap()).replace("{unknown}", UNKNOWN_HASH))
+}
+
+/// An issuer: HTTPS, or a server on this computer while developing.
+fn issuer_address(url: &str) -> bool {
+    let (rest, https) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
+        (Some(rest), _) => (rest, true),
+        (_, Some(rest)) => (rest, false),
+        _ => return false,
+    };
+    let (place, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let (host, port) = place.split_once(':').map_or((place, None), |(h, p)| (h, Some(p)));
+    !host.is_empty()
+        && host.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-')
+        && (https || host == "127.0.0.1" || host == "localhost")
+        && port.is_none_or(|p| (1..=5).contains(&p.len()) && p.bytes().all(|c| c.is_ascii_digit()))
+        && path.bytes().all(|c| c.is_ascii_alphanumeric() || b":/._~%-".contains(&c))
+}
+
+/// accounts.eng for an app whose accounts sign in with Google, GitHub or others too (runtime/account_providers.eng);
+/// words: what follows "signing in". A wrong sentence is refused where it is read.
+fn with_providers(accounts: &str, words: &[String]) -> String {
+    let mut found: Vec<(&str, String, &str)> = Vec::new();
+    for (i, w) in words.iter().enumerate() {
+        if w.starts_with('"') && (i == 0 || !words[i - 1].eq_ignore_ascii_case("at")) {
+            let name = unquoted(w);
+            let slug = provider_slug(name);
+            let at = match words.get(i + 1..i + 3) {
+                Some([at, place]) if at.eq_ignore_ascii_case("at") && place.starts_with('"') => unquoted(place),
+                _ => known_provider(&slug).unwrap_or(""),
+            };
+            found.push((name, slug, at));
+        }
+    }
+    let mark = "when someone opens \"/sign-in/done\"";
+    let (each, done) = ACCOUNT_PROVIDERS.split_once(mark).expect("account_providers.eng ends with the rule for /sign-in/done");
+    let links: String = found.iter().map(|(name, slug, _)| format!("    show a link \"Continue with {name}\" to \"/sign-in/{slug}\".\n")).collect();
+    let connect: String = found.iter().map(|(name, slug, _)| format!("    show a link \"Connect {name}\" to \"/sign-in/{slug}\".\n")).collect();
+    let mut src = accounts.to_string();
+    if words.first().is_some_and(|w| w.eq_ignore_ascii_case("only")) {
+        // no passwords: their boxes, their screen and their taps go
+        let at = |s: &str| src.find(s).expect("a sentence of accounts.eng");
+        let (a, b) = (at("    show a text box \"Email\" as their login"), at("  that's all.\nthat's all.\n\non the \"Sign up\""));
+        let (c, d) = (at("on the \"Sign up\" screen"), at("when someone taps \"Sign out\""));
+        src = format!("{}{}{}", &src[..a], &src[b..c], &src[d..]);
+    }
+    src = src.replace("a password hash and a role.", "a password hash, a role and an identity.");
+    src = src.replace("  show a heading \"Sign in\".\n", "  show a heading \"Sign in\".\n  if their signnote is not \"\"\n    say their signnote.\n    set their signnote to \"\".\n  that's all.\n");
+    src = src.replace("    show a button \"Sign out\".\n", &format!("{connect}    show a button \"Sign out\".\n"));
+    let sign_up = "    show a link \"Create an account\"";
+    src = if src.contains(sign_up) { src.replace(sign_up, &format!("{links}{sign_up}")) }
+        else { src.replacen("  otherwise\n  that's all.\n", &format!("  otherwise\n{links}  that's all.\n"), 1) };
+    let rules: Vec<String> = found.iter()
+        .map(|(name, slug, at)| each.replace("{name}", name).replace("{slug}", slug).replace("{issuer}", at)).collect();
+    format!("{src}\n{}{mark}{done}", rules.join("\n"))
 }
 
 /// All sentences of a file, with "use" lines replaced by the used file's sentences.
@@ -5450,6 +5540,7 @@ pub struct AppInfo {
     keeps: IndexMap<String, String>, // the app keeps shards: the name, and as it is written
     stored: IndexMap<String, String>, // the app keeps shards in the database "ops.db": the name, and the file
     email_links: bool,
+    providers: Vec<String>,           // who else signs people in: "Google", "GitHub"
     accounts: Option<Vec<String>>,    // the app has accounts: its roles
 }
 
@@ -5475,6 +5566,7 @@ fn new_app() -> AppInfo {
         stored: IndexMap::new(),
         accounts: None,
         email_links: false,
+        providers: vec![],
     }
 }
 
@@ -6048,13 +6140,20 @@ impl<'a> Parser<'a> {
                         return self.err("Write it like: the app keeps shards in the database \"ops.db\" (or: in a database).");
                     }
                     file = Some(place.first().map(|t| t.value.clone()).unwrap_or_else(|| "app.db".into()));
-                    rest = &rest[..at];
+                    rest = if rest[at - 1].kind == "COMMA" { &rest[..at - 1] } else { &rest[..at] };
                 }
             }
             let linked_rest;
             if accounts {
                 // the app has accounts with the roles "admin" and "member"
                 let how = "Write it like: the app has accounts, or: the app has accounts with the roles \"admin\" and \"member\".";
+                let by = (0..rest.len().saturating_sub(1)).find(|&i| rest[i].is_word(&["signing"]) && rest[i + 1].is_word(&["in"]));
+                if let Some(by) = by {
+                    // , signing in with "Google" and "Acme" at "https://login.acme.com"
+                    let found = self.providers(&rest[by + 2..])?;
+                    self.app.as_mut().unwrap().providers = found;
+                    rest = if rest[by - 1].kind == "COMMA" { &rest[..by - 1] } else { &rest[..by] };
+                }
                 let email_links = rest.get(1..4).is_some_and(|p|
                     p.iter().zip(["with", "email", "links"]).all(|(a,b)| a.is_word(&[b])));
                 if email_links {
@@ -6084,6 +6183,9 @@ impl<'a> Parser<'a> {
                 }
                 self.app.as_mut().unwrap().accounts = Some(roles);
                 self.app.as_mut().unwrap().email_links = email_links;
+                if email_links && !self.app.as_ref().unwrap().providers.is_empty() {
+                    return self.err("An app with email links can't have other ways to sign in yet.");
+                }
                 rest = &rest[..1];
             }
             for part in split_top(rest, &["COMMA", "AND"]) {
@@ -6682,6 +6784,38 @@ impl<'a> Parser<'a> {
         Ok(builtin("app_screen", vec![text(&name), rec, items, text(&key)]))
     }
 
+    /// with "Google", "GitHub" and "Acme" at "https://login.acme.com" (or: only with ...): who else can sign someone in.
+    fn providers(&self, toks: &[Tok]) -> Res<Vec<String>> {
+        let how = "Write it like: the app has accounts, signing in with \"Google\" and \"GitHub\".";
+        let toks = if is_word(toks.first(), &["only"]) { &toks[1..] } else { toks };
+        if !is_word(toks.first(), &["with"]) {
+            return self.err(how);
+        }
+        let mut found: Vec<String> = Vec::new();
+        for part in split_top(&toks[1..], &["COMMA", "AND"]) {
+            if !matches!(part.len(), 1 | 3) || part[0].kind != "STR" || (part.len() == 3 && (part[2].kind != "STR" || !part[1].is_word(&["at"]))) {
+                return self.err(how);
+            }
+            let name = &part[0].value;
+            let slug = provider_slug(name);
+            if name.is_empty() || name.len() > 40 || !name.as_bytes()[0].is_ascii_alphabetic()
+                || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b' ') || slug == "done" {
+                return self.err("The name of a way to sign in has letters, digits and spaces, like \"Google\" or \"Acme Login\".");
+            }
+            if part.len() == 1 && known_provider(&slug).is_none() {
+                return self.err(format!("Say where \"{name}\" signs people in, like: with \"{name}\" at \"https://login.example.com\". Google, GitHub and GitLab need no address."));
+            }
+            if part.len() == 3 && !issuer_address(&part[2].value) {
+                return self.err("The address of a way to sign in is its issuer, like \"https://login.example.com\".");
+            }
+            if found.iter().any(|other| provider_slug(other) == slug) {
+                return self.err(format!("\"{name}\" is named twice."));
+            }
+            found.push(name.clone());
+        }
+        Ok(found)
+    }
+
     /// "Shard" screen for shard, or "Shards" screen: where a link, a card, a table's rows or a tap go. Lowering
     /// makes it the address (app_href).
     fn screen_ref(&mut self, toks: &[Tok]) -> Res<E> {
@@ -7044,9 +7178,6 @@ impl<'a> Parser<'a> {
         if self.app.as_ref().is_some_and(|app| app.email_links) {
             let marker = root.iter().find(|s| matches!(&s.k, St::Eval(e) if app_marker(e, "app_keeps").is_some()))
                 .unwrap_or(&root[0]);
-            if std::env::var("PLAIN_EXPERIMENTAL_OIDC").as_deref() == Ok("1") {
-                return Err(fail("Email links cannot be combined with the OIDC preview.".into(), marker));
-            }
             if let Some((s,_))=owned.first() {
                 return Err(fail("Email links cannot be combined with owned or workspace records.".into(), s));
             }
@@ -7070,9 +7201,6 @@ impl<'a> Parser<'a> {
         }
         if owned.len() > 1 { return Err(fail("Declare at most one owned record collection per app.".into(), owned[1].0)); }
         if let Some((marker, args)) = owned.first() {
-            if std::env::var("PLAIN_EXPERIMENTAL_OIDC").as_deref() == Ok("1") {
-                return Err(fail("OIDC preview cannot be combined with email-owned records.".into(), marker));
-            }
             let [_, name, key, owner, edit, role] = [0,1,2,3,4,5].map(|i| text_value(&args[i]));
             let app = self.app.as_ref().unwrap();
             if app.accounts.as_ref().is_none_or(|roles| !role.is_empty() && !roles.contains(&role))
@@ -7203,9 +7331,8 @@ impl<'a> Parser<'a> {
         if let Some(node) = index_nodes.first() {
             let mutable_api = apis.iter().any(|s| matches!(&s.k, St::Eval(e)
                 if app_marker(e, "app_owned").is_some() || app_marker(e, "app_rest").is_some() || app_marker(e, "app_typed").is_some()));
-            if mutable_api || std::env::var("PLAIN_EXPERIMENTAL_OIDC").as_deref() == Ok("1") {
-                return Err(fail(concat!("Model indexes are not combined with owned routes, mutable resources, ",
-                                        "or the OIDC preview.").into(), node));
+            if mutable_api {
+                return Err(fail("Model indexes are not combined with owned routes or mutable resources.".into(), node));
             }
         }
         for node in index_nodes {
@@ -9049,10 +9176,7 @@ impl<'a> Parser<'a> {
         if std::env::var("PLAIN_PRIVATE_MFA_REFRESH").as_deref() == Ok("1") {
             return vec![at(St::Eval(builtin("mfa_refresh", vec![])))];
         }
-        if std::env::var("PLAIN_EXPERIMENTAL_OIDC").as_deref() == Ok("1") {
-            vec![at(St::If { cond: builtin("oidc_current", vec![]), then: body(vec![]),
-                             else_: RefCell::new(Some(refresh)) })]
-        } else { refresh }
+        refresh
     }
 
     /// The kind of the things in a list kept in a database: shards are shard, boxes box, entries entry.

@@ -1342,8 +1342,13 @@ Screens and taps:
     out again at the start of every screen and tap, so a role changed on an admin's screen (`show a choice "Role" of
     "admin" and "member" as the role of the account` on a screen for one account) counts at once, and a removed account
     is signed out.
-  - The opt-in native [OpenID Connect preview](docs/oidc-preview.md) uses a configured provider and a
-    separate local role binding; it does not change the ordinary password-account rules or 2026 syntax.
+  - `the app has accounts, signing in with "Google", "GitHub" and "Acme" at "https://login.acme.com".` lets people come in
+    with an account they have elsewhere (after the roles, before the database). Google, GitHub and GitLab are known by
+    name; any other service needs its OpenID Connect issuer address. `signing in only with …` leaves passwords and the
+    "Sign up" screen out. Each needs its client ID and secret in the environment (`GOOGLE_CLIENT_ID`,
+    `GOOGLE_CLIENT_SECRET`) and the callback address `/sign-in/google/back`. A person is known by their ID there, only a
+    confirmed email makes an account, and an account that has that email already is never opened by it: its owner signs in
+    and connects the service. [Signing in with Google, GitHub and others](docs/sign-in.md) has the details.
   - The first account gets the first role named; every later one gets the last (without roles every account is a
     "member"). Emails are kept trimmed and in lowercase; a password needs 8 to 200 letters and only its hash is kept
     (PBKDF2-SHA256, 600 000 rounds, a random salt). A wrong email and a wrong password get the same message after the
@@ -1367,7 +1372,7 @@ Screens and taps:
   It uses `SMTP_URL` and `SMTP_FROM` as usual. Registration only reserves an email; the confirmation
   form chooses its first password. Until confirmation, nobody can sign in to that account. The first
   confirmed account gets the first configured role. This opt-in is for an in-memory app with no stored
-  lists or memory persistence. It cannot be combined with OIDC, owner-bound or workspace record routes, or WebSocket rooms.
+  lists or memory persistence. It cannot be combined with `signing in with …`, owner-bound or workspace record routes, or WebSocket rooms.
   Reserve account/identity state for the built-in rules; use the ordinary sign-in/role guards.
   - **Send confirmation** issues a confirmation link for an unconfirmed address (valid 24 hours).
     **Send reset** issues a reset link for a confirmed address (valid 15 minutes). Both use the same generic
@@ -1888,7 +1893,7 @@ role or legacy routes. A read-only card omits the edit form.
 This mode is one bounded literal in-memory collection with one editable text field. It does not
 alter stock account signup, provision user accounts, transfer identities, migrate database rows, or
 isolate arbitrary custom handlers, storage, WebSockets or deployment-wide operational metrics.
-It cannot be combined with the shared PostgreSQL app memory or OIDC previews.
+It cannot be combined with the shared PostgreSQL app memory.
 
 #### Durable workspace statuses with a shared local Redis cache
 
@@ -2075,7 +2080,7 @@ the app declares a unique index for "orders" on "organization" and "number".
   in one transaction (one for each database file). If the database refuses, the rule's changes in memory are taken
   back before another rule can see them. Other effects, including authored SQL, files, and network calls, are **not**
   undone. Indexes are not combined with owned record routes (including workspaces and their caches), mutable
-  generated resources, checked POST rules, or the OIDC preview.
+  generated resources or checked POST rules.
   Declaring an index does not share SQLite app memory across processes.
 
 See [the orders app](examples/database_indexes/orders.eng) for a complete example.

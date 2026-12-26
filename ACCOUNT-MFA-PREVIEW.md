@@ -41,6 +41,6 @@ before removing a passkey. If all authenticators and the recovery code are lost,
 there is no password-only recovery.
 
 This is a single-server preview. It is not a stock-account migration, and does
-not combine with OIDC, shared PostgreSQL memory, uploads, live events, or
+not combine with other ways to sign in, shared PostgreSQL memory, uploads, live events, or
 WebSocket rooms. Protect the state directory and its backups: the verification
 app seed is stored in the authority database.

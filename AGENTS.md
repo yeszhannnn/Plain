@@ -600,6 +600,10 @@ that's all.
   and buttons (a guarded button is shown only to those who may tap it). `show a password box "Password" as their
   password` hides what is typed. Built-in sign-ins log their result and temporarily lock an account after
   five attempts in five minutes.
+- `the app has accounts, signing in with "Google" and "GitHub".` adds "Continue with Google" next to the password (`signing in
+  only with "Google"`: no passwords). Another OpenID Connect service is named with its address: `with "Acme" at
+  "https://login.acme.com"`. Roles go before it, `in the database "app.db"` after it. The person sets `GOOGLE_CLIENT_ID` and
+  `GOOGLE_CLIENT_SECRET` in the environment and registers `/sign-in/google/back`: see `docs/sign-in.md`.
 - Layout: a phone gets one column and a bar at the bottom; a computer gets a sidebar (with the app's name) and a wider
   page (`the app uses the full width.` to fill it). Arrange parts with `side by side … that's all.` (a row of tiles)
   and `in two columns … that's all.` (`three`, `four`); a group on one line takes a comma.
@@ -792,11 +796,6 @@ Timeout and TTL are whole milliseconds. Read returns text or nothing; use `defau
 An optional final password can come from the environment. Use an absolute socket path or
 `127.0.0.1:PORT`. Errors have kind `redis`; a timeout does not prove that a write was not applied.
 
-For native OIDC preview work, see [the loopback provider test and
-deployment settings](docs/oidc-preview.md). Keep provider identities separate
-from password accounts and never expose provider credentials in fixtures,
-logs, or authored Plain.
-
 For multiple equivalent native Linux instances, use one dedicated PostgreSQL database and the
 same literal URI for the kept lists and the memory sentence.
 See [the shared app preview](SHARED-POSTGRESQL-APP.md). Do not use it as an arbitrary SQL or external-effect transaction.
@@ -808,7 +807,7 @@ Carry the last sort value and unique _id together.
 On HTTPS opt in using `the app has accounts with email links.` and configure the trusted
 `PLAIN_PUBLIC_ORIGIN`, `SMTP_URL` and `SMTP_FROM`. Use the generated Email links screen.
 Confirmation links last 24 hours, reset links 15 minutes, and opening a link only stages it.
-The confirmation form chooses the initial password, never the signup requester. This opt-in uses only in-memory accounts; do not mix it with persistence, OIDC, owned/workspace records, or WebSocket rooms.
+The confirmation form chooses the initial password, never the signup requester. This opt-in uses only in-memory accounts; do not mix it with persistence, `signing in with …`, owned/workspace records, or WebSocket rooms.
 The CSRF-protected confirmation/password tap consumes the purpose-bound link. Never log bearer
 tokens or attach a real mailbox during tests. Keep ordinary accounts unchanged unless opting in.
 

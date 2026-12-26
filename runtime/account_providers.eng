@@ -1,0 +1,78 @@
+Note: what "the app has accounts, signing in with ..." adds to accounts.eng: these two rules for each provider,
+Note: and after them the one at "/sign-in/done". The words signinaddress, signinperson and siteorigin are read only here.
+
+when someone opens "/sign-in/{slug}"
+  set their signnote to "".
+  set their signname to "{name}".
+  set their signstate to linknonce.
+  set their signnonce to linknonce.
+  set their signverifier to linknonce.
+  set their signgoal to signinaddress ("{name}", "{issuer}", (siteorigin and "/sign-in/{slug}/back") joined together, their signstate, their signnonce and their signverifier).
+  if their signgoal is ""
+    set their signstate to "".
+    set their signnote to "Signing in with {name} doesn't work right now. Try again later.".
+    go to "/sign-in".
+  otherwise go to their signgoal.
+that's all.
+
+when someone opens "/sign-in/{slug}/back"
+  set their signid to "".
+  set their signmail to "".
+  if their signstate is not "" and the form field "state" is their signstate
+    set their signstate to "".
+    set their signgoal to signinperson ("{name}", "{issuer}", (siteorigin and "/sign-in/{slug}/back") joined together, the form field "code", their signnonce and their signverifier).
+    if their signgoal is not ""
+      set their signid to item 1 of (their signgoal split by "\n").
+      set their signmail to item 2 of (their signgoal split by "\n").
+    that's all.
+  that's all.
+  if their signid is ""
+    set their signnote to "You are not signed in: signing in with {name} was not finished.".
+    go to "/sign-in".
+  otherwise go to "/sign-in/done".
+that's all.
+
+when someone opens "/sign-in/done"
+  Note: the accounts are changed here, apart from the requests to the provider, so nobody waits for those.
+  set their found to 0.
+  if their signid is "", set their found to 3.
+  otherwise
+    for every account in the accounts where the identity of account contains their signid
+      if their email is "" or their email is the email of account
+        set their found to 1.
+        set their email to the email of account.
+        set their role to the role of account.
+      otherwise set their found to 2.
+    that's all.
+  that's all.
+  if their found is 2, set their signnote to "That account of yours at" and then their signname and then "belongs to another account here.".
+  if their found is 0 and their email is not ""
+    for every account in the accounts where the email of account is their email
+      add their signid to the identity of account.
+    that's all.
+    set their found to 3.
+    set their signnote to "Now you can also sign in with" and then their signname and then ".".
+  that's all.
+  if their found is 0 and their signmail is ""
+    set their found to 3.
+    set their signnote to "Your account at" and then their signname and then "has no confirmed email address, and an account here needs one.".
+  that's all.
+  if their found is 0 and (every account in the accounts where the email of account is their signmail) is not empty
+    set their found to 3.
+    set their signnote to "There is already an account with the email of your account at" and then their signname and then ". Sign in the way you did before, then connect" and then their signname and then "on this screen.".
+  that's all.
+  if their found is 0
+    set their role to "{role}".
+    if the accounts are empty, set their role to "{first role}".
+    add a new account with email their signmail, password hash "", role their role and identity their signid to the accounts.
+    set their email to their signmail.
+    set their found to 1.
+  that's all.
+  set their signid to "".
+  if their found is 1
+    start a new visit.
+    if their destination is "", set their destination to "/".
+    go to their destination.
+    set their destination to "".
+  otherwise go to "/sign-in".
+that's all.

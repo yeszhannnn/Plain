@@ -1128,6 +1128,11 @@ class Parser:
         if self.file == "accounts.eng" and not res:
             if t.value in ("linknonce", "accountlinkorigin"):
                 return [(Builtin("link_nonce" if t.value == "linknonce" else "account_link_origin", []), i + 1)]
+            if t.value == "siteorigin":
+                return [(Builtin("site_origin", []), i + 1)]
+            if t.value in ("signinaddress", "signinperson"):
+                return [(Builtin("signin_address" if t.value == "signinaddress" else "signin_person", [x]), j)
+                        for x, j in self.tight(toks, i + 1)]
             if t.value in ("linkdigest", "linkstage"):
                 return [(Builtin("link_digest" if t.value == "linkdigest" else "link_stage", [x]), j) for x, j in self.tight(toks, i + 1)]
         if t.value == "new" and nxt is not None and nxt.kind == "WORD" and nxt.value in self.kinds.by_name:
@@ -2743,12 +2748,46 @@ def accounts_source(text):
     if not re.match(r'\s*the\s+app\s+has\s+accounts\b', text, re.IGNORECASE):
         return None
     head = re.split(r'\bin\s+(?:the|a|an)\s+database\b', text, maxsplit=1, flags=re.IGNORECASE)[0]
-    roles = re.findall(r'"((?:[^"\\]|\\.)*)"', head) or ["member"]
+    words = re.findall(r'"(?:[^"\\]|\\.)*"|\w+', head)
+    low = [w.lower() for w in words]
+    by = next((i for i in range(len(low) - 1) if low[i:i + 2] == ["signing", "in"]), len(low))
+    roles = [w[1:-1] for w in words[:by] if w[0] == '"'] or ["member"]
     linked = re.match(r'\s*the\s+app\s+has\s+accounts\s+with\s+email\s+links\b', text, re.IGNORECASE)
     template = os.path.join(os.path.dirname(ACCOUNTS_FILE), "account_email_links.eng") if linked else ACCOUNTS_FILE
     with open(template, encoding="utf-8") as f:
         src = f.read()
+    if by < len(words) and not linked:
+        src = with_providers(src, words[by + 2:])
     return src.replace("{first role}", roles[0]).replace("{role}", roles[-1]).replace("{unknown}", UNKNOWN_HASH)
+
+
+def with_providers(src, words):
+    """accounts.eng for an app whose accounts sign in with Google, GitHub or others too (runtime/account_providers.eng);
+    words: what follows "signing in". A wrong sentence is refused where it is read (app.py)."""
+    from .signin import KNOWN, slug
+    found = []
+    for i, w in enumerate(words):
+        if w[0] == '"' and (i == 0 or words[i - 1].lower() != "at"):
+            at = words[i + 2][1:-1] if words[i + 1:i + 2] and words[i + 1].lower() == "at" and len(words) > i + 2 else None
+            found.append((w[1:-1], slug(w[1:-1]), at or KNOWN.get(slug(w[1:-1]), "")))
+    with open(os.path.join(os.path.dirname(ACCOUNTS_FILE), "account_providers.eng"), encoding="utf-8") as f:
+        each, done = f.read().split('when someone opens "/sign-in/done"')
+    links = "".join(f'    show a link "Continue with {name}" to "/sign-in/{key}".\n' for name, key, _ in found)
+    connect = "".join(f'    show a link "Connect {name}" to "/sign-in/{key}".\n' for name, key, _ in found)
+    if words and words[0].lower() == "only":        # no passwords: their boxes, their screen and their taps go
+        a, b = src.index('    show a text box "Email" as their login'), src.index("  that's all.\nthat's all.\n\non the \"Sign up\"")
+        c, d = src.index('on the "Sign up" screen'), src.index('when someone taps "Sign out"')
+        src = src[:a] + src[b:c] + src[d:]
+    src = src.replace("a password hash and a role.", "a password hash, a role and an identity.")
+    src = src.replace('  show a heading "Sign in".\n', '  show a heading "Sign in".\n  if their signnote is not ""\n'
+                      '    say their signnote.\n    set their signnote to "".\n  that\'s all.\n')
+    src = src.replace('    show a button "Sign out".\n', connect + '    show a button "Sign out".\n')
+    if '    show a link "Create an account"' in src:
+        src = src.replace('    show a link "Create an account"', links + '    show a link "Create an account"')
+    else:
+        src = src.replace("  otherwise\n  that's all.\n", "  otherwise\n" + links + "  that's all.\n", 1)
+    return src + "\n" + "\n".join(each.replace("{name}", name).replace("{slug}", key).replace("{issuer}", at)
+                                  for name, key, at in found) + 'when someone opens "/sign-in/done"' + done
 
 
 def load_sentences(src, file, seen, lx, main=None, url=None, modules=None, *, authored_through=None, mock=None, named_entry=False):

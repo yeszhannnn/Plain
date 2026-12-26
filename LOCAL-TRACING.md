@@ -35,8 +35,8 @@ This is a local preview, not an arbitrary OTLP service exporter, a sampler, or p
 experimental native HTTP reactor or specialized suspended job modes. The authored Dispatch integration
 test uses a local invoice consumer, real authenticated assignment, SQLite, and a new queue worker.
 
-The preview does not add instrumentation to the Redis/shared-memory coordinator, OIDC transport,
-or uploaded-object storage. Account and workspace protections remain unchanged. PostgreSQL and
+The preview does not add instrumentation to the Redis/shared-memory coordinator, signing in with other
+services, or uploaded-object storage. Account and workspace protections remain unchanged. PostgreSQL and
 mixed deployment compositions are not covered by this acceptance test.
 
 Slow-query logging is independent: `PLAIN_SLOW_QUERY_MS` emits a thresholded,

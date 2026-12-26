@@ -315,16 +315,6 @@ fn main() {
         println!("{}", USAGE);
         exit(2);
     }
-    let oidc = std::env::var("PLAIN_EXPERIMENTAL_OIDC").unwrap_or_else(|_| "0".into());
-    if oidc != "0" && oidc != "1" {
-        eprintln!("PLAIN_EXPERIMENTAL_OIDC must be 0 or 1.");
-        exit(2);
-    }
-    if oidc == "1" && (!matches!(args[0].as_str(), "ir" | "build")
-        || args[2..].iter().any(|arg| arg == "--incremental" || arg == "--target")) {
-        eprintln!("The OIDC preview uses native ir or build without --incremental or --target.");
-        exit(2);
-    }
     let incremental = matches!(args[0].as_str(), "check" | "build")
         && args[2..].iter().any(|a| a == "--incremental");
     let all_type_errors = args[0] == "check" && args[2..].iter().any(|a| a == "--all-type-errors");

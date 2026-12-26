@@ -139,7 +139,7 @@ class AccountLinks(unittest.TestCase):
                      "cannot be combined with WebSocket rooms.",{}),
                     (src.read_text()+'set their authversion to 0.\n',
                      "reserve account and session identity state.",{}),
-                    (src.read_text(),"cannot be combined with the OIDC preview.",{"PLAIN_EXPERIMENTAL_OIDC":"1"}),
+                    (src.read_text().replace("with email links.","with email links, signing in with \"Google\"."),"can't have other ways to sign in yet",{}),
                 ]
                 for text, reason, variant in conditions:
                     bad=root/"negative.eng"

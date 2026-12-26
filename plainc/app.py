@@ -106,7 +106,7 @@ def ink_for(hex6):
 def new_app():
     return {"name": "", "theme": "light", "accent": "#3b82f6", "ink": "#ffffff", "style": "", "component script": "", "nav": [], "line": 0,
             "wide": False, "tables": 0, "badges": {}, "cards": "", "layout": "", "corners": "", "font": "", "nav icons": {},
-            "keeps": {}, "stored": {}, "accounts": None, "email links": False, "only": []}
+            "keeps": {}, "stored": {}, "accounts": None, "email links": False, "providers": [], "only": []}
 
 
 def heading_of(words):
@@ -219,14 +219,18 @@ def app_sentence(p, toks):
         from .parser import USER, Tok
         kept, rest, file = [], toks[2:], None
         at = next((i for i in range(len(rest) - 1, 0, -1) if is_word(rest[i], "in")), None)
-        if at is not None and is_word(rest[at + 1], "database"):      # the app keeps shards in the database "ops.db"
+        if at is not None and is_word(rest[at + 1] if at + 1 < len(rest) else None, "database"):      # the app keeps shards in the database "ops.db"
             where = rest[at + 2:]
             if len(where) > 1 or (where and where[0].kind != "STR"):
                 p.err('Write it like: the app keeps shards in the database "ops.db" (or: in a database).')
             file = where[0].value if where else "app.db"
-            rest = rest[:at]
+            rest = rest[:at - 1] if rest[at - 1].kind == "COMMA" else rest[:at]
         if accounts:                       # the app has accounts with the roles "admin" and "member"
             how = 'Write it like: the app has accounts, or: the app has accounts with the roles "admin" and "member".'
+            by = next((i for i in range(len(rest) - 1) if is_word(rest[i], "signing") and is_word(rest[i + 1], "in")), None)
+            if by is not None:                 # , signing in with "Google" and "Acme" at "https://login.acme.com"
+                app["providers"] = providers(p, rest[by + 2:])
+                rest = rest[:by - 1] if rest[by - 1].kind == "COMMA" else rest[:by]
             email_links = len(rest) >= 4 and all(is_word(t, word) for t, word in zip(rest[1:4], ("with", "email", "links")))
             if email_links:
                 rest = rest[:1] + rest[4:]
@@ -244,6 +248,8 @@ def app_sentence(p, toks):
                 p.err("The app has accounts once: keep one of these sentences.")
             app["accounts"] = roles or ["member"]
             app["email links"] = email_links
+            if email_links and app["providers"]:
+                p.err("An app with email links can't have other ways to sign in yet.")
             rest = rest[:1]
         for part in split_top(rest, ("COMMA", "AND")):
             if not part or any(t.kind != "WORD" or t.value.startswith(USER) for t in part):
@@ -469,6 +475,33 @@ def record_screen(p, toks):
     items = p.one_expr(toks[j + 1:by], f"the list the {thing} is in")
     rec = p.define(Tok("WORD", toks[4].value, toks[4].text))
     return Builtin("app_screen", [Text(name), rec, items, Text(names[0][0])])
+
+
+def providers(p, toks):
+    """with "Google", "GitHub" and "Acme" at "https://login.acme.com" (or: only with ...): who else can sign someone in."""
+    from .parser import split_top
+    from .signin import KNOWN, safe_address, slug
+    how = 'Write it like: the app has accounts, signing in with "Google" and "GitHub".'
+    if toks and is_word_tok(toks[0], "only"):
+        toks = toks[1:]
+    if not toks or not is_word_tok(toks[0], "with"):
+        p.err(how)
+    found = {}
+    for part in split_top(toks[1:], ("COMMA", "AND")):
+        if len(part) not in (1, 3) or any(t.kind != "STR" for t in part[::2]) or (len(part) == 3 and not is_word_tok(part[1], "at")):
+            p.err(how)
+        name = part[0].value
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9 ]{0,39}", name) or not slug(name) or slug(name) == "done":
+            p.err("The name of a way to sign in has letters, digits and spaces, like \"Google\" or \"Acme Login\".")
+        if len(part) == 1 and slug(name) not in KNOWN:
+            p.err(f'Say where "{name}" signs people in, like: with "{name}" at "https://login.example.com". '
+                  f'Google, GitHub and GitLab need no address.')
+        if len(part) == 3 and not (safe_address(part[2].value) and re.fullmatch(r"[A-Za-z0-9:/._~%-]+", part[2].value)):
+            p.err("The address of a way to sign in is its issuer, like \"https://login.example.com\".")
+        if slug(name) in found:
+            p.err(f'"{name}" is named twice.')
+        found[slug(name)] = name
+    return list(found.values())
 
 
 def is_word_tok(tok, *words):
@@ -1076,8 +1109,6 @@ def lower(root, p):
     if app["email links"]:
         from .core import Persist
         marker = next((s for s in root if isinstance(s, Eval) and is_app_marker(s.expr,"app_keeps")), root[0])
-        if os.environ.get("PLAIN_EXPERIMENTAL_OIDC") == "1":
-            fail("Email links cannot be combined with the OIDC preview.",marker)
         if owned_declarations:
             fail("Email links cannot be combined with owned or workspace records.",owned_declarations[0])
         room = next((s for s in root if isinstance(s, Eval) and is_app_marker(s.expr, "app_socket")), None)
@@ -1096,8 +1127,6 @@ def lower(root, p):
         fail("Declare at most one owned record collection per app.", owned_declarations[1])
     if owned_declarations:
         marker = owned_declarations[0]
-        if os.environ.get("PLAIN_EXPERIMENTAL_OIDC") == "1":
-            fail("OIDC preview cannot be combined with email-owned records.", marker)
         _, name, key, owner, edit, role, *ws = [a.value for a in marker.expr.args]
         tenant, grants = ws if ws else ("","")
         if (app["accounts"] is None or (role and role not in app["accounts"])
@@ -1174,10 +1203,8 @@ def lower(root, p):
     indexes = {}
     protect_unique = False
     if index_nodes:
-        if (any(is_app_marker(s.expr, "app_owned") or is_app_marker(s.expr, "app_rest") or is_app_marker(s.expr, "app_typed") for s in apis)
-                or os.environ.get("PLAIN_EXPERIMENTAL_OIDC") == "1"):
-            fail("Model indexes are not combined with owned routes, mutable resources, "
-                 "or the OIDC preview.", index_nodes[0])
+        if (any(is_app_marker(s.expr, "app_owned") or is_app_marker(s.expr, "app_rest") or is_app_marker(s.expr, "app_typed") for s in apis)):
+            fail("Model indexes are not combined with owned routes or mutable resources.", index_nodes[0])
     for node in index_nodes:
         name, unique, *fields = [x.value for x in node.expr.args]
         if name not in stored:
@@ -1382,8 +1409,6 @@ def lower(root, p):
                If(Cmp("==", seen, Num(0)), [Assign(email(), Text("")), Assign(role(), Text(""))])]
         if os.environ.get("PLAIN_PRIVATE_MFA_REFRESH") == "1":
             out = [Eval(Builtin("mfa_refresh", []))]
-        elif os.environ.get("PLAIN_EXPERIMENTAL_OIDC") == "1":
-            out = [If(Builtin("oidc_current", []), [], out)]
         for st in walk_stmts(out):
             st.line, st.file = s.line, s.file
         return out

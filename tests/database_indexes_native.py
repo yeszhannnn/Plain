@@ -105,13 +105,6 @@ def check_fixture(clis, work):
         a, b = (command(cli, "check", source, work, "--json") for cli in clis)
         assert (a.returncode, a.stdout, a.stderr) == (b.returncode, b.stdout, b.stderr), (label, a, b)
         assert a.returncode != 0 and json.loads(a.stdout)["line"] == 4, (label, a)
-    for switch in ("PLAIN_EXPERIMENTAL_OIDC",):
-        # OIDC admits only the native IR/build front door; `check` would reject
-        # the OIDC flag independently of the index declaration.
-        data = [command(cli, "ir", SOURCE, work, env=dict(ENV, **{switch: "1"})) for cli in clis]
-        a, b = data
-        assert a.returncode and (a.returncode, a.stdout, a.stderr) == (b.returncode, b.stdout, b.stderr), data
-        assert "not combined" in a.stdout + a.stderr, data
     checked = work / "checked-with-index.eng"
     checked.write_text(SOURCE.read_text(encoding="utf-8") +
                        '\nThe app checks "/api/orders" with path "" query "" and body "order".\n')

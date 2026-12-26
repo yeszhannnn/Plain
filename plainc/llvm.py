@@ -771,9 +771,9 @@ class Gen:
             return self.call("i64", "pl_db_keep_all", f"ptr {lists}")
         vs = [self.expr(a, n != "length") for a in e.args]
         a, at = (vs[0], ts[0]) if vs else (None, None)
-        if n in ("link_nonce", "link_digest", "link_stage", "account_link_origin"):
+        if n in ("link_nonce", "link_digest", "link_stage", "account_link_origin", "site_origin", "signin_address", "signin_person"):
             name = "pl_" + n
-            arg = "ptr" if n in ("link_digest", "link_stage") else ""
+            arg = "ptr" if n in ("link_digest", "link_stage", "signin_address", "signin_person") else ""
             self.cdecls[name] = f"declare ptr @{name}({arg})"
             return self.call("ptr", name, f"ptr {a}" if arg else "")
         if n in ("buffer_read_int", "buffer_read_float", "buffer_write_int", "buffer_write_float"):
@@ -977,9 +977,6 @@ class Gen:
             self.cdecls["pl_mfa_refresh"] = "declare i64 @pl_mfa_refresh(i32, i32)"
             slots = f"i32 {self.users['their.email']}, i32 {self.users['their.role']}"
             return self.call("i64", "pl_mfa_refresh", slots)
-        if n == "oidc_current":
-            self.cdecls["pl_oidc_current"] = "declare i32 @pl_oidc_current()"
-            return self.truthy("pl_oidc_current", "")
         if n == "web_is":
             return self.truthy("pl_web_is", f"ptr {vs[0]}, ptr {vs[1]}")
         if n in ("body_form_valid", "body_form_has", "body_form_value"):
@@ -1846,12 +1843,6 @@ class Gen:
         for k, job in enumerate(s for s in self.prog if is_job(s)):
             every, at, weekday = job_timing(job.cond)
             self.f.emit(f"call void @pl_schedule(i64 {every}, i32 {at}, i32 {weekday}, ptr @pl.every.{k})")
-        if os.environ.get("PLAIN_EXPERIMENTAL_OIDC") == "1":
-            with open(os.path.join(RUNTIME_DIR, "oidc_worker.py"), encoding="utf-8") as worker:
-                source = self.string(worker.read())
-            self.cdecls["pl_enable_oidc"] = "declare void @pl_enable_oidc(ptr, i32, i32)"
-            self.call("void", "pl_enable_oidc",
-                      f"ptr {source}, i32 {self.users['their.email']}, i32 {self.users['their.role']}")
         if os.environ.get("PLAIN_PRIVATE_MFA_REFRESH") == "1":
             self.cdecls["pl_mfa_enable"] = "declare void @pl_mfa_enable()"
             self.call("void", "pl_mfa_enable", "")
@@ -1938,14 +1929,6 @@ class Gen:
         f.start(stop)
 
     def module(self, *, ownership=None):
-        if os.environ.get("PLAIN_EXPERIMENTAL_OIDC") == "1" and (
-                not sys.platform.startswith("linux") or not is_web(self.prog)
-                or not any(isinstance(s, Handler) and s.file == "accounts.eng" for s in self.prog)
-                or not {"their.email", "their.role"} <= self.users.keys()):
-            raise EngError("The OIDC preview needs a native Linux app with accounts.", 0, self.file)
-        if os.environ.get("PLAIN_EXPERIMENTAL_OIDC") == "1" and any(
-                isinstance(s, Persist) for s in walk_stmts(self.prog)):
-            raise EngError("The OIDC preview does not support remember everything.", 0, self.file)
         if self.cpu_physical_probe:
             if not self.cpu:
                 raise ValueError("Physical probe requires statement instrumentation")
@@ -2398,7 +2381,7 @@ def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli
         ll = os.path.join(d, "out.ll")
         with open(ll, "w", encoding="utf-8") as f:
             f.write(ir)
-        net = any(call in ir for call in ("call ptr @pl_fetch", "call ptr @pl_post", "call void @pl_email("))
+        net = any(call in ir for call in ("call ptr @pl_fetch", "call ptr @pl_post", "call void @pl_email(", "call ptr @pl_signin_"))
         web = is_web(prog)
         workspace = "call ptr @pl_workspace_acl(" in ir
         db = workspace or "call ptr @pl_db_page(" in ir or "call ptr @pl_db_query_at(" in ir or "call ptr @pl_db_rows(" in ir

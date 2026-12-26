@@ -949,6 +949,14 @@ class Interpreter:
             if self.public_origin and not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", self.public_origin):
                 self.fail_as("https", "PLAIN_PUBLIC_ORIGIN must be an HTTPS origin.")
             return 0
+        if n in ("signin_address", "signin_person"):
+            from . import signin
+            return signin.run(n, a)
+        if n == "site_origin":
+            origin = os.environ.get("PLAIN_PUBLIC_ORIGIN", "")
+            if origin and not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", origin):
+                self.fail_as("https", "PLAIN_PUBLIC_ORIGIN must be an HTTPS origin.")
+            return origin or self.site_origin
         if n == "link_nonce":
             return secrets.token_hex(32)
         if n in ("link_digest", "link_stage"):
@@ -2149,6 +2157,7 @@ class Interpreter:
         for job in jobs:
             job.start()
         scheme = "https" if tls else "http"
+        self.site_origin = f"{scheme}://localhost:{server.server_address[1]}"
         print(f"The site is running at {scheme}://localhost:{server.server_address[1]}", file=sys.stderr, flush=True)
         server.timeout = 0.2
         try:

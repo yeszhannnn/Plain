@@ -66,6 +66,7 @@ static int active_connections;
 static unsigned char csrf_key[32];
 static SSL_CTX *tls_context;
 static int loopback_only;
+static char site_origin[40];
 static const char *redirect_origin;
 static char default_origin[64];
 
@@ -154,7 +155,7 @@ typedef struct {
     int reading_form;
     int account_link_referrer;
     Upload uploads[64];
-    int upload_count, bad_upload, oidc_response;
+    int upload_count, bad_upload;
     char **keys, **vals;         /* form fields, from the query, the body and the path */
     List *strict_form;           /* lazily parsed body-only pairs, for opted-in generated forms */
     int strict_form_state;      /* 0 unread, 1 valid, -1 malformed */
@@ -345,6 +346,29 @@ void pl_enable_uploads(void) {
     uploads_enabled = 1;
 }
 
+/* PLAIN_PUBLIC_ORIGIN: where visitors reach the site, or NULL. */
+static const char *public_origin(void) {
+    const char *origin = getenv("PLAIN_PUBLIC_ORIGIN");
+    if (!origin || !*origin) return NULL;
+    if (strncmp(origin, "https://", 8) || !origin[8]) pl_fail_kind("https", "PLAIN_PUBLIC_ORIGIN must be an HTTPS origin.");
+    const char *p = origin + 8;
+    size_t host = strspn(p, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-");
+    p += host;
+    if (*p == ':') {
+        size_t digits = strspn(++p, "0123456789");
+        if (!digits || digits > 5) pl_fail_kind("https", "PLAIN_PUBLIC_ORIGIN must be an HTTPS origin.");
+        p += digits;
+    }
+    if (!host || *p) pl_fail_kind("https", "PLAIN_PUBLIC_ORIGIN must be an HTTPS origin.");
+    return origin;
+}
+
+/* Never taken from a request: its Host is whatever the visitor sent. */
+const char *pl_site_origin(void) {
+    const char *origin = public_origin();
+    return origin ? origin : site_origin;
+}
+
 void pl_enable_https(const char *cert, const char *key) {
     if (!pl_load_tls()) pl_fail_kind("https", "HTTPS needs the OpenSSL shared library.");
     tls_context = pl_tls.ctx_new(pl_tls.server_method());
@@ -352,20 +376,8 @@ void pl_enable_https(const char *cert, const char *key) {
         !pl_tls.certificate(tls_context, cert) || !pl_tls.private_key(tls_context, key, 1) ||
         !pl_tls.check_key(tls_context))
         pl_fail_kind("https", "I couldn't load the HTTPS certificate and key.");
-    const char *origin = getenv("PLAIN_PUBLIC_ORIGIN");
-    if (origin && *origin) {
-        if (strncmp(origin, "https://", 8) || !origin[8]) pl_fail_kind("https", "PLAIN_PUBLIC_ORIGIN must be an HTTPS origin.");
-        const char *p = origin + 8;
-        size_t host = strspn(p, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-");
-        p += host;
-        if (*p == ':') {
-            size_t digits = strspn(++p, "0123456789");
-            if (!digits || digits > 5) pl_fail_kind("https", "PLAIN_PUBLIC_ORIGIN must be an HTTPS origin.");
-            p += digits;
-        }
-        if (!host || *p) pl_fail_kind("https", "PLAIN_PUBLIC_ORIGIN must be an HTTPS origin.");
-        redirect_origin = pl_strdup(origin);
-    }
+    const char *origin = public_origin();
+    if (origin) redirect_origin = pl_strdup(origin);
 }
 
 static int serve_upload(void) {
@@ -912,6 +924,7 @@ void pl_web_start(int n, const char **names, const char **descs) {
         exit(1);
     }
     snprintf(default_origin, sizeof default_origin, "https://localhost:%d", (int)actual_port);
+    snprintf(site_origin, sizeof site_origin, "%s://localhost:%d", tls_context ? "https" : "http", (int)actual_port);
     pl_socket_configure_sigpipe(tls_context != NULL);
     fprintf(stderr, "The site is running at %s://localhost:%d\n", tls_context ? "https" : "http", (int)actual_port);
 }
@@ -1295,8 +1308,6 @@ static const char *content_type(const char *body) {
 }
 
 static const char api_json_type[] = "application/json; charset=utf-8";
-#define PL_WS_OIDC_CONFIGURED() ws_oidc_configured()
-static int ws_oidc_configured(void);
 #include "websocket_room.h"
 
 char *pl_link_digest(const char *token);
@@ -1449,7 +1460,7 @@ static void respond(void) {
     snprintf(line, sizeof line, "HTTP/1.1 %d %s\r\n", status, reason);
     buf_puts(&h, line);
     buf_puts(&h, "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n");
-    buf_puts(&h, (rq->oidc_response || rq->account_link_referrer) ? "Referrer-Policy: no-referrer\r\n" :
+    buf_puts(&h, rq->account_link_referrer ? "Referrer-Policy: no-referrer\r\n" :
              "Referrer-Policy: strict-origin-when-cross-origin\r\n");
     buf_puts(&h, "X-Frame-Options: DENY\r\n"
                  "Permissions-Policy: camera=(), microphone=(), geolocation=()\r\n"
@@ -1640,7 +1651,6 @@ static int take_request(void) {
         memset(rq->uploads, 0, sizeof rq->uploads);
         rq->upload_count = 0;
         rq->bad_upload = 0;
-        rq->oidc_response = 0;
         rq->submitted_token = "";
         rq->account_link_referrer = 0;
         rq->reading_form = 1;
@@ -1714,22 +1724,6 @@ static int may_read_metrics(void) {
     return different == 0;
 }
 
-/* Native account-app preview: bounded authorization attempts, owned by one visitor.
-   Authlib performs the OAuth exchange and OpenID verification in a short-lived helper. */
-#define OIDC_START "/__plain_oidc/start"
-#define OIDC_CALLBACK "/__plain_oidc/callback"
-#define OIDC_SLOTS 512
-static const char *oidc_source, *oidc_role;
-static int ws_oidc_configured(void) { return oidc_source != NULL; }
-static int oidc_email_slot, oidc_role_slot;
-static pthread_mutex_t oidc_mu = PTHREAD_MUTEX_INITIALIZER;
-typedef struct {
-    long long visitor;
-    double expires;
-    char state[65], nonce[65], verifier[65];
-} OidcAttempt;
-static OidcAttempt oidc_pending[OIDC_SLOTS];
-
 void *pl_user_slot(int k);
 #ifdef PL_ACCOUNT_RUNTIME
 int pl_account_app_call(const char *, char *, size_t);
@@ -1749,7 +1743,16 @@ int32_t pl_web_is(const char *, const char *);
 int32_t pl_web_csrf(void);
 int32_t pl_body_form_valid(void);
 char *pl_body_form_value(const char *);
-static void oidc_random(char out[65]);
+static void random_hex(char out[65]) {
+    unsigned char rnd[32];
+    const char hex[] = "0123456789abcdef";
+    pl_random_bytes(rnd, sizeof rnd);
+    for (size_t i = 0; i < sizeof rnd; ++i) {
+        out[2*i] = hex[rnd[i] >> 4];
+        out[2*i+1] = hex[rnd[i] & 15];
+    }
+    out[64] = 0;
+}
 
 typedef struct {
     long long visitor;
@@ -1938,7 +1941,7 @@ static int mfa_routes(void) {
             jfree(reply);
             if (!registered) { pl_signin_result(name, 0); goto done; }
         }
-        oidc_random(entry->binding);
+        random_hex(entry->binding);
         int ok = mfa_call("sign-in", name, password, entry->binding, result, sizeof result)
             && mfa_read_grant(result, entry->grant);
         pl_signin_result(name, ok);
@@ -1987,197 +1990,6 @@ int64_t pl_mfa_refresh(int email_slot, int role_slot) {
     jfree(root);
     return ok;
 }
-double pl_user_oidc_until(void);
-void pl_user_set_oidc_until(double until);
-void pl_rules_lock(int kind);
-void pl_new_visit(void);
-void pl_redirect(const char *where);
-
-#if defined(__linux__) && defined(__GLIBC_PREREQ)
-#if __GLIBC_PREREQ(2,34)
-#define PL_OIDC_NATIVE
-#endif
-#endif
-
-void pl_enable_oidc(const char *source, int email_slot, int role_slot) {
-#ifndef PL_OIDC_NATIVE
-    fputs("Plain OIDC requires Linux with glibc 2.34 or newer.\n", stderr);
-    exit(2);
-#endif
-    const char *role = getenv("PLAIN_OIDC_ROLE");
-    if (!role || !*role || strlen(role) > 128 || strpbrk(role, "\r\n")) {
-        fputs("Plain OIDC requires an explicit local role.\n", stderr);
-        exit(2);
-    }
-    oidc_email_slot = email_slot;
-    oidc_role_slot = role_slot;
-    oidc_role = role;
-    oidc_source = source;
-}
-
-static void oidc_random(char out[65]) {
-    unsigned char rnd[32];
-    const char hex[] = "0123456789abcdef";
-    pl_random_bytes(rnd, sizeof rnd);
-    for (size_t i = 0; i < sizeof rnd; ++i) {
-        out[2*i] = hex[rnd[i] >> 4];
-        out[2*i+1] = hex[rnd[i] & 15];
-    }
-    out[64] = 0;
-}
-
-static int oidc_attempt(OidcAttempt *a, const char *state) {
-    int slot = -1, free_slot = -1, found = 0;
-    double now = monotonic_seconds();
-    pthread_mutex_lock(&oidc_mu);
-    for (int i = 0; i < OIDC_SLOTS; ++i) {
-        OidcAttempt *p = &oidc_pending[i];
-        if (p->visitor && p->expires <= now) memset(p, 0, sizeof *p);
-        if (p->visitor == rq->visitor) slot = i;
-        if (!p->visitor && free_slot < 0) free_slot = i;
-    }
-    if (!state && (slot >= 0 || free_slot >= 0)) {
-        if (slot < 0) slot = free_slot;
-        *a = (OidcAttempt){ .visitor = rq->visitor, .expires = now + 300 };
-        oidc_random(a->state); oidc_random(a->nonce); oidc_random(a->verifier);
-        oidc_pending[slot] = *a;
-        found = 1;
-    } else if (state && slot >= 0 && pl_secret_eq(oidc_pending[slot].state, state)) {
-        *a = oidc_pending[slot];
-        memset(&oidc_pending[slot], 0, sizeof *a);
-        found = 1;
-    }
-    pthread_mutex_unlock(&oidc_mu);
-    return found;
-}
-
-static int oidc_helper(const OidcAttempt *a, const char *code, char out[4096]) {
-#ifdef PL_OIDC_NATIVE
-    int pair[2];
-    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair)) return 0;
-    /* File actions assume the pair does not occupy the standard descriptors. */
-    if (pair[0] < 3 || pair[1] < 3) { close(pair[0]); close(pair[1]); return 0; }
-    posix_spawn_file_actions_t acts;
-    if (posix_spawn_file_actions_init(&acts)) { close(pair[0]); close(pair[1]); return 0; }
-    pid_t pid;
-    char *const argv[] = { "python3", "-I", "-c", (char *)oidc_source, NULL };
-    extern char **environ;
-    int failed = posix_spawn_file_actions_adddup2(&acts, pair[1], 0)
-        || posix_spawn_file_actions_adddup2(&acts, pair[1], 1)
-        || posix_spawn_file_actions_addopen(&acts, 2, "/dev/null", O_WRONLY, 0)
-        || posix_spawn_file_actions_addclosefrom_np(&acts, 3)
-        || posix_spawn(&pid, "/usr/bin/python3", &acts, NULL, argv, environ);
-    posix_spawn_file_actions_destroy(&acts);
-    close(pair[1]);
-    if (failed) { close(pair[0]); return 0; }
-    char data[2304];
-    int len = snprintf(data, sizeof data, "%s\n%s\n%s\n%s\n%s\n",
-                       code ? "finish" : "start", a->state, a->nonce, a->verifier, code ? code : "");
-    if (len < 0 || (size_t)len >= sizeof data ||
-        send(pair[0], data, (size_t)len, MSG_NOSIGNAL) != len) failed = 1;
-    shutdown(pair[0], SHUT_WR);
-    const double until = monotonic_seconds() + 6;
-    size_t used = 0;
-    while (!failed) {
-        int remaining = (int)((until - monotonic_seconds()) * 1000);
-        struct pollfd p = { pair[0], POLLIN, 0 };
-        if (remaining <= 0) { failed = 1; break; }
-        int ready = poll(&p, 1, remaining);
-        if (ready < 0 && errno == EINTR) continue;
-        if (ready <= 0 || used == 4096) { failed = 1; break; }
-        ssize_t n = read(pair[0], out + used, 4096 - used);
-        if (n < 0 && errno == EINTR) continue;
-        if (n < 0) { failed = 1; break; }
-        if (!n) break;
-        used += (size_t)n;
-    }
-    close(pair[0]);
-    int st = 0;
-    pid_t r;
-    do {
-        do { r = waitpid(pid, &st, WNOHANG); } while (r < 0 && errno == EINTR);
-        if (r != 0 || failed || monotonic_seconds() >= until) break;
-        struct timespec delay = {0, 1000000};
-        nanosleep(&delay, NULL);
-    } while (1);
-    if (!r) {
-        kill(pid, SIGKILL);
-        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
-        return 0;
-    }
-    if (failed || r != pid || !WIFEXITED(st) || WEXITSTATUS(st) || used < 2 || used > 4095 || out[used-1] != '\n') return 0;
-    for (size_t i = 0; i + 1 < used; ++i)
-        if ((unsigned char)out[i] < 33 || (unsigned char)out[i] > 126) return 0;
-    out[used-1] = 0;
-    return 1;
-#else
-    (void)a; (void)code; (void)out;
-    return 0;
-#endif
-}
-
-static const char *oidc_param(const char *name, int *count) {
-    const char *v = NULL;
-    *count = 0;
-    for (int i = 0; i < nfields; ++i)
-        if (!strcmp(keys[i], name)) { ++*count; v = vals[i]; }
-    return v;
-}
-
-int32_t pl_oidc_current(void) {
-    return oidc_source && pl_user_oidc_until() > 0;
-}
-
-static void oidc_clear_session(void) {
-    *(int64_t *)pl_user_slot(oidc_email_slot) = (intptr_t)"";
-    *(int64_t *)pl_user_slot(oidc_role_slot) = (intptr_t)"";
-    pl_user_set_oidc_until(0);
-}
-
-static void oidc_expire_session(void) {
-    if (!oidc_source) return;
-    double until = pl_user_oidc_until();
-    if (until > 0 && until <= monotonic_seconds()) oidc_clear_session();
-}
-
-static void serve_oidc(void) {
-    handled = rq->oidc_response = 1;
-    forced_type = "text/plain; charset=utf-8";
-    if (strcmp(method, "GET")) { status = 405; return; }
-    if (!rq->ssl && !loopback_only) { status = 403; return; }
-    const char *email = (const char *)(intptr_t)*(int64_t *)pl_user_slot(oidc_email_slot);
-    if (email && *email) { status = 409; return; }
-    OidcAttempt a = {0};
-    char result[4096];
-    if (!strcmp(path, OIDC_START)) {
-        if (oidc_attempt(&a, NULL) && oidc_helper(&a, NULL, result)) {
-            pl_redirect(result);
-            return;
-        }
-        if (a.visitor == rq->visitor) { OidcAttempt discard; oidc_attempt(&discard, a.state); }
-        status = 503;
-        buf_puts(&page, "Sign-in provider unavailable.");
-        return;
-    }
-    int states, errors, codes;
-    const char *state = oidc_param("state", &states);
-    const char *code = oidc_param("code", &codes);
-    oidc_param("error", &errors);
-    if (states == 1 && state && strlen(state) == 64 && oidc_attempt(&a, state)
-        && !errors && codes == 1 && code && *code && strlen(code) <= 2048 && !strpbrk(code, "\r\n")
-        && oidc_helper(&a, code, result)) {
-        pl_rules_lock(1);
-        *(int64_t *)pl_user_slot(oidc_email_slot) = (intptr_t)pl_strdup(result);
-        *(int64_t *)pl_user_slot(oidc_role_slot) = (intptr_t)pl_strdup(oidc_role);
-        pl_new_visit();
-        pl_user_set_oidc_until(monotonic_seconds() + 3600);
-        pl_redirect("/");
-        return;
-    }
-    status = 403;
-    buf_puts(&page, "Sign-in was not completed.");
-}
-
 /* a rule thread: one request after another */
 static void *rule_thread(void *file) {
     pl_thread_begin(file);
@@ -2188,19 +2000,11 @@ static void *rule_thread(void *file) {
         if (pl_trace_enabled())
             pl_trace_begin(&trace, PL_TRACE_SERVER, pl_request_header("traceparent"));
         pthread_mutex_lock(&visitor_locks[rq->stripe]);
-        oidc_expire_session();
         pthread_mutex_lock(&metrics_lock);
         rules_busy++;
         pthread_mutex_unlock(&metrics_lock);
         rq->lock = -1;
-        if (oidc_source && (!strcmp(path, OIDC_START) || !strcmp(path, OIDC_CALLBACK))) {
-            serve_oidc();
-        } else if (pl_oidc_current() && !strcmp(method, "POST") &&
-                    (!strcmp(path, "/tap/sign-in") || !strcmp(path, "/tap/create-account"))) {
-            handled = 1;
-            status = 409;
-            buf_puts(&page, "Sign out before changing account.");
-        } else if (!strcmp(method, "GET") && !strcmp(path, "/health")) {
+        if (!strcmp(method, "GET") && !strcmp(path, "/health")) {
             handled = 1;
             forced_type = "text/plain; charset=utf-8";
             status = !pl_databases_healthy || pl_databases_healthy() ? 200 : 503;
@@ -2369,7 +2173,7 @@ static void *job_thread(void *arg) {
    PLAIN_WEB_EXIT_AFTER requests were answered (for tests), or for ever. */
 void pl_web_serve(void (*the_rules)(void)) {
     if (mfa_profile != !!pl_account_app_configured() ||
-        (mfa_profile && (oidc_source || uploads_enabled || shared_mode())))
+        (mfa_profile && (uploads_enabled || shared_mode())))
         pl_fail_kind("site", "The account authority profile and configuration must match.");
 #ifdef PL_ACCOUNT_RUNTIME
     if (!pl_account_app_start())
@@ -2632,7 +2436,6 @@ void pl_new_visit(void) {
         pl_random_bytes(&id, sizeof id);
         id &= 0x3FFFFFFFFFFFFFFFLL;
     }
-    if (pl_oidc_current()) oidc_clear_session();
     pl_move_user(id);
     rq->visitor = id;
     make_token();
@@ -2705,182 +2508,186 @@ static const char APP_CSS[] =
     "or-mix(in srgb,var(--accent) 25%,transparent)}button{display:block;width:100%;margin:10px 0 14px;padding:15px;"
     "font:inherit;font-weight:650;color:var(--ink);background:var(--accent-fill,var(--accent));border:0;border-radi"
     "us:var(--radius-l);cursor:pointer;transition:transform var(--fast) var(--ease),filter var(--fast) var(--ease)}"
-    "button:hover{filter:brightness(1.06)}button:active{transform:scale(.99)}button.danger{color:var(--danger);back"
-    "ground:transparent;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--danger) 55%,transparent)}button.danger:h"
-    "over{filter:none;background:color-mix(in srgb,var(--danger) 10%,transparent)}:focus-visible{outline:2px solid "
-    "var(--accent-text,var(--accent));outline-offset:2px}img{max-width:100%;border-radius:var(--radius-l);display:b"
-    "lock;margin:0 0 var(--space-3)}a.link{display:inline-block;color:var(--accent-text,var(--accent));margin:0 0 v"
-    "ar(--space-3)}.popup{position:fixed;left:50%;top:var(--space-4);transform:translateX(-50%);background:var(--ac"
-    "cent-fill,var(--accent));color:var(--ink);padding:10px 18px;border-radius:var(--radius-full);font-weight:600;b"
-    "ox-shadow:var(--shadow-2);animation:popup 3.5s forwards;z-index:3;white-space:nowrap}@keyframes popup{0%,85%{o"
-    "pacity:1}100%{opacity:0;visibility:hidden}}@view-transition{navigation:auto}main{view-transition-name:screen}."
-    "popup{view-transition-name:popup}::view-transition-old(screen){animation:screen-out 90ms var(--ease) both}::vi"
-    "ew-transition-new(screen){animation:screen-in 220ms var(--ease) both}@keyframes screen-out{to{opacity:0}}@keyf"
-    "rames screen-in{from{opacity:0;transform:translateY(8px)}}.loading{position:fixed;top:0;left:0;right:0;height:"
-    "3px;z-index:9;pointer-events:none;opacity:0;transition:opacity 240ms var(--ease) 160ms}.loading.on{opacity:1;t"
-    "ransition-delay:0s}.loading i{display:block;height:100%;background:var(--accent);transform:scaleX(0);transform"
-    "-origin:0 50%;transition:transform 150ms linear;box-shadow:0 0 10px color-mix(in srgb,var(--accent) 60%,transp"
-    "arent)}body[aria-busy=true]{cursor:progress}main[tabindex=\"-1\"]:focus,h1[tabindex=\"-1\"]:focus{outline:none}nav"
-    ".bar{position:fixed;left:0;right:0;bottom:0;z-index:2;display:flex;justify-content:center;gap:var(--space-1);b"
-    "ackground:var(--card);border-top:1px solid var(--line);padding:8px 8px calc(8px + env(safe-area-inset-bottom))"
-    "}nav.bar .brand{display:none}nav.bar a{flex:1;max-width:180px;text-align:center;padding:10px 4px;color:var(--m"
-    "uted);text-decoration:none;font-size:var(--text-s);border-radius:var(--radius-s);transition:background var(--f"
-    "ast) var(--ease),color var(--fast) var(--ease)}nav.bar a{display:flex;flex-direction:column;align-items:center"
-    ";justify-content:center;gap:3px}nav.bar a:hover{color:var(--fg)}nav.bar a.here{color:var(--accent-text,var(--a"
-    "ccent));font-weight:650;background:var(--bg)}.icon{width:1.15em;height:1.15em;flex:none;vertical-align:-.2em;f"
-    "ill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}h1>.icon,h2>.icon,.card"
-    " strong>.icon,.stat span>.icon,a.link>.icon{color:var(--accent);margin-right:.42em}h1>.icon{width:1em;height:1"
-    "em;vertical-align:-.12em}h2>.icon{width:15px;height:15px;vertical-align:-3px;stroke-width:2.25}.card>.icon{col"
-    "or:var(--accent);align-self:center}.stat span>.icon{width:18px;height:18px;vertical-align:-4px}button>.icon{wi"
-    "dth:18px;height:18px;vertical-align:-4px;margin-right:8px}nav.bar .icon{width:22px;height:22px;vertical-align:"
-    "0}.empty{display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center;color:var(--muted);pa"
-    "dding:36px var(--space-5);margin:0 0 var(--space-3);border-radius:var(--radius-l);border:1.5px dashed color-mi"
-    "x(in srgb,var(--muted) 38%,transparent)}.empty h2{display:flex;flex-direction:column;align-items:center;gap:14"
-    "px;margin:0;color:var(--fg);font-size:17px;font-weight:650;letter-spacing:-.01em;text-transform:none}.empty h2"
-    ">.icon{width:22px;height:22px;margin:0;padding:13px;box-sizing:content-box;border-radius:50%;stroke-width:2;ba"
-    "ckground:color-mix(in srgb,var(--accent) 13%,transparent)}.empty p{margin:0;max-width:42ch}.empty button,.empt"
-    "y a.link{width:auto;min-width:0;margin:12px 0 0;padding:11px 22px}.empty a.link{padding:0}.tabs{margin:0 0 var"
-    "(--space-3)}.tablist{display:flex;gap:2px;margin:0 0 var(--space-4);border-bottom:1px solid var(--line);overfl"
-    "ow-x:auto;scrollbar-width:none}.tablist button{width:auto;min-width:0;margin:0 0 -1px;padding:10px 14px;border"
-    "-radius:0;background:none;color:var(--muted);font-weight:600;white-space:nowrap;border-bottom:2px solid transp"
-    "arent;transition:color var(--fast) var(--ease),border-color var(--fast) var(--ease)}.tablist button:hover{colo"
-    "r:var(--fg);filter:none}.tablist button:active{transform:none}.tablist button[aria-selected=true]{color:var(--"
-    "fg);border-bottom-color:var(--accent)}.panel:focus-visible{outline-offset:6px;border-radius:4px}.fold{backgrou"
-    "nd:var(--card);border:1px solid var(--line);border-radius:var(--radius-l);box-shadow:var(--shadow-1);margin:0 "
-    "0 var(--space-3)}.fold summary{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:"
-    "14px var(--space-4);font-weight:650;cursor:pointer;list-style:none;border-radius:inherit}.fold summary::-webki"
-    "t-details-marker{display:none}.fold summary::after{content:\"\";width:7px;height:7px;margin-right:4px;border:sol"
-    "id var(--muted);border-width:0 2px 2px 0;transform:translateY(-2px) rotate(45deg);transition:transform var(--f"
-    "ast) var(--ease)}.fold[open] summary::after{transform:translateY(2px) rotate(-135deg)}.fold-body{padding:2px v"
-    "ar(--space-4) var(--space-4)}.fold-body>:last-child{margin-bottom:0}dialog.dialog{width:min(520px,calc(100vw -"
-    " 32px));max-height:calc(100vh - 64px);padding:var(--space-5);color:var(--fg);background:var(--card);border:1px"
-    " solid var(--line);border-radius:var(--radius-l);box-shadow:var(--shadow-2)}dialog.dialog[open]{animation:rise"
-    " var(--fast) var(--ease)}dialog.dialog::backdrop{background:rgb(0 0 0 / .45);backdrop-filter:blur(2px)}@keyfra"
-    "mes rise{from{opacity:0;transform:translateY(10px) scale(.98)}}dialog.dialog header{display:flex;align-items:c"
-    "enter;justify-content:space-between;gap:12px;margin:0 0 var(--space-4)}dialog.dialog header h2{margin:0;color:"
-    "var(--fg);font-size:18px;letter-spacing:-.01em;text-transform:none}dialog .close{display:grid;place-items:cent"
-    "er;width:36px;height:36px;min-width:0;margin:0 -8px 0 0;padding:0;color:var(--muted);background:transparent;bo"
-    "rder-radius:var(--radius-m)}dialog .close:hover{color:var(--fg);background:var(--soft);filter:none}dialog .clo"
-    "se .icon{width:18px;height:18px;vertical-align:0}dialog.ask{width:min(420px,calc(100vw - 32px))}dialog.ask p{m"
-    "argin:0 0 var(--space-5);font-size:var(--text-m);line-height:1.5}.actions{display:flex;justify-content:flex-en"
-    "d;gap:10px}.actions button{width:auto;min-width:0;margin:0;padding:11px 20px}.actions .quiet{color:var(--fg);b"
-    "ackground:var(--soft)}@media (max-width:599px){dialog.dialog{width:100%;max-width:100%;margin:auto 0 0;border-"
-    "radius:var(--radius-l) var(--radius-l) 0 0}.actions button{flex:1}}.badge{--b:var(--muted);display:inline-flex"
-    ";align-items:center;gap:6px;padding:2px 10px 2px 8px;border-radius:var(--radius-full);font-size:13px;font-weig"
-    "ht:600;line-height:20px;white-space:nowrap;color:var(--bt,color-mix(in srgb,var(--b) 72%,var(--fg)));backgroun"
-    "d:color-mix(in srgb,var(--b) 16%,transparent)}.badge::before{content:\"\";width:6px;height:6px;border-radius:50%"
-    ";background:var(--b)}.card .badge{align-self:center}form>.badge,.row>.badge,.cols>.badge,.panel>.badge,.fold-b"
-    "ody>.badge,dialog>.badge{margin:0 0 var(--space-4)}.table{margin:0 0 var(--space-4)}.table .search{margin:0 0 "
-    "var(--space-3);max-width:320px}.table .scroll{overflow-x:auto;background:var(--card);border:1px solid var(--li"
-    "ne);border-radius:var(--radius-l);box-shadow:var(--shadow-1)}.table table{width:100%;border-collapse:collapse;"
-    "font-size:15px}.table th,.table td{padding:12px var(--space-4);text-align:left;white-space:nowrap}.table th{bo"
-    "rder-bottom:1px solid var(--line);background:var(--soft);position:sticky;top:0}.table th button{all:unset;curs"
-    "or:pointer;font-size:var(--text-xs);font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--"
-    "muted)}.table th button:focus-visible{outline:2px solid var(--accent-text,var(--accent));outline-offset:4px;bo"
-    "rder-radius:4px}.table th[aria-sort] button{color:var(--fg)}.table th[aria-sort=ascending] button::after{conte"
-    "nt:\" \\2191\"}.table th[aria-sort=descending] button::after{content:\" \\2193\"}.table td{border-bottom:1px solid v"
-    "ar(--line)}.table tbody tr:last-child td{border-bottom:0}.table tbody tr:hover td{background:var(--soft)}.tabl"
-    "e tr.opens-row{position:relative;cursor:pointer}.table .row-link{color:inherit;font-weight:600;text-decoration"
-    ":none}.table .row-link::after{content:\"\";position:absolute;inset:0}.table .row-link:focus-visible{outline:0}.t"
-    "able tr.opens-row:has(.row-link:focus-visible) td{background:var(--soft)}.table tr.opens-row:has(.row-link:foc"
-    "us-visible) td:first-child{box-shadow:inset 3px 0 0 var(--accent)}.table .num{text-align:right;font-variant-nu"
-    "meric:tabular-nums}.table .none{color:var(--muted);padding:var(--space-3) var(--space-4)}body.light{--c1:#257d"
-    "e0;--c2:#f47230;--c3:#00b894;--c4:#f2a600;--c5:#ee7fac;--c6:#008a17;--c7:#6a4ce2;--c8:#ec4647}body.dark{--c1:#"
-    "338ced;--c2:#e76624;--c3:#00a888;--c4:#d28e05;--c5:#e24d8b;--c6:#0aac23;--c7:#9887ef;--c8:#eb6263}.c1{--c:var("
-    "--c1)}.c2{--c:var(--c2)}.c3{--c:var(--c3)}.c4{--c:var(--c4)}.c5{--c:var(--c5)}.c6{--c:var(--c6)}.c7{--c:var(--"
-    "c7)}.c8{--c:var(--c8)}.chart{margin:0 0 var(--space-4);padding:var(--space-5);background:var(--card);border:1p"
-    "x solid var(--line);border-radius:var(--radius-l);box-shadow:var(--shadow-1);font-size:var(--text-s)}.chart fi"
-    "gcaption{margin:0 0 var(--space-4);font-size:15px;font-weight:650;color:var(--fg)}.chart-none{margin:0;padding"
-    ":var(--space-6) 0;text-align:center;color:var(--muted)}.bars{display:grid;grid-template-columns:fit-content(40"
-    "%) minmax(0,1fr) max-content;gap:10px 14px;align-items:center}.bars>div{display:contents}.bars span:first-chil"
-    "d{color:var(--muted);overflow-wrap:anywhere}.bars .track{display:flex;height:14px;border-left:1px solid var(--"
-    "line)}.bars i{display:block;background:var(--accent);border-radius:0 4px 4px 0}.bars b{font-weight:600;text-al"
-    "ign:right;font-variant-numeric:tabular-nums}.line .plot{position:relative;height:200px;margin-top:var(--space-"
-    "4)}.line svg{display:block;width:100%;height:100%;overflow:visible}.line line{stroke:var(--line);stroke-width:"
-    "1;vector-effect:non-scaling-stroke}.line polyline{fill:none;stroke:var(--accent);stroke-width:2;stroke-linejoi"
-    "n:round;stroke-linecap:round;vector-effect:non-scaling-stroke}.line .area{fill:var(--accent);opacity:.1}.marks"
-    "{position:absolute;inset:0}.tick{position:absolute;left:0;transform:translateY(-100%);padding-bottom:2px;font-"
-    "size:var(--text-xs);line-height:1.3;color:var(--muted);font-variant-numeric:tabular-nums}.end,.hit i{position:"
-    "absolute;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;background:var(--accent);box-shadow:0 0"
-    " 0 2px var(--card)}.hit{position:absolute;top:0;bottom:0;transform:translateX(-50%)}.hit::before{content:\"\";po"
-    "sition:absolute;left:50%;top:0;bottom:0;border-left:1px solid var(--muted);opacity:.5}.hit i{left:50%;top:var("
-    "--y);z-index:1}.hit::before,.hit i,.tip{display:none}.hit:hover::before,.hit:hover i,.hit:hover .tip{display:b"
-    "lock}.tip{position:absolute;left:50%;top:var(--y);z-index:2;transform:translate(-50%,calc(-100% - 12px));paddi"
-    "ng:5px 10px;border-radius:var(--radius-s);background:var(--fg);color:var(--bg);font-size:var(--text-xs);white-"
-    "space:nowrap;pointer-events:none;box-shadow:var(--shadow-2)}.end + .hit .tip{transform:translate(-12px,calc(-1"
-    "00% - 12px))}.hit:last-child .tip{transform:translate(calc(-100% + 12px),calc(-100% - 12px))}.xs{position:rela"
-    "tive;height:18px;margin-top:var(--space-2);font-size:var(--text-xs);color:var(--muted)}.xs span{position:absol"
-    "ute;top:0;transform:translateX(-50%);white-space:nowrap}.xs span:first-child:not(:last-child){transform:none}."
-    "xs span:last-child:not(:first-child){transform:translateX(-100%)}.sr{position:absolute;width:1px;height:1px;ov"
-    "erflow:hidden;clip-path:inset(50%);white-space:nowrap}.pie{display:flex;flex-wrap:wrap;align-items:center;just"
-    "ify-content:center;gap:var(--space-4) var(--space-8)}.donut{position:relative;width:148px;height:148px;flex:no"
-    "ne}.donut svg{width:100%;height:100%;transform:rotate(-90deg)}.donut circle{fill:none;stroke:var(--c);stroke-w"
-    "idth:6}.total{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:"
-    "center;padding:0 30px;text-align:center;line-height:1.2}.total b{font-size:17px;font-weight:650}.total small{c"
-    "olor:var(--muted);font-size:var(--text-xs);margin-top:2px}.legend{flex:1 1 220px;max-width:420px;display:grid;"
-    "gap:var(--space-2);margin:0;padding:0;list-style:none}.legend li{display:grid;grid-template-columns:10px minma"
-    "x(0,1fr) auto 3.2em;gap:10px;align-items:center}.legend i{width:10px;height:10px;border-radius:3px;background:"
-    "var(--c)}.legend span{overflow-wrap:anywhere}.legend b{font-weight:600;font-variant-numeric:tabular-nums}.lege"
-    "nd small{color:var(--muted);text-align:right;font-variant-numeric:tabular-nums}body.cards-glass{background:rad"
-    "ial-gradient(60rem 40rem at 0% -10%,color-mix(in srgb,var(--accent) 28%,transparent),transparent 70%),radial-g"
-    "radient(50rem 40rem at 100% 0%,color-mix(in srgb,var(--accent) 10%,transparent),transparent 70%),var(--bg);bac"
-    "kground-attachment:fixed}.cards-glass .card,.cards-glass .stat,.cards-glass .ring,.cards-glass .chart,.cards-g"
-    "lass .table .scroll,.cards-glass .fold,.cards-glass nav.bar,.cards-glass input,.cards-glass select{background-"
-    "color:color-mix(in srgb,var(--card) 58%,transparent);border-color:color-mix(in srgb,var(--fg) 11%,transparent)"
-    ";-webkit-backdrop-filter:blur(20px) saturate(1.5);backdrop-filter:blur(20px) saturate(1.5)}.cards-glass .table"
-    " th{background:color-mix(in srgb,var(--soft) 50%,transparent)}.cards-outlined .card,.cards-outlined .stat,.car"
-    "ds-outlined .ring,.cards-outlined .chart,.cards-outlined .table .scroll,.cards-outlined .fold{background:trans"
-    "parent;box-shadow:none}.cards-flat .card,.cards-flat .stat,.cards-flat .ring,.cards-flat .chart,.cards-flat .t"
-    "able .scroll,.cards-flat .fold{background:var(--soft);border-color:transparent;box-shadow:none}body.sharp{--ra"
-    "dius-s:4px;--radius-m:6px;--radius-l:8px}.compact main{padding-top:20px}.compact h1{margin-bottom:var(--space-"
-    "3)}.compact h2{margin:20px 0 8px}.compact .card,.compact .stat{padding:10px max(0px,var(--space-4) - 2px);marg"
-    "in-bottom:8px}.compact .ring,.compact .chart{padding:var(--space-3) var(--space-4)}.compact .table th,.compact"
-    " .table td{padding:8px max(0px,var(--space-4) - 4px)}.compact input,.compact select{padding:9px 12px}.compact "
-    "label{margin-bottom:10px}.compact button{padding-top:10px;padding-bottom:10px}.compact .row{gap:var(--space-2)"
-    "}.compact .cols{gap:var(--plain-gap,var(--space-2))}.spacious h2{margin:40px 0 14px}.spacious .card,.spacious "
-    ".stat{padding:20px max(0px,var(--space-4) + 6px);margin-bottom:14px}.spacious .chart{padding:var(--space-6)}.s"
-    "pacious .table th,.spacious .table td{padding:16px max(0px,var(--space-4) + 4px)}.spacious .row{gap:var(--spac"
-    "e-6)}.spacious .cols{gap:var(--plain-gap,var(--space-6))}.row,.cols{display:grid;gap:var(--space-3);margin:0 0"
-    " var(--space-3)}.row{grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr))}.table .search[hidden]"
-    "{display:none}.cols{--plain-gap:initial;--plain-align:initial;--plain-tracks:initial;gap:var(--plain-gap,var(-"
-    "-space-3));align-items:var(--plain-align,normal);grid-template-columns:var(--plain-tracks,minmax(0,1fr))}.row>"
-    "*,.cols>*{margin:0;min-width:0}.row>.stat{flex-direction:column;align-items:flex-start;gap:2px}.row>.stat b{fo"
-    "nt-size:26px;line-height:1.2;text-align:left}.row>button{align-self:end}@media (min-width:600px){main{max-widt"
-    "h:720px;padding:36px 28px 112px}.cols-2,.cols-3,.cols-4{grid-template-columns:var(--plain-tracks,repeat(2,minm"
-    "ax(0,1fr)))}}@media (min-width:960px){body.has-nav{padding-left:var(--sidebar)}main{max-width:var(--content);p"
-    "adding:48px 48px 64px}body.wide main{max-width:none}h1{font-size:var(--text-2xl);margin-bottom:var(--space-6)}"
-    "label{max-width:var(--field)}button{width:auto;min-width:180px;padding:13px 28px}.row label,.cols label{max-wi"
-    "dth:none}.row>button,.cols>button{width:100%}.cols-3{grid-template-columns:var(--plain-tracks,repeat(3,minmax("
-    "0,1fr)))}.cols-4{grid-template-columns:var(--plain-tracks,repeat(4,minmax(0,1fr)))}.row{gap:var(--space-4)}.co"
-    "ls{gap:var(--plain-gap,var(--space-4))}nav.bar{top:0;right:auto;width:var(--sidebar);flex-direction:column;jus"
-    "tify-content:flex-start;gap:2px;padding:var(--space-6) var(--space-3);border-top:0;border-right:1px solid var("
-    "--line)}nav.bar .brand{display:block;font-size:17px;font-weight:700;letter-spacing:-.01em;color:var(--fg);padd"
-    "ing:0 14px var(--space-5)}nav.bar a{flex:none;max-width:none;text-align:left;padding:10px 14px;font-size:15px;"
-    "flex-direction:row;justify-content:flex-start;gap:11px}nav.bar .icon{width:18px;height:18px}nav.bar a.here{bac"
-    "kground:var(--soft)}}@media (prefers-reduced-motion:reduce){dialog.dialog[open]{animation:none}*,*::before,*::"
-    "after{transition-duration:1ms !important}::view-transition-group(*),::view-transition-old(*),::view-transition"
-    "-new(*){animation:none !important}}.table .windowed{max-height:min(60vh,640px);overflow-anchor:none}.table .wi"
-    "ndowed th{z-index:1}.table .windowed tbody tr[aria-rowindex]{height:52px}.table .windowed tbody td{padding-blo"
-    "ck:0}.table .windowed tbody tr[aria-hidden] td{border:0;padding:0;line-height:0}.table .windowed tbody tr[aria"
-    "-selected=true] td{background:var(--soft);box-shadow:inset 0 -3px var(--accent)}[data-record-list] ul{margin:0"
-    ";padding:0;list-style:none}[data-record-list] li:not([aria-hidden]),.list-heads{display:flex;align-items:cente"
-    "r;gap:var(--space-4);padding-inline:var(--space-4);min-width:max-content}[data-record-list] li:not([aria-hidde"
-    "n]){min-height:52px;box-shadow:inset 0 -1px var(--line)}[data-record-list] li[data-selected=true]{background:v"
-    "ar(--soft);box-shadow:inset 0 -3px var(--accent)}[data-record-list] .list-heads{position:sticky;top:0;z-index:"
-    "1;background:var(--soft);min-height:40px}[data-record-list] .list-heads button{font:inherit}[data-record-list]"
-    " [data-sort=ascending] button::after{content:\" \\2191\"}[data-record-list] [data-sort=descending] button::after{"
-    "content:\" \\2193\"}[data-record-list] li.opens-row{position:relative}[data-record-list] li:has(.row-link:focus-v"
-    "isible){box-shadow:inset 3px 0 var(--accent)}fieldset[data-repeat-controller][hidden],[data-repeat-refresh][hi"
-    "dden]{display:none}.reorder-handle{width:auto;margin:0 0 0 auto;padding:var(--space-2);touch-action:none;curso"
-    "r:grab}.reorder-handle[aria-pressed=true]{cursor:grabbing}[data-reorder-lane]{min-height:var(--space-8)}[data-"
-    "reorder-edge=before]{box-shadow:0 -3px var(--accent)}[data-reorder-edge=after]{box-shadow:0 3px var(--accent)}"
-    "[data-reorder-edge=empty]{outline:2px dashed var(--accent);outline-offset:-2px}.reorder-status{display:block;c"
-    "olor:var(--muted);margin:var(--space-3) 0}[data-route-visual]{position:relative;min-height:15rem;border:1px so"
-    "lid var(--line);border-radius:var(--radius);background:var(--soft);margin-block:.5rem}[data-route-visual]>svg{"
-    "position:absolute;inset:0;width:100%;height:100%}[data-route-visual] polyline{fill:none;stroke:var(--accent);s"
-    "troke-width:2;vector-effect:non-scaling-stroke}.route-marker{position:absolute;transform:translate(-50%,-50%);"
-    "padding:.35rem .55rem;color:var(--fg);background:var(--soft);border:2px solid var(--accent);border-radius:var("
-    "--radius);font-weight:600}.route-marker:focus-visible{outline:3px solid var(--fg);outline-offset:2px}";
+    "button:hover{filter:brightness(1.06)}button:active{transform:scale(.99)}a.link[href^=\"/sign-in/\"]{display:bloc"
+    "k;width:100%;margin:12px 0 0;padding:13px 18px;text-align:center;text-decoration:none;font-weight:600;color:va"
+    "r(--fg);background:var(--card);border-radius:var(--radius-m);box-shadow:inset 0 0 0 1px var(--line)}a.link[hre"
+    "f^=\"/sign-in/\"]:hover{background:var(--soft)}a.link[href^=\"/sign-in/\"] + a.link:not([href^=\"/sign-in/\"]){displ"
+    "ay:inline-block;margin-top:16px}button.danger{color:var(--danger);background:transparent;box-shadow:inset 0 0 "
+    "0 1px color-mix(in srgb,var(--danger) 55%,transparent)}button.danger:hover{filter:none;background:color-mix(in"
+    " srgb,var(--danger) 10%,transparent)}:focus-visible{outline:2px solid var(--accent-text,var(--accent));outline"
+    "-offset:2px}img{max-width:100%;border-radius:var(--radius-l);display:block;margin:0 0 var(--space-3)}a.link{di"
+    "splay:inline-block;color:var(--accent-text,var(--accent));margin:0 0 var(--space-3)}.popup{position:fixed;left"
+    ":50%;top:var(--space-4);transform:translateX(-50%);background:var(--accent-fill,var(--accent));color:var(--ink"
+    ");padding:10px 18px;border-radius:var(--radius-full);font-weight:600;box-shadow:var(--shadow-2);animation:popu"
+    "p 3.5s forwards;z-index:3;white-space:nowrap}@keyframes popup{0%,85%{opacity:1}100%{opacity:0;visibility:hidde"
+    "n}}@view-transition{navigation:auto}main{view-transition-name:screen}.popup{view-transition-name:popup}::view-"
+    "transition-old(screen){animation:screen-out 90ms var(--ease) both}::view-transition-new(screen){animation:scre"
+    "en-in 220ms var(--ease) both}@keyframes screen-out{to{opacity:0}}@keyframes screen-in{from{opacity:0;transform"
+    ":translateY(8px)}}.loading{position:fixed;top:0;left:0;right:0;height:3px;z-index:9;pointer-events:none;opacit"
+    "y:0;transition:opacity 240ms var(--ease) 160ms}.loading.on{opacity:1;transition-delay:0s}.loading i{display:bl"
+    "ock;height:100%;background:var(--accent);transform:scaleX(0);transform-origin:0 50%;transition:transform 150ms"
+    " linear;box-shadow:0 0 10px color-mix(in srgb,var(--accent) 60%,transparent)}body[aria-busy=true]{cursor:progr"
+    "ess}main[tabindex=\"-1\"]:focus,h1[tabindex=\"-1\"]:focus{outline:none}nav.bar{position:fixed;left:0;right:0;botto"
+    "m:0;z-index:2;display:flex;justify-content:center;gap:var(--space-1);background:var(--card);border-top:1px sol"
+    "id var(--line);padding:8px 8px calc(8px + env(safe-area-inset-bottom))}nav.bar .brand{display:none}nav.bar a{f"
+    "lex:1;max-width:180px;text-align:center;padding:10px 4px;color:var(--muted);text-decoration:none;font-size:var"
+    "(--text-s);border-radius:var(--radius-s);transition:background var(--fast) var(--ease),color var(--fast) var(-"
+    "-ease)}nav.bar a{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px}nav.bar "
+    "a:hover{color:var(--fg)}nav.bar a.here{color:var(--accent-text,var(--accent));font-weight:650;background:var(-"
+    "-bg)}.icon{width:1.15em;height:1.15em;flex:none;vertical-align:-.2em;fill:none;stroke:currentColor;stroke-widt"
+    "h:2;stroke-linecap:round;stroke-linejoin:round}h1>.icon,h2>.icon,.card strong>.icon,.stat span>.icon,a.link>.i"
+    "con{color:var(--accent);margin-right:.42em}h1>.icon{width:1em;height:1em;vertical-align:-.12em}h2>.icon{width:"
+    "15px;height:15px;vertical-align:-3px;stroke-width:2.25}.card>.icon{color:var(--accent);align-self:center}.stat"
+    " span>.icon{width:18px;height:18px;vertical-align:-4px}button>.icon{width:18px;height:18px;vertical-align:-4px"
+    ";margin-right:8px}nav.bar .icon{width:22px;height:22px;vertical-align:0}.empty{display:flex;flex-direction:col"
+    "umn;align-items:center;gap:6px;text-align:center;color:var(--muted);padding:36px var(--space-5);margin:0 0 var"
+    "(--space-3);border-radius:var(--radius-l);border:1.5px dashed color-mix(in srgb,var(--muted) 38%,transparent)}"
+    ".empty h2{display:flex;flex-direction:column;align-items:center;gap:14px;margin:0;color:var(--fg);font-size:17"
+    "px;font-weight:650;letter-spacing:-.01em;text-transform:none}.empty h2>.icon{width:22px;height:22px;margin:0;p"
+    "adding:13px;box-sizing:content-box;border-radius:50%;stroke-width:2;background:color-mix(in srgb,var(--accent)"
+    " 13%,transparent)}.empty p{margin:0;max-width:42ch}.empty button,.empty a.link{width:auto;min-width:0;margin:1"
+    "2px 0 0;padding:11px 22px}.empty a.link{padding:0}.tabs{margin:0 0 var(--space-3)}.tablist{display:flex;gap:2p"
+    "x;margin:0 0 var(--space-4);border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none}.tablist "
+    "button{width:auto;min-width:0;margin:0 0 -1px;padding:10px 14px;border-radius:0;background:none;color:var(--mu"
+    "ted);font-weight:600;white-space:nowrap;border-bottom:2px solid transparent;transition:color var(--fast) var(-"
+    "-ease),border-color var(--fast) var(--ease)}.tablist button:hover{color:var(--fg);filter:none}.tablist button:"
+    "active{transform:none}.tablist button[aria-selected=true]{color:var(--fg);border-bottom-color:var(--accent)}.p"
+    "anel:focus-visible{outline-offset:6px;border-radius:4px}.fold{background:var(--card);border:1px solid var(--li"
+    "ne);border-radius:var(--radius-l);box-shadow:var(--shadow-1);margin:0 0 var(--space-3)}.fold summary{display:f"
+    "lex;align-items:center;justify-content:space-between;gap:12px;padding:14px var(--space-4);font-weight:650;curs"
+    "or:pointer;list-style:none;border-radius:inherit}.fold summary::-webkit-details-marker{display:none}.fold summ"
+    "ary::after{content:\"\";width:7px;height:7px;margin-right:4px;border:solid var(--muted);border-width:0 2px 2px 0"
+    ";transform:translateY(-2px) rotate(45deg);transition:transform var(--fast) var(--ease)}.fold[open] summary::af"
+    "ter{transform:translateY(2px) rotate(-135deg)}.fold-body{padding:2px var(--space-4) var(--space-4)}.fold-body>"
+    ":last-child{margin-bottom:0}dialog.dialog{width:min(520px,calc(100vw - 32px));max-height:calc(100vh - 64px);pa"
+    "dding:var(--space-5);color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:var(--r"
+    "adius-l);box-shadow:var(--shadow-2)}dialog.dialog[open]{animation:rise var(--fast) var(--ease)}dialog.dialog::"
+    "backdrop{background:rgb(0 0 0 / .45);backdrop-filter:blur(2px)}@keyframes rise{from{opacity:0;transform:transl"
+    "ateY(10px) scale(.98)}}dialog.dialog header{display:flex;align-items:center;justify-content:space-between;gap:"
+    "12px;margin:0 0 var(--space-4)}dialog.dialog header h2{margin:0;color:var(--fg);font-size:18px;letter-spacing:"
+    "-.01em;text-transform:none}dialog .close{display:grid;place-items:center;width:36px;height:36px;min-width:0;ma"
+    "rgin:0 -8px 0 0;padding:0;color:var(--muted);background:transparent;border-radius:var(--radius-m)}dialog .clos"
+    "e:hover{color:var(--fg);background:var(--soft);filter:none}dialog .close .icon{width:18px;height:18px;vertical"
+    "-align:0}dialog.ask{width:min(420px,calc(100vw - 32px))}dialog.ask p{margin:0 0 var(--space-5);font-size:var(-"
+    "-text-m);line-height:1.5}.actions{display:flex;justify-content:flex-end;gap:10px}.actions button{width:auto;mi"
+    "n-width:0;margin:0;padding:11px 20px}.actions .quiet{color:var(--fg);background:var(--soft)}@media (max-width:"
+    "599px){dialog.dialog{width:100%;max-width:100%;margin:auto 0 0;border-radius:var(--radius-l) var(--radius-l) 0"
+    " 0}.actions button{flex:1}}.badge{--b:var(--muted);display:inline-flex;align-items:center;gap:6px;padding:2px "
+    "10px 2px 8px;border-radius:var(--radius-full);font-size:13px;font-weight:600;line-height:20px;white-space:nowr"
+    "ap;color:var(--bt,color-mix(in srgb,var(--b) 72%,var(--fg)));background:color-mix(in srgb,var(--b) 16%,transpa"
+    "rent)}.badge::before{content:\"\";width:6px;height:6px;border-radius:50%;background:var(--b)}.card .badge{align-"
+    "self:center}form>.badge,.row>.badge,.cols>.badge,.panel>.badge,.fold-body>.badge,dialog>.badge{margin:0 0 var("
+    "--space-4)}.table{margin:0 0 var(--space-4)}.table .search{margin:0 0 var(--space-3);max-width:320px}.table .s"
+    "croll{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:var(--radius-l);box-sh"
+    "adow:var(--shadow-1)}.table table{width:100%;border-collapse:collapse;font-size:15px}.table th,.table td{paddi"
+    "ng:12px var(--space-4);text-align:left;white-space:nowrap}.table th{border-bottom:1px solid var(--line);backgr"
+    "ound:var(--soft);position:sticky;top:0}.table th button{all:unset;cursor:pointer;font-size:var(--text-xs);font"
+    "-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}.table th button:focus-visible{ou"
+    "tline:2px solid var(--accent-text,var(--accent));outline-offset:4px;border-radius:4px}.table th[aria-sort] but"
+    "ton{color:var(--fg)}.table th[aria-sort=ascending] button::after{content:\" \\2191\"}.table th[aria-sort=descendi"
+    "ng] button::after{content:\" \\2193\"}.table td{border-bottom:1px solid var(--line)}.table tbody tr:last-child td"
+    "{border-bottom:0}.table tbody tr:hover td{background:var(--soft)}.table tr.opens-row{position:relative;cursor:"
+    "pointer}.table .row-link{color:inherit;font-weight:600;text-decoration:none}.table .row-link::after{content:\"\""
+    ";position:absolute;inset:0}.table .row-link:focus-visible{outline:0}.table tr.opens-row:has(.row-link:focus-vi"
+    "sible) td{background:var(--soft)}.table tr.opens-row:has(.row-link:focus-visible) td:first-child{box-shadow:in"
+    "set 3px 0 0 var(--accent)}.table .num{text-align:right;font-variant-numeric:tabular-nums}.table .none{color:va"
+    "r(--muted);padding:var(--space-3) var(--space-4)}body.light{--c1:#257de0;--c2:#f47230;--c3:#00b894;--c4:#f2a60"
+    "0;--c5:#ee7fac;--c6:#008a17;--c7:#6a4ce2;--c8:#ec4647}body.dark{--c1:#338ced;--c2:#e76624;--c3:#00a888;--c4:#d"
+    "28e05;--c5:#e24d8b;--c6:#0aac23;--c7:#9887ef;--c8:#eb6263}.c1{--c:var(--c1)}.c2{--c:var(--c2)}.c3{--c:var(--c3"
+    ")}.c4{--c:var(--c4)}.c5{--c:var(--c5)}.c6{--c:var(--c6)}.c7{--c:var(--c7)}.c8{--c:var(--c8)}.chart{margin:0 0 "
+    "var(--space-4);padding:var(--space-5);background:var(--card);border:1px solid var(--line);border-radius:var(--"
+    "radius-l);box-shadow:var(--shadow-1);font-size:var(--text-s)}.chart figcaption{margin:0 0 var(--space-4);font-"
+    "size:15px;font-weight:650;color:var(--fg)}.chart-none{margin:0;padding:var(--space-6) 0;text-align:center;colo"
+    "r:var(--muted)}.bars{display:grid;grid-template-columns:fit-content(40%) minmax(0,1fr) max-content;gap:10px 14"
+    "px;align-items:center}.bars>div{display:contents}.bars span:first-child{color:var(--muted);overflow-wrap:anywh"
+    "ere}.bars .track{display:flex;height:14px;border-left:1px solid var(--line)}.bars i{display:block;background:v"
+    "ar(--accent);border-radius:0 4px 4px 0}.bars b{font-weight:600;text-align:right;font-variant-numeric:tabular-n"
+    "ums}.line .plot{position:relative;height:200px;margin-top:var(--space-4)}.line svg{display:block;width:100%;he"
+    "ight:100%;overflow:visible}.line line{stroke:var(--line);stroke-width:1;vector-effect:non-scaling-stroke}.line"
+    " polyline{fill:none;stroke:var(--accent);stroke-width:2;stroke-linejoin:round;stroke-linecap:round;vector-effe"
+    "ct:non-scaling-stroke}.line .area{fill:var(--accent);opacity:.1}.marks{position:absolute;inset:0}.tick{positio"
+    "n:absolute;left:0;transform:translateY(-100%);padding-bottom:2px;font-size:var(--text-xs);line-height:1.3;colo"
+    "r:var(--muted);font-variant-numeric:tabular-nums}.end,.hit i{position:absolute;width:10px;height:10px;margin:-"
+    "5px 0 0 -5px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--card)}.hit{position:absolut"
+    "e;top:0;bottom:0;transform:translateX(-50%)}.hit::before{content:\"\";position:absolute;left:50%;top:0;bottom:0;"
+    "border-left:1px solid var(--muted);opacity:.5}.hit i{left:50%;top:var(--y);z-index:1}.hit::before,.hit i,.tip{"
+    "display:none}.hit:hover::before,.hit:hover i,.hit:hover .tip{display:block}.tip{position:absolute;left:50%;top"
+    ":var(--y);z-index:2;transform:translate(-50%,calc(-100% - 12px));padding:5px 10px;border-radius:var(--radius-s"
+    ");background:var(--fg);color:var(--bg);font-size:var(--text-xs);white-space:nowrap;pointer-events:none;box-sha"
+    "dow:var(--shadow-2)}.end + .hit .tip{transform:translate(-12px,calc(-100% - 12px))}.hit:last-child .tip{transf"
+    "orm:translate(calc(-100% + 12px),calc(-100% - 12px))}.xs{position:relative;height:18px;margin-top:var(--space-"
+    "2);font-size:var(--text-xs);color:var(--muted)}.xs span{position:absolute;top:0;transform:translateX(-50%);whi"
+    "te-space:nowrap}.xs span:first-child:not(:last-child){transform:none}.xs span:last-child:not(:first-child){tra"
+    "nsform:translateX(-100%)}.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white"
+    "-space:nowrap}.pie{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:var(--space-4) va"
+    "r(--space-8)}.donut{position:relative;width:148px;height:148px;flex:none}.donut svg{width:100%;height:100%;tra"
+    "nsform:rotate(-90deg)}.donut circle{fill:none;stroke:var(--c);stroke-width:6}.total{position:absolute;inset:0;"
+    "display:flex;flex-direction:column;align-items:center;justify-content:center;padding:0 30px;text-align:center;"
+    "line-height:1.2}.total b{font-size:17px;font-weight:650}.total small{color:var(--muted);font-size:var(--text-x"
+    "s);margin-top:2px}.legend{flex:1 1 220px;max-width:420px;display:grid;gap:var(--space-2);margin:0;padding:0;li"
+    "st-style:none}.legend li{display:grid;grid-template-columns:10px minmax(0,1fr) auto 3.2em;gap:10px;align-items"
+    ":center}.legend i{width:10px;height:10px;border-radius:3px;background:var(--c)}.legend span{overflow-wrap:anyw"
+    "here}.legend b{font-weight:600;font-variant-numeric:tabular-nums}.legend small{color:var(--muted);text-align:r"
+    "ight;font-variant-numeric:tabular-nums}body.cards-glass{background:radial-gradient(60rem 40rem at 0% -10%,colo"
+    "r-mix(in srgb,var(--accent) 28%,transparent),transparent 70%),radial-gradient(50rem 40rem at 100% 0%,color-mix"
+    "(in srgb,var(--accent) 10%,transparent),transparent 70%),var(--bg);background-attachment:fixed}.cards-glass .c"
+    "ard,.cards-glass .stat,.cards-glass .ring,.cards-glass .chart,.cards-glass .table .scroll,.cards-glass .fold,."
+    "cards-glass nav.bar,.cards-glass input,.cards-glass select{background-color:color-mix(in srgb,var(--card) 58%,"
+    "transparent);border-color:color-mix(in srgb,var(--fg) 11%,transparent);-webkit-backdrop-filter:blur(20px) satu"
+    "rate(1.5);backdrop-filter:blur(20px) saturate(1.5)}.cards-glass .table th{background:color-mix(in srgb,var(--s"
+    "oft) 50%,transparent)}.cards-outlined .card,.cards-outlined .stat,.cards-outlined .ring,.cards-outlined .chart"
+    ",.cards-outlined .table .scroll,.cards-outlined .fold{background:transparent;box-shadow:none}.cards-flat .card"
+    ",.cards-flat .stat,.cards-flat .ring,.cards-flat .chart,.cards-flat .table .scroll,.cards-flat .fold{backgroun"
+    "d:var(--soft);border-color:transparent;box-shadow:none}body.sharp{--radius-s:4px;--radius-m:6px;--radius-l:8px"
+    "}.compact main{padding-top:20px}.compact h1{margin-bottom:var(--space-3)}.compact h2{margin:20px 0 8px}.compac"
+    "t .card,.compact .stat{padding:10px max(0px,var(--space-4) - 2px);margin-bottom:8px}.compact .ring,.compact .c"
+    "hart{padding:var(--space-3) var(--space-4)}.compact .table th,.compact .table td{padding:8px max(0px,var(--spa"
+    "ce-4) - 4px)}.compact input,.compact select{padding:9px 12px}.compact label{margin-bottom:10px}.compact button"
+    "{padding-top:10px;padding-bottom:10px}.compact .row{gap:var(--space-2)}.compact .cols{gap:var(--plain-gap,var("
+    "--space-2))}.spacious h2{margin:40px 0 14px}.spacious .card,.spacious .stat{padding:20px max(0px,var(--space-4"
+    ") + 6px);margin-bottom:14px}.spacious .chart{padding:var(--space-6)}.spacious .table th,.spacious .table td{pa"
+    "dding:16px max(0px,var(--space-4) + 4px)}.spacious .row{gap:var(--space-6)}.spacious .cols{gap:var(--plain-gap"
+    ",var(--space-6))}.row,.cols{display:grid;gap:var(--space-3);margin:0 0 var(--space-3)}.row{grid-template-colum"
+    "ns:repeat(auto-fit,minmax(min(100%,150px),1fr))}.table .search[hidden]{display:none}.cols{--plain-gap:initial;"
+    "--plain-align:initial;--plain-tracks:initial;gap:var(--plain-gap,var(--space-3));align-items:var(--plain-align"
+    ",normal);grid-template-columns:var(--plain-tracks,minmax(0,1fr))}.row>*,.cols>*{margin:0;min-width:0}.row>.sta"
+    "t{flex-direction:column;align-items:flex-start;gap:2px}.row>.stat b{font-size:26px;line-height:1.2;text-align:"
+    "left}.row>button{align-self:end}@media (min-width:600px){main{max-width:720px;padding:36px 28px 112px}.cols-2,"
+    ".cols-3,.cols-4{grid-template-columns:var(--plain-tracks,repeat(2,minmax(0,1fr)))}}@media (min-width:960px){bo"
+    "dy.has-nav{padding-left:var(--sidebar)}main{max-width:var(--content);padding:48px 48px 64px}body.wide main{max"
+    "-width:none}h1{font-size:var(--text-2xl);margin-bottom:var(--space-6)}label{max-width:var(--field)}button{widt"
+    "h:auto;min-width:180px;padding:13px 28px}.row label,.cols label{max-width:none}.row>button,.cols>button{width:"
+    "100%}.cols-3{grid-template-columns:var(--plain-tracks,repeat(3,minmax(0,1fr)))}.cols-4{grid-template-columns:v"
+    "ar(--plain-tracks,repeat(4,minmax(0,1fr)))}.row{gap:var(--space-4)}.cols{gap:var(--plain-gap,var(--space-4))}n"
+    "av.bar{top:0;right:auto;width:var(--sidebar);flex-direction:column;justify-content:flex-start;gap:2px;padding:"
+    "var(--space-6) var(--space-3);border-top:0;border-right:1px solid var(--line)}nav.bar .brand{display:block;fon"
+    "t-size:17px;font-weight:700;letter-spacing:-.01em;color:var(--fg);padding:0 14px var(--space-5)}nav.bar a{flex"
+    ":none;max-width:none;text-align:left;padding:10px 14px;font-size:15px;flex-direction:row;justify-content:flex-"
+    "start;gap:11px}nav.bar .icon{width:18px;height:18px}nav.bar a.here{background:var(--soft)}}@media (prefers-red"
+    "uced-motion:reduce){dialog.dialog[open]{animation:none}*,*::before,*::after{transition-duration:1ms !important"
+    "}::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none !important}}.tabl"
+    "e .windowed{max-height:min(60vh,640px);overflow-anchor:none}.table .windowed th{z-index:1}.table .windowed tbo"
+    "dy tr[aria-rowindex]{height:52px}.table .windowed tbody td{padding-block:0}.table .windowed tbody tr[aria-hidd"
+    "en] td{border:0;padding:0;line-height:0}.table .windowed tbody tr[aria-selected=true] td{background:var(--soft"
+    ");box-shadow:inset 0 -3px var(--accent)}[data-record-list] ul{margin:0;padding:0;list-style:none}[data-record-"
+    "list] li:not([aria-hidden]),.list-heads{display:flex;align-items:center;gap:var(--space-4);padding-inline:var("
+    "--space-4);min-width:max-content}[data-record-list] li:not([aria-hidden]){min-height:52px;box-shadow:inset 0 -"
+    "1px var(--line)}[data-record-list] li[data-selected=true]{background:var(--soft);box-shadow:inset 0 -3px var(-"
+    "-accent)}[data-record-list] .list-heads{position:sticky;top:0;z-index:1;background:var(--soft);min-height:40px"
+    "}[data-record-list] .list-heads button{font:inherit}[data-record-list] [data-sort=ascending] button::after{con"
+    "tent:\" \\2191\"}[data-record-list] [data-sort=descending] button::after{content:\" \\2193\"}[data-record-list] li.o"
+    "pens-row{position:relative}[data-record-list] li:has(.row-link:focus-visible){box-shadow:inset 3px 0 var(--acc"
+    "ent)}fieldset[data-repeat-controller][hidden],[data-repeat-refresh][hidden]{display:none}.reorder-handle{width"
+    ":auto;margin:0 0 0 auto;padding:var(--space-2);touch-action:none;cursor:grab}.reorder-handle[aria-pressed=true"
+    "]{cursor:grabbing}[data-reorder-lane]{min-height:var(--space-8)}[data-reorder-edge=before]{box-shadow:0 -3px v"
+    "ar(--accent)}[data-reorder-edge=after]{box-shadow:0 3px var(--accent)}[data-reorder-edge=empty]{outline:2px da"
+    "shed var(--accent);outline-offset:-2px}.reorder-status{display:block;color:var(--muted);margin:var(--space-3) "
+    "0}[data-route-visual]{position:relative;min-height:15rem;border:1px solid var(--line);border-radius:var(--radi"
+    "us);background:var(--soft);margin-block:.5rem}[data-route-visual]>svg{position:absolute;inset:0;width:100%;hei"
+    "ght:100%}[data-route-visual] polyline{fill:none;stroke:var(--accent);stroke-width:2;vector-effect:non-scaling-"
+    "stroke}.route-marker{position:absolute;transform:translate(-50%,-50%);padding:.35rem .55rem;color:var(--fg);ba"
+    "ckground:var(--soft);border:2px solid var(--accent);border-radius:var(--radius);font-weight:600}.route-marker:"
+    "focus-visible{outline:3px solid var(--fg);outline-offset:2px}";
 
 static const char APP_JS[] =
     "(function () {\nvar zone = Intl.DateTimeFormat().resolvedOptions().timeZone;\nif (zone && zone.length <= 200 && "
@@ -3147,175 +2954,176 @@ static const char APP_JS[] =
     "ill.style.transform = \"scaleX(\" + x + \")\";\nbar.className = \"loading on\";\n}, 150);\n} else if (bar.className == "
     "\"loading on\") {\nfill.style.transform = \"scaleX(1)\";\nbar.className = \"loading done\";\n}\n};\nvar screen = function"
     " (url) {\nvar a = document.createElement(\"a\");\na.href = url;\nreturn a.origin == location.origin && !/\\.[a-z0-9]"
-    "+$/i.test(a.pathname) && a.pathname.indexOf(\"/tap/\") != 0;\n};\nvar keep = function () {\nhistory.replaceState({y"
-    ": window.scrollY}, \"\");\n};\nvar flatBadge = function (node) {\nreturn node.nodeType == 1 && node.localName == \"b"
-    "\" && node.className == \"badge\" &&\nnode.hasAttribute(\"data-v\") && !node.children.length &&\nArray.from(node.attr"
-    "ibutes).every(function (a) { return [\"class\", \"data-v\", \"style\"].includes(a.name); });\n};\nvar badgePresence = "
-    "function (old, incoming, changes) {\nif (!old.matches(\"main > form\") || !incoming.matches(\"main > form\")) retur"
-    "n false;\nvar children = function (parent) {\nreturn Array.from(parent.childNodes).filter(function (node) {\nretu"
-    "rn node.nodeType != 3 || /[^\\t\\n\\r ]/.test(node.textContent);\n});\n};\nvar before = children(old), after = child"
-    "ren(incoming);\nif (Math.abs(after.length - before.length) != 1) return false;\nvar insert = after.length > befo"
-    "re.length, longer = insert ? after : before, shorter = insert ? before : after;\nvar matches = longer.map(funct"
-    "ion (node, index) { return flatBadge(node) &&\nshorter.every(function (part, i) { return part.isEqualNode(longe"
-    "r[i < index ? i : i + 1]); }) ? index : -1;\n}).filter(function (index) { return index >= 0; });\nif (matches.le"
-    "ngth != 1) return false;\nvar index = matches[0];\nchanges.push({parent: old, node: longer[index], insert: inser"
-    "t, before: before[index] || null});\nreturn true;\n};\nvar motion = function (badge, frames) {\nreturn badge.anima"
-    "te && !matchMedia(\"(prefers-reduced-motion: reduce)\").matches ?\nbadge.animate(frames, {duration: 160, easing: "
-    "\"ease-out\"}) : null;\n};\nvar leaveBadge = function (badge) {\nif (badge.animate && !matchMedia(\"(prefers-reduced"
-    "-motion: reduce)\").matches) {\nvar box = badge.getBoundingClientRect(), ghost = badge.cloneNode(true);\nghost.se"
-    "tAttribute(\"aria-hidden\", \"true\");\nghost.setAttribute(\"inert\", \"\");\nghost.setAttribute(\"data-badge-exit\", \"\");"
-    "\nObject.assign(ghost.style, {position: \"fixed\", left: box.left + \"px\", top: box.top + \"px\",\nwidth: box.width +"
-    " \"px\", height: box.height + \"px\", margin: \"0\", pointerEvents: \"none\"});\ndocument.body.append(ghost);\nvar effec"
-    "t = motion(ghost, [{opacity: 1}, {opacity: 0}]);\nif (effect) effect.finished.then(function () { ghost.remove()"
-    "; }, function () { ghost.remove(); });\nelse ghost.remove();\n}\nbadge.remove();\n};\nvar badgeChanges = function ("
-    "old, incoming, changes) {\nif (old.isEqualNode(incoming)) return true;\nif (old.nodeType != 1 || incoming.nodeTy"
-    "pe != 1 || old.localName != incoming.localName) return false;\nvar badge = flatBadge(old) && flatBadge(incoming"
-    ");\nvar attrs = function (el) {\nreturn Array.from(el.attributes).filter(function (a) { return !badge || (a.name"
-    " != \"style\" && a.name != \"data-v\"); });\n};\nvar before = attrs(old), after = attrs(incoming);\nif (before.length"
-    " != after.length || before.some(function (a) { return incoming.getAttribute(a.name) !== a.value; })) return fa"
-    "lse;\nif (badge) {\nchanges.push([old, incoming]);\nreturn true;\n}\nif (old.childNodes.length != incoming.childNod"
-    "es.length) return badgePresence(old, incoming, changes);\nreturn Array.from(old.childNodes).every(function (nod"
-    "e, i) { return badgeChanges(node, incoming.childNodes[i], changes); });\n};\nvar updateBadges = function (page, "
-    "main) {\nif (getComputedStyle(document.documentElement).getPropertyValue(\"--plain-badge-motion\").trim() != \"1\")"
-    " return false;\nvar current = document.querySelector(\"main\"), nav = document.querySelector(\"nav.bar\"),\nnext = p"
-    "age.querySelector(\"nav.bar\"), changes = [];\nif (document.title != page.title || document.body.className != pag"
-    "e.body.className ||\nBoolean(nav) != Boolean(next) || (nav && !nav.isEqualNode(next))) return false;\nif (Array."
-    "from(current.querySelectorAll(\"input.search\")).some(function (box) { return box.value; })) return false;\nmain."
-    "querySelectorAll(\"form\").forEach(function (form) { form.noValidate = true; });\nvar styles = Array.from(documen"
-    "t.head.querySelectorAll(\"style\")), sent = page.head.querySelectorAll(\"style\");\nif (styles.length != sent.lengt"
-    "h || styles.some(function (style, i) { return style.textContent != sent[i].textContent; }) ||\n!badgeChanges(cu"
-    "rrent, main, changes) || !changes.length) return false;\nchanges.forEach(function (pair) {\nif (pair.parent) {\ni"
-    "f (pair.insert) {\nvar added = document.adoptNode(pair.node);\npair.parent.insertBefore(added, pair.before);\nmot"
-    "ion(added, [{opacity: 0}, {opacity: 1}]);\n} else leaveBadge(pair.node);\nreturn;\n}\nvar badge = pair[0], style ="
-    " pair[1].getAttribute(\"style\");\nbadge.textContent = pair[1].textContent;\nbadge.setAttribute(\"data-v\", pair[1]."
-    "getAttribute(\"data-v\"));\nif (style === null) badge.removeAttribute(\"style\");\nelse badge.setAttribute(\"style\", "
-    "style);\nmotion(badge, [{opacity: 0.55}, {opacity: 1}]);\n});\nif (page.body.dataset.live) document.body.dataset."
-    "live = page.body.dataset.live;\nreturn true;\n};\nvar manifestOn = function (page) { return page.querySelector(\"t"
-    "emplate[data-plain-manifest]\"); };\nvar storeManifest = function (value) {\nvar node = manifestOn(document);\nif "
-    "(!value) { if (node) node.remove(); return; }\nif (!node) node = document.body.appendChild(document.createEleme"
-    "nt(\"template\"));\nnode.dataset.plainManifest = value;\n};\nvar show = function (html, url, how, focus, after) {\nh"
-    "tml = html.replace(/<noscript data-plain-records>([\\s\\S]*?)<\\/noscript>/g, function (_, rows) {\nreturn '<scrip"
-    "t type=\"application/x-plain-rows\">' + rows + '</' + 'script>';\n});\nvar page = new DOMParser().parseFromString("
-    "html, \"text/html\"), main = page.querySelector(\"main\");\nif (!main || !page.querySelector(\"main > form\")) return"
-    " false;\nvar same = url.split(\"#\")[0] == location.href.split(\"#\")[0];\nvar received = manifestOn(page);\nif (same"
-    " && how != \"pop\" && updateBadges(page, main)) {\nstoreManifest(received && received.dataset.plainManifest);\nif "
-    "(focus && document.activeElement == document.body) {\nvar retained = Array.from(document.querySelectorAll(\"main"
-    " button[formaction]\")).find(function (button) {\nreturn button.getAttribute(\"formaction\") == focus;\n});\nif (ret"
-    "ained) retained.focus({preventScroll: true});\n}\nif (after) after();\nreturn true;\n}\nvar change = function () {\n"
-    "if (how == \"push\" && !same) history.pushState({y: 0}, \"\", url);\nif (how != \"pop\" && same) history.replaceState"
-    "(history.state, \"\", url);\ndocument.title = page.title;\ndocument.body.className = page.body.className;\nif (page"
-    ".body.dataset.live) document.body.dataset.live = page.body.dataset.live;\nvar styles = document.head.querySelec"
-    "torAll(\"style\"), sent = page.head.querySelectorAll(\"style\");\nfor (var i = 0; i < styles.length && i < sent.len"
-    "gth; i++) {\nif (styles[i].textContent != sent[i].textContent) styles[i].textContent = sent[i].textContent;\n}\nv"
-    "ar focusedCard = same && how == \"live\" && reorderCard(document.activeElement);\nvar oldAnnouncement = focusedCa"
-    "rd && reorderBoard.announce.textContent;\nunmountComponents();\ndocument.querySelector(\"main\").replaceWith(docum"
-    "ent.adoptNode(main));\nstoreManifest(received && received.dataset.plainManifest);\ntyped = false;\nvar nav = docu"
-    "ment.querySelector(\"nav.bar\"), next = page.querySelector(\"nav.bar\");\nif (nav && next) nav.replaceWith(document"
-    ".adoptNode(next));\nelse if (nav) nav.remove();\nelse if (next) document.body.insertBefore(document.adoptNode(ne"
-    "xt), main.nextSibling);\nstart();\nsetupReorder();\nmountComponents();\nlocalize();\nvar wrong = main.querySelector"
-    "(\"[aria-invalid=true]\");\nif (wrong) {\nif (!wrong.closest(\"dialog\")) wrong.focus();\n} else if (!same) {\nvar h ="
-    " main.querySelector(\"h1\") || main;\nh.tabIndex = -1;\nh.focus({preventScroll: true});\n} else if (focusedCard && "
-    "reorderBoard) {\nvar restored = reorderBoard.cards.find(function (card) { return card.key === focusedCard.key; "
-    "});\nif (restored) restored.handle.focus({preventScroll: true});\nreorderBoard.announce.textContent = oldAnnounc"
-    "ement;\n} else if (focus) {\nvar again = main.querySelector('button[formaction=\"' + focus + '\"]');\nif (again) ag"
-    "ain.focus({preventScroll: true});\n}\nif (after) after();\nif (how == \"pop\") window.scrollTo(0, (history.state &&"
-    " history.state.y) || 0);\nelse if (!same) window.scrollTo(0, 0);\n};\nif (document.startViewTransition && !same) "
-    "document.startViewTransition(change);\nelse change();\nreturn true;\n};\nvar go = function (url, how, form, button"
-    ", liveVersion) {\nvar mine = ++turn, ask = {headers: {\"Accept\": \"text/html\"}, credentials: \"same-origin\"};\nif ("
-    "form) {\nask.method = \"POST\";\nvar data = new FormData(form);\nvar token = data.get(\"_csrf\");\nif (token) ask.head"
-    "ers[\"X-Plain-CSRF\"] = token;\nif (form.enctype == \"multipart/form-data\") ask.body = data;\nelse {\nask.body = new"
-    " URLSearchParams(data);\nask.headers[\"Content-Type\"] = \"application/x-www-form-urlencoded\";\n}\n}\nif (how != \"pop"
-    "\") keep();\nif (how != \"live\") loading(true);\ndocument.body.setAttribute(\"aria-busy\", \"true\");\nif (button) butt"
-    "on.disabled = true;\nvar done = function () {\nif (mine != turn) return false;\nloading(false);\ndocument.body.rem"
-    "oveAttribute(\"aria-busy\");\nif (button) button.disabled = false;\nreturn true;\n};\nfetch(url, ask).then(function "
-    "(r) {\nreturn r.text().then(function (html) {\nif (!done()) return;\nif (how == \"live\" && busy()) {\nbehind = behi"
-    "nd || liveVersion;\nfullNeeded = true;\nreturn;\n}\nvar type = r.headers.get(\"Content-Type\") || \"\";\nif (r.ok && ty"
-    "pe.indexOf(\"text/html\") == 0 && show(html, r.url, how, button && button.getAttribute(\"formaction\"))) return;\ni"
-    "f (how == \"live\") return;\nif (!form) return location.assign(r.url);\nunmountComponents();\ndocument.open();\ndocu"
-    "ment.write(html);\ndocument.close();\n});\n}).catch(function () {\nif (!done() || how == \"live\") return;\nif (!form"
-    ") return location.assign(url);\nform.action = url;\nHTMLFormElement.prototype.submit.call(form);\n});\n};\ndocument"
-    ".addEventListener(\"click\", function (e) {\nvar a = e.target.closest && e.target.closest(\"a[href]\");\nif (!a || e"
-    ".defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;\nif (a.target || a.h"
-    "asAttribute(\"download\") || !screen(a.href)) return;\nif (a.pathname == location.pathname && a.search == locatio"
-    "n.search && a.hash) return;\ne.preventDefault();\ngo(a.href, \"push\");\n});\nfunction pickerDraft(picker, select) {"
-    "\nvar original = select.querySelector(\"option[selected]\") || select.options[0];\nvar committed = picker.dataset."
-    "pickerCommitted ?? original.value;\npicker.toggleAttribute(\"data-picker-dirty\", select.value != committed);\n}\nd"
-    "ocument.addEventListener(\"change\", function (event) {\nvar picker = event.target.closest && event.target.closes"
-    "t(\"[data-keyed-picker]\");\nif (picker && event.target.matches(\"select\")) pickerDraft(picker, event.target);\n});"
-    "\ndocument.addEventListener(\"click\", function (event) {\nvar button = event.target.closest && event.target.close"
-    "st(\"button[data-picker-save]\");\nif (!button || button.getAttribute(\"aria-disabled\") == \"true\") return;\nvar pic"
-    "ker = button.closest(\"[data-keyed-picker]\");\nif (!picker || !/^[a-z][a-z0-9-]{0,47}$/.test(picker.dataset.pick"
-    "erEvent || \"\")) return;\nvar select = picker.querySelector(\"select\"), out = picker.querySelector(\"output\");\nvar"
-    " form = picker.closest(\"form\"), token = form && form.querySelector('input[name=\"_csrf\"]');\nif (!token || !sele"
-    "ct || !out) return;\nbutton.setAttribute(\"aria-disabled\", \"true\");\nvar selected = select.value, key = picker.da"
-    "taset.keyedPicker;\nvar display = picker.querySelector(\"[data-picker-display]\");\nvar confirmed = display ? disp"
-    "lay.textContent : \"\";\nif (display) {\npicker.setAttribute(\"data-picker-pending\", \"\");\ndisplay.textContent = sel"
-    "ected;\nout.textContent = \"Saving\\u2026\";\n}\nvar data = new URLSearchParams({key: key, value: selected});\nvar re"
-    "store = function (reason) {\nif (!picker.isConnected) return;\nif (display) {\ndisplay.textContent = confirmed;\ni"
-    "f (select.value == selected) select.value = confirmed;\npickerDraft(picker, select);\n}\nout.textContent = reason"
-    ";\n};\nfetch(\"/__plain_picker/\" + picker.dataset.pickerEvent, {method: \"POST\", credentials: \"same-origin\", redir"
-    "ect: \"error\",\nheaders: {\"X-Plain-CSRF\": token.value}, body: data}).then(async function (reply) {\nif (!picker.i"
-    "sConnected) return;\nif (!display) {\nif (reply.ok) {\npicker.dataset.pickerCommitted = selected;\npickerDraft(pic"
-    "ker, select);\nvar component = mounted.get(picker);\nif (component) {\ntry { component.update(); } catch (error) "
-    "{ console.error(error); }\n}\n}\nout.textContent = reply.ok ? \"Choice saved.\" : \"Choice not saved.\";\nreturn;\n}\nva"
-    "r answer = (reply.headers.get(\"Content-Type\") || \"\").startsWith(\"application/json\") ? await reply.json() : nul"
-    "l;\nif (!picker.isConnected) return;\nvar valid = answer && answer.reference === key && typeof answer.confirmed "
-    "=== \"string\" &&\nArray.from(select.options).some(function (option) { return option.value === answer.confirmed; "
-    "});\nif (!reply.ok) {\nif (reply.status == 409 && valid) {\nconfirmed = answer.confirmed;\npicker.dataset.pickerCo"
-    "mmitted = confirmed;\n}\nvar reason = answer && answer.reference === key && typeof answer.reason === \"string\" ? "
-    "answer.reason.trim().slice(0, 240) : \"\";\nrestore(reason || \"Choice not saved.\");\nreturn;\n}\nif (!valid) {\nthrow"
-    " new Error(\"Cannot reconcile picker.\");\n}\npicker.dataset.pickerCommitted = answer.confirmed;\ndisplay.textConte"
-    "nt = answer.confirmed;\nif (select.value == selected) select.value = answer.confirmed;\npickerDraft(picker, sele"
-    "ct);\nout.textContent = \"Choice saved.\";\n}).catch(function () {\nrestore(display ? \"Could not confirm the choice"
-    ". Reload to check the server.\" : \"Choice not saved.\");\n}).finally(function () {\nbutton.removeAttribute(\"aria-d"
-    "isabled\");\npicker.removeAttribute(\"data-picker-pending\");\n});\n});\nvar pressed = null;\ndocument.addEventListene"
-    "r(\"click\", function (e) {\npressed = e.target.closest && e.target.closest(\"button[type=submit]\");\n}, true);\ndoc"
-    "ument.addEventListener(\"submit\", function (e) {\nvar form = e.target, button = e.submitter || pressed;\nvar url "
-    "= (button && button.getAttribute(\"formaction\")) || form.getAttribute(\"action\");\nif (e.defaultPrevented || form"
-    ".method != \"post\" || !url) return;\nif ([\"/tap/sign-in\", \"/tap/sign-out\", \"/tap/create-account\"].includes(url))"
-    " {\ntry {\nif (localStorage.getItem(\"plain:offline-enabled:v1\") === \"1\") {\nsessionStorage.removeItem(\"plain:offl"
-    "ine-notes:v1\");\nlocalStorage.setItem(\"plain:offline-account:v1\", String(Date.now()) + \":\" + Math.random());\n}\n"
-    "} catch (_) {}\n}\ne.preventDefault();\nfor (var box of form.querySelectorAll(\"input[data-file-limit]\")) {\nvar fi"
-    "le = box.files[0], allowed = box.accept.split(\",\");\nbox.setCustomValidity(!file ? \"\" : file.size > +box.datase"
-    "t.fileLimit ? \"The uploaded file is too large.\" :\nallowed.some(function (ext) { return file.name.toLowerCase()"
-    ".endsWith(ext); }) ? \"\" :\n\"The uploaded file is not one of the allowed kinds.\");\nif (!box.reportValidity()) re"
-    "turn;\n}\ngo(new URL(url, location.href).href, \"push\", form, button);\n});\ndocument.addEventListener(\"change\", fu"
-    "nction (e) {\nif (e.target.matches(\"input[data-file-limit]\")) e.target.setCustomValidity(\"\");\n});\nwindow.addEve"
-    "ntListener(\"popstate\", function () {\ngo(location.href, \"pop\");\n});\nif (!window.EventSource || !document.body.d"
-    "ataset.live) return;\nvar behind = false, typed = false;\nvar busy = function () {\nvar a = document.activeElemen"
-    "t;\nreturn reorderDraft || reorderPending || typed || document.body.hasAttribute(\"aria-busy\") || document.query"
-    "Selector(\"dialog[open], [data-picker-dirty], [data-picker-pending]\") ||\n(a && a.closest && a.closest(\"[data-ke"
-    "yed-picker]\")) ||\n(a && a.closest && a.closest(\"main\") && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));\n};\nvar"
-    " pending = false, fullNeeded = false;\nvar validateManifest = function (s) {\nreturn typeof s == \"string\" && s.l"
-    "ength <= 800 &&\n/^[a-f0-9]{64}(;[a-z][a-z0-9-]{0,23}=[a-f0-9]{64}){1,8}$/.test(s);\n};\nvar applyFragments = fun"
-    "ction (payload, original) {\nif (!payload || !/^\\d{1,31}$/.test(payload.version) || !validateManifest(payload.m"
-    "anifest) ||\n!Array.isArray(payload.changes)) return false;\nvar old = original.split(\";\"), next = payload.manif"
-    "est.split(\";\");\nif (old.length != next.length || old[0] !== next[0]) return false;\nvar commit = [], k = 0;\nfor"
-    " (var i = 1; i < old.length; i++) {\nvar entry = next[i].split(\"=\"), id = entry[0];\nif (!old[i].startsWith(id +"
-    " \"=\")) return false;\nvar host = document.querySelectorAll('main [data-plain-fragment=\"' + id + '\"]');\nif (host"
-    ".length !== 1) return false;\nif (old[i] === next[i]) continue;\nvar change = payload.changes[k++];\nif (!change "
-    "|| change.id !== id || change.hash !== entry[1] ||\ntypeof change.html !== \"string\" || change.html.length > 163"
-    "84) return false;\nvar part = document.createElement(\"template\");\npart.innerHTML = change.html;\nif (part.conten"
-    "t.querySelector(\"script, form, input, select, button, textarea, iframe, a, template, [tabindex]\")) return fals"
-    "e;\ncommit.push([host[0], part.content]);\n}\nif (k !== payload.changes.length) return false;\nvar x = window.scro"
-    "llX, y = window.scrollY;\ncommit.forEach(function (item) { item[0].replaceChildren(item[1]); });\nlocalize();\nif"
-    " (window.scrollX !== x || window.scrollY !== y) window.scrollTo(x, y);\nstoreManifest(payload.manifest);\ndocume"
-    "nt.body.dataset.live = payload.version;\nreturn true;\n};\nvar catchUp = function () {\nif (!behind || pending) re"
-    "turn;\nif (behind === document.body.dataset.live) { behind = false; fullNeeded = false; return; }\nvar marker = "
-    "manifestOn(document), manifest = marker && marker.dataset.plainManifest;\nif (!fullNeeded && validateManifest(m"
-    "anifest) && !document.body.hasAttribute(\"aria-busy\")) {\npending = true;\nvar seen = behind, mine = turn;\nfetch("
-    "location.href, {credentials: \"same-origin\", headers: {\"X-Plain-Fragments\": manifest}}).then(function (r) {\nif "
-    "(!r.ok || r.redirected || (r.headers.get(\"Content-Type\") || \"\") !== \"application/vnd.plain.fragments+json\")\nre"
-    "turn null;\nreturn r.json();\n}).then(function (data) {\nif (mine !== turn) return;\nif (data && applyFragments(da"
-    "ta, manifest)) {\nif (behind === seen || behind === data.version) behind = false;\n} else fullNeeded = true;\n})."
-    "catch(function () { if (mine === turn) fullNeeded = true; }).finally(function () {\npending = false;\nif (mine ="
-    "== turn) catchUp();\n});\nreturn;\n}\nif (busy()) return;\nvar version = behind;\nbehind = false;\nfullNeeded = false"
-    ";\ngo(location.href, \"live\", null, null, version);\n};\ndocument.addEventListener(\"input\", function (e) {\nif (e.t"
-    "arget.closest && !e.target.closest(\"[data-keyed-picker]\") &&\ne.target.closest(\"main form\") && e.target.type !="
-    " \"search\") typed = true;\n});\ndocument.addEventListener(\"submit\", function () { typed = false; }, true);\ndocume"
-    "nt.addEventListener(\"focusout\", function () { setTimeout(catchUp, 0); });\ndocument.addEventListener(\"close\", f"
-    "unction () { setTimeout(catchUp, 0); }, true);\nnew EventSource(\"/events\").addEventListener(\"message\", function"
-    " (e) {\nif (e.data == document.body.dataset.live) return;\nbehind = e.data;\ncatchUp();\n});\n})();";
+    "+$/i.test(a.pathname) && a.pathname.indexOf(\"/tap/\") != 0 &&\na.pathname.indexOf(\"/sign-in/\") != 0;\n};\nvar keep"
+    " = function () {\nhistory.replaceState({y: window.scrollY}, \"\");\n};\nvar flatBadge = function (node) {\nreturn no"
+    "de.nodeType == 1 && node.localName == \"b\" && node.className == \"badge\" &&\nnode.hasAttribute(\"data-v\") && !node"
+    ".children.length &&\nArray.from(node.attributes).every(function (a) { return [\"class\", \"data-v\", \"style\"].inclu"
+    "des(a.name); });\n};\nvar badgePresence = function (old, incoming, changes) {\nif (!old.matches(\"main > form\") ||"
+    " !incoming.matches(\"main > form\")) return false;\nvar children = function (parent) {\nreturn Array.from(parent.c"
+    "hildNodes).filter(function (node) {\nreturn node.nodeType != 3 || /[^\\t\\n\\r ]/.test(node.textContent);\n});\n};\nv"
+    "ar before = children(old), after = children(incoming);\nif (Math.abs(after.length - before.length) != 1) return"
+    " false;\nvar insert = after.length > before.length, longer = insert ? after : before, shorter = insert ? before"
+    " : after;\nvar matches = longer.map(function (node, index) { return flatBadge(node) &&\nshorter.every(function ("
+    "part, i) { return part.isEqualNode(longer[i < index ? i : i + 1]); }) ? index : -1;\n}).filter(function (index)"
+    " { return index >= 0; });\nif (matches.length != 1) return false;\nvar index = matches[0];\nchanges.push({parent:"
+    " old, node: longer[index], insert: insert, before: before[index] || null});\nreturn true;\n};\nvar motion = funct"
+    "ion (badge, frames) {\nreturn badge.animate && !matchMedia(\"(prefers-reduced-motion: reduce)\").matches ?\nbadge."
+    "animate(frames, {duration: 160, easing: \"ease-out\"}) : null;\n};\nvar leaveBadge = function (badge) {\nif (badge."
+    "animate && !matchMedia(\"(prefers-reduced-motion: reduce)\").matches) {\nvar box = badge.getBoundingClientRect(),"
+    " ghost = badge.cloneNode(true);\nghost.setAttribute(\"aria-hidden\", \"true\");\nghost.setAttribute(\"inert\", \"\");\ngh"
+    "ost.setAttribute(\"data-badge-exit\", \"\");\nObject.assign(ghost.style, {position: \"fixed\", left: box.left + \"px\","
+    " top: box.top + \"px\",\nwidth: box.width + \"px\", height: box.height + \"px\", margin: \"0\", pointerEvents: \"none\"})"
+    ";\ndocument.body.append(ghost);\nvar effect = motion(ghost, [{opacity: 1}, {opacity: 0}]);\nif (effect) effect.fi"
+    "nished.then(function () { ghost.remove(); }, function () { ghost.remove(); });\nelse ghost.remove();\n}\nbadge.re"
+    "move();\n};\nvar badgeChanges = function (old, incoming, changes) {\nif (old.isEqualNode(incoming)) return true;\n"
+    "if (old.nodeType != 1 || incoming.nodeType != 1 || old.localName != incoming.localName) return false;\nvar badg"
+    "e = flatBadge(old) && flatBadge(incoming);\nvar attrs = function (el) {\nreturn Array.from(el.attributes).filter"
+    "(function (a) { return !badge || (a.name != \"style\" && a.name != \"data-v\"); });\n};\nvar before = attrs(old), af"
+    "ter = attrs(incoming);\nif (before.length != after.length || before.some(function (a) { return incoming.getAttr"
+    "ibute(a.name) !== a.value; })) return false;\nif (badge) {\nchanges.push([old, incoming]);\nreturn true;\n}\nif (ol"
+    "d.childNodes.length != incoming.childNodes.length) return badgePresence(old, incoming, changes);\nreturn Array."
+    "from(old.childNodes).every(function (node, i) { return badgeChanges(node, incoming.childNodes[i], changes); })"
+    ";\n};\nvar updateBadges = function (page, main) {\nif (getComputedStyle(document.documentElement).getPropertyValu"
+    "e(\"--plain-badge-motion\").trim() != \"1\") return false;\nvar current = document.querySelector(\"main\"), nav = doc"
+    "ument.querySelector(\"nav.bar\"),\nnext = page.querySelector(\"nav.bar\"), changes = [];\nif (document.title != page"
+    ".title || document.body.className != page.body.className ||\nBoolean(nav) != Boolean(next) || (nav && !nav.isEq"
+    "ualNode(next))) return false;\nif (Array.from(current.querySelectorAll(\"input.search\")).some(function (box) { r"
+    "eturn box.value; })) return false;\nmain.querySelectorAll(\"form\").forEach(function (form) { form.noValidate = t"
+    "rue; });\nvar styles = Array.from(document.head.querySelectorAll(\"style\")), sent = page.head.querySelectorAll(\""
+    "style\");\nif (styles.length != sent.length || styles.some(function (style, i) { return style.textContent != sen"
+    "t[i].textContent; }) ||\n!badgeChanges(current, main, changes) || !changes.length) return false;\nchanges.forEac"
+    "h(function (pair) {\nif (pair.parent) {\nif (pair.insert) {\nvar added = document.adoptNode(pair.node);\npair.pare"
+    "nt.insertBefore(added, pair.before);\nmotion(added, [{opacity: 0}, {opacity: 1}]);\n} else leaveBadge(pair.node)"
+    ";\nreturn;\n}\nvar badge = pair[0], style = pair[1].getAttribute(\"style\");\nbadge.textContent = pair[1].textConten"
+    "t;\nbadge.setAttribute(\"data-v\", pair[1].getAttribute(\"data-v\"));\nif (style === null) badge.removeAttribute(\"st"
+    "yle\");\nelse badge.setAttribute(\"style\", style);\nmotion(badge, [{opacity: 0.55}, {opacity: 1}]);\n});\nif (page.b"
+    "ody.dataset.live) document.body.dataset.live = page.body.dataset.live;\nreturn true;\n};\nvar manifestOn = functi"
+    "on (page) { return page.querySelector(\"template[data-plain-manifest]\"); };\nvar storeManifest = function (value"
+    ") {\nvar node = manifestOn(document);\nif (!value) { if (node) node.remove(); return; }\nif (!node) node = docume"
+    "nt.body.appendChild(document.createElement(\"template\"));\nnode.dataset.plainManifest = value;\n};\nvar show = fun"
+    "ction (html, url, how, focus, after) {\nhtml = html.replace(/<noscript data-plain-records>([\\s\\S]*?)<\\/noscript"
+    ">/g, function (_, rows) {\nreturn '<script type=\"application/x-plain-rows\">' + rows + '</' + 'script>';\n});\nvar"
+    " page = new DOMParser().parseFromString(html, \"text/html\"), main = page.querySelector(\"main\");\nif (!main || !p"
+    "age.querySelector(\"main > form\")) return false;\nvar same = url.split(\"#\")[0] == location.href.split(\"#\")[0];\nv"
+    "ar received = manifestOn(page);\nif (same && how != \"pop\" && updateBadges(page, main)) {\nstoreManifest(received"
+    " && received.dataset.plainManifest);\nif (focus && document.activeElement == document.body) {\nvar retained = Ar"
+    "ray.from(document.querySelectorAll(\"main button[formaction]\")).find(function (button) {\nreturn button.getAttri"
+    "bute(\"formaction\") == focus;\n});\nif (retained) retained.focus({preventScroll: true});\n}\nif (after) after();\nre"
+    "turn true;\n}\nvar change = function () {\nif (how == \"push\" && !same) history.pushState({y: 0}, \"\", url);\nif (ho"
+    "w != \"pop\" && same) history.replaceState(history.state, \"\", url);\ndocument.title = page.title;\ndocument.body.c"
+    "lassName = page.body.className;\nif (page.body.dataset.live) document.body.dataset.live = page.body.dataset.liv"
+    "e;\nvar styles = document.head.querySelectorAll(\"style\"), sent = page.head.querySelectorAll(\"style\");\nfor (var "
+    "i = 0; i < styles.length && i < sent.length; i++) {\nif (styles[i].textContent != sent[i].textContent) styles[i"
+    "].textContent = sent[i].textContent;\n}\nvar focusedCard = same && how == \"live\" && reorderCard(document.activeE"
+    "lement);\nvar oldAnnouncement = focusedCard && reorderBoard.announce.textContent;\nunmountComponents();\ndocument"
+    ".querySelector(\"main\").replaceWith(document.adoptNode(main));\nstoreManifest(received && received.dataset.plain"
+    "Manifest);\ntyped = false;\nvar nav = document.querySelector(\"nav.bar\"), next = page.querySelector(\"nav.bar\");\ni"
+    "f (nav && next) nav.replaceWith(document.adoptNode(next));\nelse if (nav) nav.remove();\nelse if (next) document"
+    ".body.insertBefore(document.adoptNode(next), main.nextSibling);\nstart();\nsetupReorder();\nmountComponents();\nlo"
+    "calize();\nvar wrong = main.querySelector(\"[aria-invalid=true]\");\nif (wrong) {\nif (!wrong.closest(\"dialog\")) wr"
+    "ong.focus();\n} else if (!same) {\nvar h = main.querySelector(\"h1\") || main;\nh.tabIndex = -1;\nh.focus({preventSc"
+    "roll: true});\n} else if (focusedCard && reorderBoard) {\nvar restored = reorderBoard.cards.find(function (card)"
+    " { return card.key === focusedCard.key; });\nif (restored) restored.handle.focus({preventScroll: true});\nreorde"
+    "rBoard.announce.textContent = oldAnnouncement;\n} else if (focus) {\nvar again = main.querySelector('button[form"
+    "action=\"' + focus + '\"]');\nif (again) again.focus({preventScroll: true});\n}\nif (after) after();\nif (how == \"po"
+    "p\") window.scrollTo(0, (history.state && history.state.y) || 0);\nelse if (!same) window.scrollTo(0, 0);\n};\nif "
+    "(document.startViewTransition && !same) document.startViewTransition(change);\nelse change();\nreturn true;\n};\nv"
+    "ar go = function (url, how, form, button, liveVersion) {\nvar mine = ++turn, ask = {headers: {\"Accept\": \"text/h"
+    "tml\"}, credentials: \"same-origin\"};\nif (form) {\nask.method = \"POST\";\nvar data = new FormData(form);\nvar token "
+    "= data.get(\"_csrf\");\nif (token) ask.headers[\"X-Plain-CSRF\"] = token;\nif (form.enctype == \"multipart/form-data\""
+    ") ask.body = data;\nelse {\nask.body = new URLSearchParams(data);\nask.headers[\"Content-Type\"] = \"application/x-w"
+    "ww-form-urlencoded\";\n}\n}\nif (how != \"pop\") keep();\nif (how != \"live\") loading(true);\ndocument.body.setAttribut"
+    "e(\"aria-busy\", \"true\");\nif (button) button.disabled = true;\nvar done = function () {\nif (mine != turn) return "
+    "false;\nloading(false);\ndocument.body.removeAttribute(\"aria-busy\");\nif (button) button.disabled = false;\nreturn"
+    " true;\n};\nfetch(url, ask).then(function (r) {\nreturn r.text().then(function (html) {\nif (!done()) return;\nif ("
+    "how == \"live\" && busy()) {\nbehind = behind || liveVersion;\nfullNeeded = true;\nreturn;\n}\nvar type = r.headers.g"
+    "et(\"Content-Type\") || \"\";\nif (r.ok && type.indexOf(\"text/html\") == 0 && show(html, r.url, how, button && butto"
+    "n.getAttribute(\"formaction\"))) return;\nif (how == \"live\") return;\nif (!form) return location.assign(r.url);\nun"
+    "mountComponents();\ndocument.open();\ndocument.write(html);\ndocument.close();\n});\n}).catch(function () {\nif (!do"
+    "ne() || how == \"live\") return;\nif (!form) return location.assign(url);\nform.action = url;\nHTMLFormElement.prot"
+    "otype.submit.call(form);\n});\n};\ndocument.addEventListener(\"click\", function (e) {\nvar a = e.target.closest && "
+    "e.target.closest(\"a[href]\");\nif (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey "
+    "|| e.altKey) return;\nif (a.target || a.hasAttribute(\"download\") || !screen(a.href)) return;\nif (a.pathname == "
+    "location.pathname && a.search == location.search && a.hash) return;\ne.preventDefault();\ngo(a.href, \"push\");\n})"
+    ";\nfunction pickerDraft(picker, select) {\nvar original = select.querySelector(\"option[selected]\") || select.opt"
+    "ions[0];\nvar committed = picker.dataset.pickerCommitted ?? original.value;\npicker.toggleAttribute(\"data-picker"
+    "-dirty\", select.value != committed);\n}\ndocument.addEventListener(\"change\", function (event) {\nvar picker = eve"
+    "nt.target.closest && event.target.closest(\"[data-keyed-picker]\");\nif (picker && event.target.matches(\"select\")"
+    ") pickerDraft(picker, event.target);\n});\ndocument.addEventListener(\"click\", function (event) {\nvar button = ev"
+    "ent.target.closest && event.target.closest(\"button[data-picker-save]\");\nif (!button || button.getAttribute(\"ar"
+    "ia-disabled\") == \"true\") return;\nvar picker = button.closest(\"[data-keyed-picker]\");\nif (!picker || !/^[a-z][a"
+    "-z0-9-]{0,47}$/.test(picker.dataset.pickerEvent || \"\")) return;\nvar select = picker.querySelector(\"select\"), o"
+    "ut = picker.querySelector(\"output\");\nvar form = picker.closest(\"form\"), token = form && form.querySelector('in"
+    "put[name=\"_csrf\"]');\nif (!token || !select || !out) return;\nbutton.setAttribute(\"aria-disabled\", \"true\");\nvar "
+    "selected = select.value, key = picker.dataset.keyedPicker;\nvar display = picker.querySelector(\"[data-picker-di"
+    "splay]\");\nvar confirmed = display ? display.textContent : \"\";\nif (display) {\npicker.setAttribute(\"data-picker-"
+    "pending\", \"\");\ndisplay.textContent = selected;\nout.textContent = \"Saving\\u2026\";\n}\nvar data = new URLSearchPar"
+    "ams({key: key, value: selected});\nvar restore = function (reason) {\nif (!picker.isConnected) return;\nif (displ"
+    "ay) {\ndisplay.textContent = confirmed;\nif (select.value == selected) select.value = confirmed;\npickerDraft(pic"
+    "ker, select);\n}\nout.textContent = reason;\n};\nfetch(\"/__plain_picker/\" + picker.dataset.pickerEvent, {method: \""
+    "POST\", credentials: \"same-origin\", redirect: \"error\",\nheaders: {\"X-Plain-CSRF\": token.value}, body: data}).the"
+    "n(async function (reply) {\nif (!picker.isConnected) return;\nif (!display) {\nif (reply.ok) {\npicker.dataset.pic"
+    "kerCommitted = selected;\npickerDraft(picker, select);\nvar component = mounted.get(picker);\nif (component) {\ntr"
+    "y { component.update(); } catch (error) { console.error(error); }\n}\n}\nout.textContent = reply.ok ? \"Choice sav"
+    "ed.\" : \"Choice not saved.\";\nreturn;\n}\nvar answer = (reply.headers.get(\"Content-Type\") || \"\").startsWith(\"appli"
+    "cation/json\") ? await reply.json() : null;\nif (!picker.isConnected) return;\nvar valid = answer && answer.refer"
+    "ence === key && typeof answer.confirmed === \"string\" &&\nArray.from(select.options).some(function (option) { re"
+    "turn option.value === answer.confirmed; });\nif (!reply.ok) {\nif (reply.status == 409 && valid) {\nconfirmed = a"
+    "nswer.confirmed;\npicker.dataset.pickerCommitted = confirmed;\n}\nvar reason = answer && answer.reference === key"
+    " && typeof answer.reason === \"string\" ? answer.reason.trim().slice(0, 240) : \"\";\nrestore(reason || \"Choice not"
+    " saved.\");\nreturn;\n}\nif (!valid) {\nthrow new Error(\"Cannot reconcile picker.\");\n}\npicker.dataset.pickerCommitt"
+    "ed = answer.confirmed;\ndisplay.textContent = answer.confirmed;\nif (select.value == selected) select.value = an"
+    "swer.confirmed;\npickerDraft(picker, select);\nout.textContent = \"Choice saved.\";\n}).catch(function () {\nrestore"
+    "(display ? \"Could not confirm the choice. Reload to check the server.\" : \"Choice not saved.\");\n}).finally(func"
+    "tion () {\nbutton.removeAttribute(\"aria-disabled\");\npicker.removeAttribute(\"data-picker-pending\");\n});\n});\nvar "
+    "pressed = null;\ndocument.addEventListener(\"click\", function (e) {\npressed = e.target.closest && e.target.close"
+    "st(\"button[type=submit]\");\n}, true);\ndocument.addEventListener(\"submit\", function (e) {\nvar form = e.target, b"
+    "utton = e.submitter || pressed;\nvar url = (button && button.getAttribute(\"formaction\")) || form.getAttribute(\""
+    "action\");\nif (e.defaultPrevented || form.method != \"post\" || !url) return;\nif ([\"/tap/sign-in\", \"/tap/sign-out"
+    "\", \"/tap/create-account\"].includes(url)) {\ntry {\nif (localStorage.getItem(\"plain:offline-enabled:v1\") === \"1\")"
+    " {\nsessionStorage.removeItem(\"plain:offline-notes:v1\");\nlocalStorage.setItem(\"plain:offline-account:v1\", Strin"
+    "g(Date.now()) + \":\" + Math.random());\n}\n} catch (_) {}\n}\ne.preventDefault();\nfor (var box of form.querySelecto"
+    "rAll(\"input[data-file-limit]\")) {\nvar file = box.files[0], allowed = box.accept.split(\",\");\nbox.setCustomValid"
+    "ity(!file ? \"\" : file.size > +box.dataset.fileLimit ? \"The uploaded file is too large.\" :\nallowed.some(functio"
+    "n (ext) { return file.name.toLowerCase().endsWith(ext); }) ? \"\" :\n\"The uploaded file is not one of the allowed"
+    " kinds.\");\nif (!box.reportValidity()) return;\n}\ngo(new URL(url, location.href).href, \"push\", form, button);\n})"
+    ";\ndocument.addEventListener(\"change\", function (e) {\nif (e.target.matches(\"input[data-file-limit]\")) e.target."
+    "setCustomValidity(\"\");\n});\nwindow.addEventListener(\"popstate\", function () {\ngo(location.href, \"pop\");\n});\nif "
+    "(!window.EventSource || !document.body.dataset.live) return;\nvar behind = false, typed = false;\nvar busy = fun"
+    "ction () {\nvar a = document.activeElement;\nreturn reorderDraft || reorderPending || typed || document.body.has"
+    "Attribute(\"aria-busy\") || document.querySelector(\"dialog[open], [data-picker-dirty], [data-picker-pending]\") |"
+    "|\n(a && a.closest && a.closest(\"[data-keyed-picker]\")) ||\n(a && a.closest && a.closest(\"main\") && /^(INPUT|TEX"
+    "TAREA|SELECT)$/.test(a.tagName));\n};\nvar pending = false, fullNeeded = false;\nvar validateManifest = function "
+    "(s) {\nreturn typeof s == \"string\" && s.length <= 800 &&\n/^[a-f0-9]{64}(;[a-z][a-z0-9-]{0,23}=[a-f0-9]{64}){1,8"
+    "}$/.test(s);\n};\nvar applyFragments = function (payload, original) {\nif (!payload || !/^\\d{1,31}$/.test(payload"
+    ".version) || !validateManifest(payload.manifest) ||\n!Array.isArray(payload.changes)) return false;\nvar old = o"
+    "riginal.split(\";\"), next = payload.manifest.split(\";\");\nif (old.length != next.length || old[0] !== next[0]) r"
+    "eturn false;\nvar commit = [], k = 0;\nfor (var i = 1; i < old.length; i++) {\nvar entry = next[i].split(\"=\"), id"
+    " = entry[0];\nif (!old[i].startsWith(id + \"=\")) return false;\nvar host = document.querySelectorAll('main [data-"
+    "plain-fragment=\"' + id + '\"]');\nif (host.length !== 1) return false;\nif (old[i] === next[i]) continue;\nvar cha"
+    "nge = payload.changes[k++];\nif (!change || change.id !== id || change.hash !== entry[1] ||\ntypeof change.html "
+    "!== \"string\" || change.html.length > 16384) return false;\nvar part = document.createElement(\"template\");\npart."
+    "innerHTML = change.html;\nif (part.content.querySelector(\"script, form, input, select, button, textarea, iframe"
+    ", a, template, [tabindex]\")) return false;\ncommit.push([host[0], part.content]);\n}\nif (k !== payload.changes.l"
+    "ength) return false;\nvar x = window.scrollX, y = window.scrollY;\ncommit.forEach(function (item) { item[0].repl"
+    "aceChildren(item[1]); });\nlocalize();\nif (window.scrollX !== x || window.scrollY !== y) window.scrollTo(x, y);"
+    "\nstoreManifest(payload.manifest);\ndocument.body.dataset.live = payload.version;\nreturn true;\n};\nvar catchUp = "
+    "function () {\nif (!behind || pending) return;\nif (behind === document.body.dataset.live) { behind = false; ful"
+    "lNeeded = false; return; }\nvar marker = manifestOn(document), manifest = marker && marker.dataset.plainManifes"
+    "t;\nif (!fullNeeded && validateManifest(manifest) && !document.body.hasAttribute(\"aria-busy\")) {\npending = true"
+    ";\nvar seen = behind, mine = turn;\nfetch(location.href, {credentials: \"same-origin\", headers: {\"X-Plain-Fragmen"
+    "ts\": manifest}}).then(function (r) {\nif (!r.ok || r.redirected || (r.headers.get(\"Content-Type\") || \"\") !== \"a"
+    "pplication/vnd.plain.fragments+json\")\nreturn null;\nreturn r.json();\n}).then(function (data) {\nif (mine !== tur"
+    "n) return;\nif (data && applyFragments(data, manifest)) {\nif (behind === seen || behind === data.version) behin"
+    "d = false;\n} else fullNeeded = true;\n}).catch(function () { if (mine === turn) fullNeeded = true; }).finally(f"
+    "unction () {\npending = false;\nif (mine === turn) catchUp();\n});\nreturn;\n}\nif (busy()) return;\nvar version = be"
+    "hind;\nbehind = false;\nfullNeeded = false;\ngo(location.href, \"live\", null, null, version);\n};\ndocument.addEvent"
+    "Listener(\"input\", function (e) {\nif (e.target.closest && !e.target.closest(\"[data-keyed-picker]\") &&\ne.target."
+    "closest(\"main form\") && e.target.type != \"search\") typed = true;\n});\ndocument.addEventListener(\"submit\", funct"
+    "ion () { typed = false; }, true);\ndocument.addEventListener(\"focusout\", function () { setTimeout(catchUp, 0); "
+    "});\ndocument.addEventListener(\"close\", function () { setTimeout(catchUp, 0); }, true);\nnew EventSource(\"/event"
+    "s\").addEventListener(\"message\", function (e) {\nif (e.data == document.body.dataset.live) return;\nbehind = e.da"
+    "ta;\ncatchUp();\n});\n})();";
 
 static const char ICONS[] =
     "activity\t<path d=\"M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l"

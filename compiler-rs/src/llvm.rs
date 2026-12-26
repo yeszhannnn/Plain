@@ -18,7 +18,7 @@ mod windows_path;
 
 const DECLS: &str = include_str!("../../runtime/declarations.llvm"); // shared with plainc
 
-pub const RUNTIME: [(&str, &str); 43] = [
+pub const RUNTIME: [(&str, &str); 44] = [
     ("python.c", include_str!("../../runtime/python.c")),
     ("archive_runner.h", include_str!("../../runtime/archive_runner.h")),
     ("crypto.c", include_str!("../../runtime/crypto.c")),
@@ -56,6 +56,7 @@ pub const RUNTIME: [(&str, &str); 43] = [
     ("files.c", include_str!("../../runtime/files.c")),
     ("json.c", include_str!("../../runtime/json.c")),
     ("net.c", include_str!("../../runtime/net.c")),
+    ("sign_in.h", include_str!("../../runtime/sign_in.h")),
     ("s3_upload.h", include_str!("../../runtime/s3_upload.h")),
     ("telegram.c", include_str!("../../runtime/telegram.c")),
     ("json.h", include_str!("../../runtime/json.h")),
@@ -1230,9 +1231,9 @@ impl<'a> Gen<'a> {
         let fl = float();
         let n = if n == "chart_value" { "thousands" } else { n }; // a chart's value is written with thousands separators
         Ok(match n {
-            "link_nonce" | "link_digest" | "link_stage" | "account_link_origin" => {
+            "link_nonce" | "link_digest" | "link_stage" | "account_link_origin" | "site_origin" | "signin_address" | "signin_person" => {
                 let name = format!("pl_{n}");
-                let arg = if matches!(n, "link_digest" | "link_stage") { "ptr" } else { "" };
+                let arg = if matches!(n, "link_digest" | "link_stage" | "signin_address" | "signin_person") { "ptr" } else { "" };
                 self.cdecls.insert(name.clone(), format!("declare ptr @{name}({arg})"));
                 let actual = if arg.is_empty() { String::new() } else { format!("ptr {a}") };
                 self.call("ptr", &name, &actual)
@@ -1482,10 +1483,6 @@ impl<'a> Gen<'a> {
                 self.cdecls.insert("pl_mfa_refresh".into(), "declare i64 @pl_mfa_refresh(i32, i32)".into());
                 let slots = format!("i32 {}, i32 {}", self.users["their.email"], self.users["their.role"]);
                 self.call("i64", "pl_mfa_refresh", &slots)
-            }
-            "oidc_current" => {
-                self.cdecls.insert("pl_oidc_current".into(), "declare i32 @pl_oidc_current()".into());
-                self.truthy("pl_oidc_current", "")
             }
             "web_is" => self.truthy("pl_web_is", &format!("ptr {}, ptr {}", vs[0], vs[1])),
             "body_form_valid" | "body_form_has" | "body_form_value" => {
@@ -2833,12 +2830,6 @@ impl<'a> Gen<'a> {
                 self.emit(format!("call void @pl_schedule(i64 {}, i32 {}, i32 {}, ptr @pl.every.{})", every, at, weekday, k));
             }
         }
-        if std::env::var("PLAIN_EXPERIMENTAL_OIDC").as_deref() == Ok("1") {
-            let source = self.string(include_str!("../../runtime/oidc_worker.py"));
-            let slots = format!("ptr {}, i32 {}, i32 {}", source, self.users["their.email"], self.users["their.role"]);
-            self.cdecls.insert("pl_enable_oidc".into(), "declare void @pl_enable_oidc(ptr, i32, i32)".into());
-            self.call("void", "pl_enable_oidc", &slots);
-        }
         if std::env::var("PLAIN_PRIVATE_MFA_REFRESH").as_deref() == Ok("1") {
             self.cdecls.insert("pl_mfa_enable".into(), "declare void @pl_mfa_enable()".into());
             self.call("void", "pl_mfa_enable", "");
@@ -2987,16 +2978,6 @@ impl<'a> Gen<'a> {
     }
 
     fn module(&mut self) -> Res<String> {
-        if std::env::var("PLAIN_EXPERIMENTAL_OIDC").as_deref() == Ok("1")
-            && (!cfg!(target_os = "linux") || !is_web(&self.prog)
-                || !self.prog.iter().any(|s| matches!(s.k, St::Handler { .. }) && &*s.file == "accounts.eng")
-                || !self.users.contains_key("their.email") || !self.users.contains_key("their.role")) {
-            return Err(EngError::new("The OIDC preview needs a native Linux app with accounts.", 0, &self.file));
-        }
-        if std::env::var("PLAIN_EXPERIMENTAL_OIDC").as_deref() == Ok("1")
-            && walk(&self.prog).iter().any(|s| matches!(s.k, St::Persist(_))) {
-            return Err(EngError::new("The OIDC preview does not support remember everything.", 0, &self.file));
-        }
         if self.cpu_physical_probe {
             assert!(self.cpu, "physical probe requires CPU hooks");
             self.cdecls.insert("pl_probe_wait".into(), "declare void @pl_probe_wait(double)".into());
@@ -4019,7 +4000,7 @@ fn build_native_units(prog: &[S], ir: &str, output: &Path, debug: bool, profile:
     let dir = temp_dir("build");
     let ll = dir.join("out.ll");
     std::fs::write(&ll, &ir).map_err(|e| EngError::new(e.to_string(), 0, ""))?;
-    let net = ["call ptr @pl_fetch", "call ptr @pl_post", "call void @pl_email("].iter().any(|call| ir.contains(call));
+    let net = ["call ptr @pl_fetch", "call ptr @pl_post", "call void @pl_email(", "call ptr @pl_signin_"].iter().any(|call| ir.contains(call));
     let web = is_web(prog);
     let workspace = ir.contains("call ptr @pl_workspace_acl(");
     let db = workspace || ir.contains("call ptr @pl_db_page(") || ir.contains("call ptr @pl_db_query_at(") || ir.contains("call ptr @pl_db_rows(");

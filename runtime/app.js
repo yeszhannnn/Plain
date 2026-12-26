@@ -726,7 +726,8 @@
   var screen = function (url) {
     var a = document.createElement("a");
     a.href = url;
-    return a.origin == location.origin && !/\.[a-z0-9]+$/i.test(a.pathname) && a.pathname.indexOf("/tap/") != 0;
+    return a.origin == location.origin && !/\.[a-z0-9]+$/i.test(a.pathname) && a.pathname.indexOf("/tap/") != 0 &&
+      a.pathname.indexOf("/sign-in/") != 0;
   };
   var keep = function () {
     history.replaceState({y: window.scrollY}, "");

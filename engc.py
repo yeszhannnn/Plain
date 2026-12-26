@@ -224,14 +224,6 @@ def main(argv):
         print(__doc__.strip())
         return 2
     cmd, path = ALIASES.get(argv[0], argv[0]), argv[1]
-    oidc = os.environ.get("PLAIN_EXPERIMENTAL_OIDC", "0")
-    if oidc not in ("0", "1"):
-        print("PLAIN_EXPERIMENTAL_OIDC must be 0 or 1.", file=sys.stderr)
-        return 2
-    if oidc == "1" and (cmd not in ("ir", "build") or
-                        any(flag in argv[2:] for flag in ("--incremental", "--target"))):
-        print("The OIDC preview uses native ir or build without --incremental or --target.", file=sys.stderr)
-        return 2
     incremental = cmd in ("check", "build") and "--incremental" in argv[2:]
     all_type_errors = cmd == "check" and "--all-type-errors" in argv[2:]
     if all_type_errors and (incremental or argv.count("--all-type-errors") != 1):

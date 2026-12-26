@@ -94,6 +94,13 @@ button {
 }
 button:hover { filter: brightness(1.06) }
 button:active { transform: scale(.99) }
+/* another way to sign in: as wide as the button above it, quieter */
+a.link[href^="/sign-in/"] {
+  display: block; width: 100%; margin: 12px 0 0; padding: 13px 18px; text-align: center; text-decoration: none;
+  font-weight: 600; color: var(--fg); background: var(--card); border-radius: var(--radius-m); box-shadow: inset 0 0 0 1px var(--line);
+}
+a.link[href^="/sign-in/"]:hover { background: var(--soft) }
+a.link[href^="/sign-in/"] + a.link:not([href^="/sign-in/"]) { display: inline-block; margin-top: 16px }
 /* a button whose tap removes the thing of its screen: quiet, in the color of danger */
 button.danger { color: var(--danger); background: transparent; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 55%, transparent) }
 button.danger:hover { filter: none; background: color-mix(in srgb, var(--danger) 10%, transparent) }

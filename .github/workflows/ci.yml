@@ -62,7 +62,7 @@ jobs:
             postgresql redis-server python3-pip
           rustup target add wasm32-unknown-unknown
           # For the system Python, not the user: the workers start it with -I.
-          sudo pip install --break-system-packages playwright authlib==1.6.5 fido2==1.2.0 pyotp==2.9.0 openpyxl xlsxwriter
+          sudo pip install --break-system-packages playwright fido2==1.2.0 pyotp==2.9.0 openpyxl xlsxwriter
           python3 -m playwright install --with-deps chromium
           npm install --global tree-sitter-cli
           curl -sSfL https://github.com/neovim/neovim/releases/download/v0.10.4/nvim-linux-x86_64.tar.gz -o nvim.tar.gz

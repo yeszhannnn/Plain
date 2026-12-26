@@ -89,6 +89,13 @@ typedef struct {
     Sha inner, outer;
 } Hmac;
 
+void pl_sha256(const void *data, size_t n, unsigned char out[32]) {
+    Sha s;
+    sha_init(&s);
+    sha_add(&s, data, n);
+    sha_end(&s, out);
+}
+
 static void hmac_key(Hmac *m, const uint8_t *key, size_t n) {
     uint8_t k[64] = {0}, pad[64];
     if (n > 64) {

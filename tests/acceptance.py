@@ -1,7 +1,7 @@
 """Run the acceptance checks: whole programs with real browsers, databases and servers on this computer.
 
     python tests/acceptance.py                 every check whose tools are installed
-    python tests/acceptance.py window oidc     only the checks with these words in their names
+    python tests/acceptance.py window mysql    only the checks with these words in their names
     python tests/acceptance.py --require-all   a missing tool is a failure (CI)
 
 The unit tests (python -m unittest discover tests) need none of these tools.
@@ -52,7 +52,6 @@ CHECKS = {
     "mixed_preview_startup_cleanup.py": "{!clang-19} PLAIN_PREVIEW_RUST={rust}",
     "offline_browser.py": "{playwright} {offline} --chromium {chromium} --native {rust}",
     "offline_worker_*.mjs": "{offline}/offline-assets.js",
-    "oidc_loopback.py": "{authlib} PLAIN_EXPERIMENTAL_OIDC=1 {rs:examples/web/oidc-account.eng}",
     "parallel_debug_native.py": "{rust}",
     "postgresql_backup_native.py": "{postgres} --rust {rust}",
     "postgresql_multi_instance.py": "{postgres} --rust {rust}",
@@ -99,7 +98,7 @@ def fill(word, rust, folder, env):
         return []
     if what == "rust":
         return [before + str(rust)]
-    if what in ("playwright", "authlib", "pyotp", "fido2", "openpyxl"):
+    if what in ("playwright", "pyotp", "fido2", "openpyxl"):
         if importlib.util.find_spec(what) is None:
             raise Missing(f"the Python package {what}")
         return []

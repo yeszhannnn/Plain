@@ -1,0 +1,22 @@
+Note: accounts that sign in with Google or GitHub, or with a password.
+Note: before running, set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET
+Note: (docs/sign-in.md says where they come from).
+the app is called "Reading list".
+the app has accounts with the roles "admin" and "member", signing in with "Google" and "GitHub", in the database "reading.db".
+the navigation bar has "Books" and "Sign in".
+only someone signed in can open the "Books" screen.
+
+a book has a title.
+
+on the "Books" screen
+  show a heading "Your books".
+  for every book in their books, show a card with the title of book.
+  when their books are empty, say "Nothing to read yet".
+  show a text box "Title" as their title, required.
+  show a button "Add".
+that's all.
+
+when someone taps "Add"
+  add a new book with title their title to their books.
+  set their title to "".
+that's all.

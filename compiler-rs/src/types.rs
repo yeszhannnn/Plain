@@ -1951,7 +1951,11 @@ impl Checker {
             Rc::new(move |c| format!("\"{}\" needs text, but \"{}\" is {}.", en(&e), sub, c.words(&a0, false)))
         };
         match n {
-            "link_nonce" | "account_link_origin" => Ok(text_t()),
+            "signin_address" | "signin_person" => {
+                self.eq(&a0, &list_t(text_t()), m("The steps of signing in take texts."))?;
+                Ok(text_t())
+            }
+            "link_nonce" | "account_link_origin" | "site_origin" => Ok(text_t()),
             "link_digest" | "link_stage" => {
                 self.eq(&a0, &text_t(), m("An account link token is text."))?;
                 Ok(text_t())
@@ -2425,7 +2429,7 @@ impl Checker {
             }
             "kind_name" | "error_kind" => Ok(text_t()),
             "mfa_refresh" => Ok(int()),
-            "web_is" | "every" | "web_csrf" | "oidc_current" => Ok(boolean()),
+            "web_is" | "every" | "web_csrf" => Ok(boolean()),
             "enable_uploads" => Ok(int()),
             "https" => {
                 if !self.site {

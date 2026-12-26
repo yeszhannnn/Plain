@@ -237,9 +237,6 @@ static char *ws_error(int code,const char *body){
     status=code;forced_type=api_json_type;buf_puts(&page,body);return pl_strdup("");
 }
 static char *ws_open(const char *room,int account){
-#ifdef PL_WS_OIDC_CONFIGURED
-    if(PL_WS_OIDC_CONFIGURED())return ws_error(403,"{\"error\":\"Forbidden\"}");
-#endif
     const char *host=pl_request_header("Host"), *origin=pl_request_header("Origin");
     const char *key=pl_request_header("Sec-WebSocket-Key"), *protocol=pl_request_header("Sec-WebSocket-Protocol");
     char expected[64],offer[96];
