@@ -132,6 +132,26 @@ static void append_query_row(Buf *b, sqlite3_stmt *st, int row) {
     buf_putc(b, '}');
 }
 
+/* Match the reference's single-statement boundary. Do not prepare the
+ * suffix: some SQLite PRAGMAs have effects during preparation itself. */
+static int query_has_suffix(const char *tail) {
+    while (tail && *tail) {
+        if (strchr(" \t\r\n\f", *tail)) { tail++; continue; }
+        if (tail[0] == '-' && tail[1] == '-') {
+            while (*tail && *tail != '\n') tail++;
+            continue;
+        }
+        if (tail[0] == '/' && tail[1] == '*') {
+            const char *end = strstr(tail + 2, "*/");
+            if (!end) return 0;
+            tail = end + 2;
+            continue;
+        }
+        return 1;
+    }
+    return 0;
+}
+
 static char *db_query_at(const char *db, const char *sql, List *values, const char *descs,
                      const char *source, int32_t line) {
     QueryTrace trace = query_trace_start(source, line);
@@ -166,7 +186,12 @@ static char *db_query_at(const char *db, const char *sql, List *values, const ch
     }
     track_database(nz(db));
     sqlite3_busy_timeout(h, 10000); /* rules run at the same time: wait for another's write, up to 10 seconds */
-    if (sqlite3_prepare_v2(h, nz(sql), -1, &st, NULL) != SQLITE_OK) goto failed;
+    const char *tail = NULL;
+    if (sqlite3_prepare_v2(h, nz(sql), -1, &st, &tail) != SQLITE_OK) goto failed;
+    if (query_has_suffix(tail)) {
+        snprintf(err, sizeof err, "You can only execute one statement at a time");
+        goto failed;
+    }
     int64_t supplied = pl_list_len(values);
     int expected = st ? sqlite3_bind_parameter_count(st) : 0;
     if (supplied != expected) {

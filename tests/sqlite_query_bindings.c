@@ -47,4 +47,11 @@ int main(int argc, char **argv) {
     reject("select ?",&a,"i","column index out of range");
     pl_sqlite.bind_int64=real_bind;
     assert(steps==6 && finalized==8 && closed==8);
+    reject("select 1; select 2",NULL,"","You can only execute one statement at a time");
+    reject("create table x(a); invalid",NULL,"","You can only execute one statement at a time");
+    reject("select 1;;",NULL,"","You can only execute one statement at a time");
+    assert(steps==6 && finalized==11 && closed==11);
+    assert(!strcmp(pl_db_query(":memory:", "select ';' AS v; -- valid suffix",NULL,""), "[{\"v\": \";\"}]"));
+    pl_db_query(":memory:", "select 1; /* valid suffix */",NULL,"");
+    assert(steps==10 && finalized==13 && closed==13);
 }

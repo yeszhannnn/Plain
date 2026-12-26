@@ -79,7 +79,7 @@ class KeptSQLiteRetry(unittest.TestCase):
                            check=True, timeout=5)
             spans = [json.loads(line)["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
                      for line in trace.read_bytes().splitlines()]
-            self.assertEqual([span["status"]["code"] for span in spans], [2, 2, 2, 2, 0, 0, 0, 2])
+            self.assertEqual([span["status"]["code"] for span in spans], [2, 2, 2, 2, 0, 0, 0, 2, 2, 2, 2, 0, 0])
             self.assertTrue(all(span["name"] == "db.query" and span["parentSpanId"] == "2" * 16
                                 for span in spans))
 
