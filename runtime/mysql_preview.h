@@ -13,6 +13,7 @@ static int my_selected(const char *db) {
 
 #ifdef PLAIN_MYSQL_PREVIEW
 #include <mysql/mysql.h>
+#include "mysql_datetime.h"
 #if MYSQL_VERSION_ID < 80000 || MYSQL_VERSION_ID >= 80100
 #error "MySQL preview requires official MySQL 8.0 client headers"
 #endif
@@ -216,7 +217,10 @@ static char *my_query(const char *db,const char *sql,List *values,const char *de
             q.cell[len]=0;
             if (my_numeric(fields[i].type)) buf_puts(&output,pg_json_number(q.cell)?q.cell:"null");
             else if (memchr(q.cell,0,len)) my_fail(&q,trace,"Embedded NUL cannot be represented as Plain Text");
-            else json_text(&output,q.cell);
+            else {
+                char normalized[27];
+                json_text(&output,my_datetime_text(&fields[i],q.cell,len,normalized));
+            }
             free(q.cell); q.cell=NULL;
         }
         buf_putc(&output,'}');

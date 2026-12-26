@@ -37,8 +37,15 @@ Native integer and real parameters use the driver's corresponding types.
 Monetary parameters use exact fixed-scale text. Numeric result columns
 are validated JSON number lexemes; reference Decimal rendering keeps exact
 digits and scale without conversion to binary floating point. SQL NULL
-becomes JSON null. Binary columns are represented as null. Other types are
-not covered by acceptance. Queries are not pooled; a failed conversion
+becomes JSON null. Binary columns are represented as null. For valid
+DATETIME and TIMESTAMP text, the native preview uses the reference
+datetime spelling: omit an all-zero fractional part or write six digits
+when it is nonzero. The MySQL 8.0 client string conversion otherwise uses
+the column's declared precision, which Connector/Python's decoded value
+does not expose in its column description. This is a representation-only
+normalization of valid values, not full temporal acceptance. TIME (including
+negative values), zero/invalid dates and other types are not covered by
+acceptance. Queries are not pooled; a failed conversion
 does not roll back a statement that already executed under autocommit.
 
 No database SQL has been run in the development environment. Acceptance
