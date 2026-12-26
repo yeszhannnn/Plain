@@ -718,6 +718,13 @@ fn command_arg(&self, value: Datum, ty: &Ty) -> Option<Datum> {
     }
 }
 
+fn date_result<T>(&self, r: Result<T, crate::dates::preview::Failure>) -> Option<T> {
+    match r {
+        Ok(value) => Some(value),
+        Err(crate::dates::preview::Failure::Date(message)) => self.raise("date", message),
+        Err(crate::dates::preview::Failure::Unsupported) => None,
+    }
+}
 fn pattern_result<T>(&self, source: &str, r: Result<T, crate::pattern::preview::Failure>) -> Option<T> {
     match r {
         Ok(value) => Some(value),
@@ -831,6 +838,28 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
                     self.money(n * i128::from(currency.scale()), currency)?
                 }
                 _ => return None,
+            }
+        }
+        Ex::Builtin(op, args) if matches!(op.as_str(), "in_zone" | "date_format" | "date_read") && args.len() == 2 => {
+            let Text(text)=self.eval(&args[0],f)? else{return None;};
+            let Text(extra)=self.eval(&args[1],f)? else{return None;};
+            let result=match op.as_str() {
+                "in_zone"=>crate::dates::preview::in_zone(&text,&extra),
+                "date_format"=>crate::dates::preview::format(&text,&extra),
+                "date_read"=>crate::dates::preview::read(&text,&extra),
+                _=>return None,
+            };
+            Text(self.date_result(result)?)
+        }
+        Ex::Builtin(op,args) if crate::types::date_unit(op).is_some() && args.len()==2 => {
+            let unit=crate::types::date_unit(op)?;
+            let Text(text)=self.eval(&args[0],f)? else{return None;};
+            if op.ends_with("_between") {
+                let Text(other)=self.eval(&args[1],f)? else{return None;};
+                Int(self.date_result(crate::dates::preview::between(&text,&other,unit))?)
+            } else {
+                let n=number(self.eval(&args[1],f)?)?;
+                Text(self.date_result(crate::dates::preview::add(&text,n,unit,op.ends_with("_before")))?)
             }
         }
         Ex::Builtin(op, args) if op == "pattern_all" && args.len() == 2 => {

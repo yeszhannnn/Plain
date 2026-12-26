@@ -230,4 +230,5 @@ pub fn pattern_problem(source: &str, whole: bool) -> Option<&'static str> {
 }
 
 // The browser preview executes a bounded, import-free subset of this grammar.
+#[cfg(any(test, all(target_arch = "wasm32", target_os = "unknown")))]
 pub(crate) mod preview;

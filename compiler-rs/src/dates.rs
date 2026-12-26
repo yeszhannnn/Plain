@@ -63,3 +63,7 @@ pub fn is_moment(text: &str) -> bool {
     }
     i == n && y >= 1 && (1..=12).contains(&mo) && d >= 1 && d <= month_days(y, mo) && h <= 23 && mi <= 59 && sec <= 59
 }
+
+// Deterministic, bounded date operations for the import-free browser compiler.
+#[cfg(any(test, all(target_arch = "wasm32", target_os = "unknown")))]
+pub(crate) mod preview;

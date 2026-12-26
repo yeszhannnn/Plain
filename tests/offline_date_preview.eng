@@ -1,0 +1,24 @@
+say 1 month after "2024-01-31".
+say 1 year after "2024-02-29".
+say 2 days after "1900-02-28".
+say 2 days after "2000-02-28".
+say 2 hours before "2026-01-01T01:15+05:30".
+say the weeks between "2026-01-10" and "2026-01-01".
+say the months between "2026-01-31" and "2026-02-28".
+say the minutes between "2026-01-01T12:30:00+05:30" and "2026-01-01T07:15:00Z".
+say "0001-01-01" written in the format "Weekday, DD Month YYYY".
+say "2026-07-01T09:30:00Z" in the time zone "-03:30".
+say "2026-07-01T09:30:00" in the time zone "+05:45".
+say "2026-07-01T09:30:00+05:00" in the time zone "UTC".
+say "2026-03-29T02:30:00" in the time zone "Europe/Berlin".
+say "2026-10-25T02:30:00" in the time zone "Europe/Berlin".
+say "2026-03-08T02:30:00" in the time zone "America/New_York".
+say "2026-11-01T01:30:00" in the time zone "America/New_York".
+say "2026-03-29T01:30:00" in the time zone "Europe/Lisbon".
+say "2026-10-25T01:30:00" in the time zone "Europe/Lisbon".
+say "Monday 7 jULy 2025 9:5" read in the format "Weekday DD Month YYYY hh:mm".
+say "2026-12-31" written in the format "日 DD / Month, Weekday".
+try to say 1 day before "0001-01-01", and if that fails, say the error kind and then ":" and then the error.
+try to say 1 day after "9999-12-31", and if that fails, say the error kind and then ":" and then the error.
+try to say the hours between "2026-01-01" and "2026-01-01T00:00:00Z", and if that fails, say the error kind and then ":" and then the error.
+try to say "2026-02-30" read in the format "YYYY-MM-DD", and if that fails, say the error kind and then ":" and then the error.

@@ -20,7 +20,7 @@ async function run(source, mode) {
 }
 
 assert.equal(examples.length, 14);
-assert.equal(examples.filter(e => e.run).length, 11);
+assert.equal(examples.filter(e => e.run).length, 12);
 for (const example of examples) {
     const checked = await run(example.source, 0);
     const explained = await run(example.source, 1);
@@ -32,4 +32,4 @@ for (const example of examples) {
         assert.equal(actual.output, expected, example.name);
     }
 }
-console.log('14 Check/Explain and 11 exact Worker Run cases passed (not browser UI)');
+console.log('14 Check/Explain and 12 exact Worker Run cases passed (not browser UI)');
