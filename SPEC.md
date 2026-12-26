@@ -794,6 +794,9 @@ set the age of bob to nothing.
 - A value of the type, or `nothing`, can be stored in it. A name that gets such a value holds a value or nothing too (`set phone to the phone of bob`), and so can be given plain values later.
 - `X is nothing`, `X is something` (also `is not nothing`) check it.
 - It can't be used where a plain value is needed (arithmetic, comparing, sorting, text work): that is a compile error. `X defaulting to Y` gives the value, or `Y` when it is nothing; `Y` has the plain type.
+- `X defaulting to Y` also answers for what may not be there at all: `item 9 of scores`, `the last item of names`,
+  `the largest of scores` (also `smallest`, `average`, `the book in the books with the largest year`), `the price of "tea"`
+  in a table; and the same `rounded`. Without `defaulting to` these fail while the program runs. Both sides are worked out.
 - It prints as the value or `nothing`; in JSON it is the value or `null`, and a missing or `null` key reads as `nothing`.
 - Natively a whole number, decimal, yes/no or money value that may be nothing is kept in a small box; text, lists, tables and things are kept as they are.
 

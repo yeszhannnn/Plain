@@ -18,7 +18,7 @@ from .core import (AddTo, Ask, Assign, Bin, Break, Builtin, Call, CallStmt, Cmp,
                    RemoveValue, Repeat, Reply, Return, Reverse, Slice, Sort, Text, BoolLit, Truth, Var, While, WriteFile,
                    english, New, Field, Nothing, FuncSig, clone_body, Try, Fail, ErrorText, Comprehension, BestBy,
                    FromJson, Eval, spec_words, Lambda, Apply, IsKind, Parallel, stmt_exprs, walk_expr,
-                   lambdas_in, walk_stmts, ToMoney, Foreign, Background, Await)
+                   lambdas_in, walk_stmts, ToMoney, Foreign, Background, Await, may_be_missing)
 from .errors import EngError
 from .parser import english_choices
 from .values import JSON_WANTS, NUMBER_FORMATS, TIME_UNITS, _parse_moment, pattern_problem
@@ -1173,10 +1173,19 @@ class Checker:
             return TEXT
         if n == "or_else":
             inner = self.new()
+            other = lambda s, d: f'"{english(e)}" needs {words(d)} after "defaulting to", not {words(s)}.'
+            if may_be_missing(e.args[0]) is not None:
+                def decide(c):
+                    if c.name == "Maybe":
+                        self.eq(a0, MaybeT(inner), "")
+                    else:
+                        self.flow(a0, inner, other)
+                    self.flow(ts[1], inner, other)
+                self.when_known(a0, decide, lambda: (self.flow(a0, inner, other), self.flow(ts[1], inner, other)))
+                return inner
             self.eq(a0, MaybeT(inner), lambda: f'"{english(e.args[0])}" is {words(a0)}, which can\'t be nothing, so '
                                                f'it needs no "defaulting to".')
-            self.flow(ts[1], inner, lambda s, d: f'"{english(e)}" needs {words(d)} after "defaulting to", '
-                                                 f'not {words(s)}.')
+            self.flow(ts[1], inner, other)
             return inner
         if n.startswith("json_") and n[5:] in JSON_WANTS:
             for t in ts:

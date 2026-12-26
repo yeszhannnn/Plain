@@ -1238,6 +1238,19 @@ pub fn stmt_exprs(s: &Stmt) -> Vec<E> {
     }
 }
 
+/// What an expression that may have no answer looks in: the fifth of three items, the largest of an empty list, the
+/// price of something without one. None for the other ones ("defaulting to" gives the answer instead).
+pub fn may_be_missing(e: &E) -> Option<Vec<E>> {
+    match &e.k {
+        Ex::Index { container, index, .. } => Some(std::iter::once(container.clone()).chain(index.clone()).collect()),
+        Ex::Lookup { table, key, .. } => Some(vec![table.clone(), key.clone()]),
+        Ex::BestBy { items, .. } => Some(vec![items.clone()]),
+        Ex::Builtin(n, args) if matches!(n.as_str(), "average" | "largest" | "smallest") => Some(args.clone()),
+        Ex::Builtin(n, args) if matches!(n.as_str(), "round" | "round_up" | "round_down") => may_be_missing(&args[0]),
+        _ => None,
+    }
+}
+
 /// How an app's rules write the lists kept in a database (the end of any rule: Parser::keep_stored), or None.
 pub fn kept_together(prog: &[S]) -> Option<E> {
     prog.iter().filter_map(|rule| match &rule.k {

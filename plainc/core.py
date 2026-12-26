@@ -1251,6 +1251,22 @@ def rule_body(rule, kind):
     return body
 
 
+def may_be_missing(e):
+    """What an expression that may have no answer looks in: the fifth of three items, the largest of an empty list,
+    the price of something without one. None for the other ones ("defaulting to" gives the answer instead)."""
+    if isinstance(e, Index):
+        return [e.container] + ([e.index] if e.index is not None else [])
+    if isinstance(e, Lookup):
+        return [e.table, e.key]
+    if isinstance(e, BestBy):
+        return [e.items]
+    if isinstance(e, Builtin) and e.name in ("average", "largest", "smallest"):
+        return list(e.args)
+    if isinstance(e, Builtin) and e.name in ("round", "round_up", "round_down"):
+        return may_be_missing(e.args[0])
+    return None
+
+
 def kept_together(prog):
     """How an app's rules write the lists kept in a database (the end of any rule: app.keep_stored), or None."""
     for rule in prog:

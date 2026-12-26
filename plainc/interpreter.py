@@ -1,6 +1,6 @@
 """Runs Core IR directly. This is the reference: native binaries must print the same."""
 
-from copy import deepcopy
+from copy import copy, deepcopy
 import hashlib
 import hmac
 import json
@@ -24,7 +24,7 @@ from .core import (AddTo, Ask, Assign, Bin, Break, Builtin, Call, CallStmt, Cmp,
                    english, New, Field, Nothing, Try, Fail, ErrorText, Comprehension, BestBy, FromJson, Eval,
                    Lambda, Apply, IsKind, Parallel, ToMoney, Foreign, PY_RUNNER, spec_phrase, Background,
                    Await, stored_lists, is_as_one, as_one_names, rule_temporaries, is_job, job_timing, job_first_run,
-                   rule_kinds, rule_body, kept_together)
+                   rule_kinds, rule_body, kept_together, may_be_missing)
 from .local_trace import current_trace, trace_span
 from .errors import EngError
 from . import values
@@ -599,8 +599,35 @@ class Interpreter:
         return {">": lambda: a > b, "<": lambda: a < b, ">=": lambda: a >= b, "<=": lambda: a <= b,
                 "==": lambda: a == b, "!=": lambda: a != b}[e.op]()
 
+    def or_missing(self, e):
+        """the largest of scores defaulting to 0: whether there is an answer comes first."""
+        x = whole = copy(e.args[0])
+        while isinstance(x, Builtin) and x.name in ("round", "round_up", "round_down"):
+            x.args = [copy(x.args[0])]
+            x = x.args[0]
+        parts = may_be_missing(x)
+        vs = [self.ev(p) for p in parts]
+        other = coerce(self.ev(e.args[1]), self.T(e))
+        if not (vs[1] in vs[0] if isinstance(x, Lookup) else 1 <= vs[1] <= len(vs[0]) if len(vs) > 1 else vs[0]):
+            return other
+        known = [Num(v) for v in vs]                    # ev gives back what is in a Num
+        for p, v in zip(parts, known):
+            v.ty = p.ty
+        if isinstance(x, Lookup):
+            x.table, x.key = known
+        elif isinstance(x, Index):
+            x.container, x.index = known[0], known[1] if len(known) > 1 else None
+        elif isinstance(x, BestBy):
+            x.items = known[0]
+        else:
+            x.args = known
+        v = self.ev(whole)
+        return other if v is None else coerce(v, self.T(e))
+
     def builtin(self, e):
         n = e.name
+        if n == "or_else" and may_be_missing(e.args[0]) is not None:
+            return self.or_missing(e)
         site = (self.file, self.line) if n == "db_query" and self.slow_query_ns is not None else None
         args = [self.ev(a) for a in e.args]
         a = args[0] if args else None

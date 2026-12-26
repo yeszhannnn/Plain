@@ -1,0 +1,34 @@
+a book has a title, a year (number) and a note (text or nothing).
+set scores to an empty list.
+add 3 to scores.
+remove item 1 from scores.
+say the largest of scores defaulting to 0.
+say (the smallest of scores defaulting to 7) plus 1.
+say the average of scores defaulting to 0.
+add 5 to scores.
+add 8 to scores.
+say the largest of scores defaulting to 0.
+say the average of scores defaulting to 0.
+say item 9 of scores defaulting to -1.
+say item 2 of scores defaulting to -1.
+say the last item of scores defaulting to -1.
+set names to "Ana" and "Bob".
+say item 3 of names defaulting to "nobody".
+say letter 9 of "word" defaulting to "?".
+say letter 1 of "word" defaulting to "?".
+the price of "coffee" is 900.
+say the price of "tea" defaulting to 0.
+say the price of "coffee" defaulting to 0.
+set books to (a new book with title "Dune", year 1965, note "sand") and (a new book with title "Emma", year 1815).
+say the note of item 2 of books defaulting to "no note".
+the remark of "a" is the note of item 1 of books.
+the remark of "b" is the note of item 2 of books.
+for every key in ("a", "b" and "c"), say the remark of key defaulting to "none".
+to find the best of some numbers, give back the largest of the numbers defaulting to 1.
+say the best of scores.
+set costs to 3 dollars and 5 dollars.
+say the largest of costs defaulting to (0 dollars).
+say (the average of costs rounded) defaulting to (0 dollars).
+say (item 9 of scores) rounded defaulting to 2.
+say the largest of scores defaulting to 0.5.
+say the title of ((the book in books with the largest year) defaulting to item 1 of books).

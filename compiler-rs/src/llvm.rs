@@ -207,6 +207,7 @@ struct Gen<'a> {
     links: Vec<String>,               // their libraries
     one_file: bool,
     sig: Option<Sig>,
+    ready: HashMap<*const Expr, String>,  // expressions already worked out (or_missing)
     keeper: Option<E>,                // how rules write what the app keeps in a database (core::kept_together)
     kinds: Vec<i32>,                  // what each rule of a site may change (core::rule_kinds)
     temps: Vec<(String, String, Ty)>, // each request's own names: locals of the rules
@@ -279,6 +280,7 @@ impl<'a> Gen<'a> {
             sig: None,
             kinds,
             keeper,
+            ready: HashMap::new(),
             temps,
             temp_names,
             profile_line: None,
@@ -571,6 +573,9 @@ impl<'a> Gen<'a> {
     }
 
     fn expr_s(&mut self, e: &E, share: bool) -> Res<String> {
+        if let Some(v) = self.ready.get(&std::rc::Rc::as_ptr(e)) {
+            return Ok(v.clone());
+        }
         let t = self.ty(e);
         Ok(match &e.k {
             Ex::Num(n) => n.to_string(),
@@ -867,6 +872,67 @@ impl<'a> Gen<'a> {
                 o
             }
         })
+    }
+
+    /// a, which may be nothing, or d when it is.
+    fn or_nothing(&mut self, a: &str, d: String, t: &Ty) -> String {
+        if llt(t) == "ptr" {
+            let null = self.t();
+            self.emit(format!("{} = icmp eq ptr {}, null", null, a));
+            let r = self.t();
+            self.emit(format!("{} = select i1 {}, ptr {}, ptr {}", r, null, d, a));
+            return r;
+        }
+        let ds = self.to_slot(d, t);
+        let slot = self.call("i64", "pl_unbox_or", &format!("ptr {}, i64 {}", a, ds));
+        self.from_slot(slot, t)
+    }
+
+    /// the largest of scores defaulting to 0: whether there is an answer comes first.
+    fn or_missing(&mut self, x: &E, other: &E, t: &Ty) -> Res<String> {
+        let parts = may_be_missing(x).unwrap();
+        let vs = parts.iter().map(|p| self.expr(p)).collect::<Res<Vec<String>>>()?;
+        let d = self.expr(other)?;
+        let d = self.conv(d, &self.ty(other), t);
+        let mut inside = vec![];
+        walk_expr(x, &mut inside);
+        let table = inside.iter().any(|y| matches!(&y.k, Ex::Lookup { table, .. } if std::rc::Rc::ptr_eq(table, &parts[0])));
+        let there = if table {
+            let key = self.to_slot(vs[1].clone(), &self.ty(&parts[1]));
+            self.truthy("pl_map_has", &format!("ptr {}, i64 {}", vs[0], key))
+        } else {
+            let len = if self.ty(&parts[0]).name() == "Text" { "pl_text_len" } else { "pl_list_len" };
+            let size = self.call("i64", len, &format!("ptr {}", vs[0]));
+            let there = self.t();
+            if vs.len() > 1 {
+                let at = self.t();
+                self.emit(format!("{} = sub i64 {}, 1", at, vs[1]));
+                self.emit(format!("{} = icmp ult i64 {}, {}", there, at, size));
+            } else {
+                self.emit(format!("{} = icmp ne i64 {}, 0", there, size));
+            }
+            there
+        };
+        let slot = self.t().replace("%t", "%or");
+        let lt = llt(t);
+        self.alloca(&slot, &lt);
+        self.emit(format!("store {} {}, ptr {}", lt, d, slot));
+        let (found, done) = (self.label("or.there"), self.label("or.done"));
+        self.term(format!("br i1 {}, label %{}, label %{}", there, found, done));
+        self.start(&found);
+        self.ready.extend(parts.iter().map(std::rc::Rc::as_ptr).zip(vs));
+        let v = self.expr(x)?;
+        for p in &parts {
+            self.ready.remove(&std::rc::Rc::as_ptr(p));
+        }
+        let xt = self.ty(x);
+        let v = if xt.name() == "Maybe" { self.or_nothing(&v, d, t) } else { self.conv(v, &xt, t) };
+        self.emit(format!("store {} {}, ptr {}", lt, v, slot));
+        self.term(format!("br label %{}", done));
+        self.start(&done);
+        let r = self.t();
+        self.emit(format!("{} = load {}, ptr {}", r, lt, slot));
+        Ok(r)
     }
 
     fn lookup_slot(&mut self, e: &E, create: bool) -> Res<String> {
@@ -1227,6 +1293,9 @@ impl<'a> Gen<'a> {
             self.start(&same);
             return Ok("0".to_string());
         }
+        if n == "or_else" && may_be_missing(&args[0]).is_some() {
+            return self.or_missing(&args[0], &args[1], t);
+        }
         if n == "db_keep_all" {
             let slot = self.t().replace("%t", "%keep");
             self.alloca(&slot, "ptr");
@@ -1419,19 +1488,8 @@ impl<'a> Gen<'a> {
             "new_id_like" => self.call("ptr", "pl_new_id", &format!("ptr {}", a)),
             "or_else" => {
                 // the phone of ana defaulting to "none"
-                let inner = t.clone();
-                let d = self.conv(vs[1].clone(), &ts[1], &inner);
-                if llt(&inner) == "ptr" {
-                    let null = self.t();
-                    self.emit(format!("{} = icmp eq ptr {}, null", null, a));
-                    let r = self.t();
-                    self.emit(format!("{} = select i1 {}, ptr {}, ptr {}", r, null, d, a));
-                    r
-                } else {
-                    let ds = self.to_slot(d, &inner);
-                    let slot = self.call("i64", "pl_unbox_or", &format!("ptr {}, i64 {}", a, ds));
-                    self.from_slot(slot, &inner)
-                }
+                let d = self.conv(vs[1].clone(), &ts[1], t);
+                self.or_nothing(&a, d, t)
             }
             "json_int" => self.call("i64", "pl_json_at_int", &format!("ptr {}, ptr {}", vs[1], a)),
             "json_float" => self.call("double", "pl_json_at_float", &format!("ptr {}, ptr {}", vs[1], a)),

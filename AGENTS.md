@@ -335,6 +335,9 @@ to find the area of a square, give back the side of the square times the side of
 say the area of (a new square with side 2.0).
 ```
 
+`defaulting to` also answers for a missing item: `the largest of scores defaulting to 0`,
+`the price of "tea" defaulting to 0`, `item 9 of names defaulting to "nobody"`.
+
 Only a value whose type says `or nothing` (or a thing of a kind) can be nothing; use it through `defaulting to` or
 check `is nothing` / `is something`. A command for a one-of kind needs a version for every choice, or it does not
 compile. Kind names are single words. In the default 2026 edition, use a comparison for yes/no: `set ok to 1 is 1.`

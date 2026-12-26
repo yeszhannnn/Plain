@@ -15,7 +15,7 @@ on the "Board" screen:
 class KeptLocations(unittest.TestCase):
     def test_each_table_keeps_its_declaration(self):
         prog, _ = parse_program(src, "desk.eng")
-        found = {"drivers": [], "deliveries": []}
+        found, together = {"drivers": [], "deliveries": []}, []
         for stmt in walk_stmts(prog):
             expr = getattr(stmt, "expr", None)
             if isinstance(expr, Builtin) and expr.name in ("db_rows", "db_keep"):
@@ -23,6 +23,9 @@ class KeptLocations(unittest.TestCase):
                 found[table].append(expr.name)
                 self.assertEqual((stmt.file, stmt.line), ("desk.eng", src.splitlines().index(
                     f'the app keeps {table} in the database "desk.db".') + 1))
+            elif isinstance(expr, Builtin) and expr.name == "db_keep_all":      # both lists, written together
+                together += [arg.value for arg in expr.args[1::3]]
         for ops in found.values():
             self.assertEqual(ops.count("db_rows"), 1)
-            self.assertGreaterEqual(ops.count("db_keep"), 2)
+            self.assertEqual(ops.count("db_keep"), 1)
+        self.assertEqual(together[:2], ["drivers", "deliveries"])

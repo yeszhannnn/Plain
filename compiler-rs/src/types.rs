@@ -2208,17 +2208,30 @@ impl Checker {
             "or_else" => {
                 let inner = self.new();
                 let (x0, a00) = (args[0].clone(), a0.clone());
+                let e3 = e.clone();
+                let other: Msg2 = Rc::new(move |c, s, d| {
+                    format!("\"{}\" needs {} after \"defaulting to\", not {}.", en(&e3), c.words(d, false), c.words(s, false))
+                });
+                if may_be_missing(&args[0]).is_some() {
+                    let (value, default, into) = (a0.clone(), ts[1].clone(), inner.clone());
+                    let both = Rc::new(move |c: &mut Checker, maybe: bool| {
+                        if maybe {
+                            c.eq(&value, &maybe_t(into.clone()), m(""))?;
+                        } else {
+                            c.flow(value.clone(), into.clone(), other.clone())?;
+                        }
+                        c.flow(default.clone(), into.clone(), other.clone())
+                    });
+                    let last = both.clone();
+                    self.when_known(a0, move |c, k| both(c, k.name == "Maybe"), Some(Box::new(move |c| last(c, false))), false)?;
+                    return Ok(inner);
+                }
                 self.eq(
                     &a0,
                     &maybe_t(inner.clone()),
                     Rc::new(move |c| format!("\"{}\" is {}, which can't be nothing, so it needs no \"defaulting to\".", en(&x0), c.words(&a00, false))),
                 )?;
-                let e3 = e.clone();
-                self.flow(
-                    ts[1].clone(),
-                    inner.clone(),
-                    Rc::new(move |c, s, d| format!("\"{}\" needs {} after \"defaulting to\", not {}.", en(&e3), c.words(d, false), c.words(s, false))),
-                )?;
+                self.flow(ts[1].clone(), inner.clone(), other)?;
                 Ok(inner)
             }
             _ if n.strip_prefix("json_").map_or(false, |w| crate::dates::JSON_WANTS.contains(&w)) => {

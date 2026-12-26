@@ -16,7 +16,7 @@ from .core import (AddTo, Ask, Assign, Bin, Break, Builtin, Call, CallStmt, Cmp,
                    RemoveValue, Repeat, Reply, Return, Reverse, Slice, Sort, Text, BoolLit, Truth, Var, While, WriteFile,
                    english, is_bot, walk_stmts, New, Field, Nothing, Try, Fail, ErrorText, Comprehension, BestBy,
                    FromJson, Eval, Lambda, Apply, lambdas_in, IsKind, Parallel, walk_expr, stmt_exprs, ToMoney,
-                   Foreign, foreign_in, spec_phrase, Background, Await, english, stored_lists, is_as_one, as_one_names, rule_temporaries, rule_kinds, rule_body, kept_together, is_job, job_timing)
+                   Foreign, foreign_in, spec_phrase, Background, Await, english, stored_lists, is_as_one, as_one_names, rule_temporaries, rule_kinds, rule_body, kept_together, may_be_missing, is_job, job_timing)
 from fractions import Fraction
 from decimal import Decimal
 from .errors import EngError
@@ -326,6 +326,7 @@ class Gen:
         temps = rule_temporaries(prog) if web else []
         self.kinds = rule_kinds(prog, temps) if web else []
         self.keeper = kept_together(prog) if web else None
+        self.ready = {}      # expressions already worked out, by id (or_missing)
         self.temps = [g for g in self.globals_ if g[0] in temps]     # each request's own: locals of the rules
         self.globals_ = [g for g in self.globals_ if g[0] not in temps]
         self.temp_names = set(temps)
@@ -465,6 +466,8 @@ class Gen:
         so a text that is being built in place may stay unshared."""
         t = self.T(e)
         f = self.f
+        if self.ready and id(e) in self.ready:
+            return self.ready[id(e)]
         if isinstance(e, Num):
             return str(e.value)
         if isinstance(e, Dec):
@@ -664,6 +667,53 @@ class Gen:
                                                 f"i64 {self.to_slot(v, fields[key])}")
             return o
         raise EngError(f"internal: no code for {e}")
+
+    def or_nothing(self, a, d, t):
+        """a, which may be nothing, or d when it is."""
+        f = self.f
+        if llt(t) == "ptr":
+            null = f.t()
+            f.emit(f"{null} = icmp eq ptr {a}, null")
+            r = f.t()
+            f.emit(f"{r} = select i1 {null}, ptr {d}, ptr {a}")
+            return r
+        slot = self.call("i64", "pl_unbox_or", f"ptr {a}, i64 {self.to_slot(d, t)}")
+        return self.from_slot(slot, t)
+
+    def or_missing(self, e, t):
+        """the largest of scores defaulting to 0: whether there is an answer comes first."""
+        f, (x, other) = self.f, e.args
+        parts = may_be_missing(x)
+        vs = [self.expr(p) for p in parts]
+        d = self.conv(self.expr(other), self.T(other), t)
+        if any(isinstance(y, Lookup) and y.table is parts[0] for y in walk_expr(x)):
+            there = self.truthy("pl_map_has", f"ptr {vs[0]}, i64 {self.to_slot(vs[1], self.T(parts[1]))}")
+        else:
+            size = self.call("i64", "pl_text_len" if self.T(parts[0]).name == "Text" else "pl_list_len", f"ptr {vs[0]}")
+            there = f.t()
+            if len(vs) > 1:
+                at = f.t()
+                f.emit(f"{at} = sub i64 {vs[1]}, 1")
+                f.emit(f"{there} = icmp ult i64 {at}, {size}")
+            else:
+                f.emit(f"{there} = icmp ne i64 {size}, 0")
+        slot = f.t().replace("%t", "%or")
+        f.alloca(slot, llt(t))
+        f.emit(f"store {llt(t)} {d}, ptr {slot}")
+        found, done = f.label("or.there"), f.label("or.done")
+        f.term(f"br i1 {there}, label %{found}, label %{done}")
+        f.start(found)
+        self.ready.update((id(p), v) for p, v in zip(parts, vs))
+        v, xt = self.expr(x), self.T(x)
+        for p in parts:
+            del self.ready[id(p)]
+        v = self.or_nothing(v, d, t) if xt.name == "Maybe" else self.conv(v, xt, t)
+        f.emit(f"store {llt(t)} {v}, ptr {slot}")
+        f.term(f"br label %{done}")
+        f.start(done)
+        r = f.t()
+        f.emit(f"{r} = load {llt(t)}, ptr {slot}")
+        return r
 
     def lookup_slot(self, e, create=False):
         m = self.expr(e.table)
@@ -871,6 +921,8 @@ class Gen:
             f.term(f"br label %{same}")
             f.start(same)
             return "0"
+        if n == "or_else" and may_be_missing(e.args[0]) is not None:
+            return self.or_missing(e, t)
         if n == "db_keep_all":
             slot = f.t().replace("%t", "%keep")
             f.alloca(slot, "ptr")
@@ -1012,16 +1064,7 @@ class Gen:
         if n in ("upper", "lower", "trim", "words", "lines", "letters", "path_part"):
             return self.call("ptr", f"pl_{n}", f"ptr {a}")
         if n == "or_else":           # the phone of ana defaulting to "none"
-            inner = self.T(e)
-            d = self.conv(vs[1], self.T(e.args[1]), inner)
-            if llt(inner) == "ptr":
-                null = f.t()
-                f.emit(f"{null} = icmp eq ptr {a}, null")
-                r = f.t()
-                f.emit(f"{r} = select i1 {null}, ptr {d}, ptr {a}")
-                return r
-            slot = self.call("i64", "pl_unbox_or", f"ptr {a}, i64 {self.to_slot(d, inner)}")
-            return self.from_slot(slot, inner)
+            return self.or_nothing(a, self.conv(vs[1], self.T(e.args[1]), t), t)
         if n.startswith("json_") and n[5:] in JSON_WANTS:
             want = n[5:]
             if want == "int":
