@@ -66,6 +66,28 @@ def main():
             before = path.read_bytes()
             QTest.mouseClick(win.links["Edit", "View saved note"], Qt.MouseButton.LeftButton)
             assert path.read_bytes() == before
+        elif phase == "changed-path":
+            # An ordinary record can be replaced by a symlink while the
+            # editor is open. Qt follows it unless the launcher refuses it.
+            previous = path.with_name("previous-note.json")
+            other = path.with_name("unrelated.json")
+            before = path.read_bytes()
+            path.rename(previous)
+            other.write_bytes(b"unrelated data")
+            path.symlink_to(other)
+            try:
+                draft = "Do not overwrite another file"
+                win.editor.setText(draft)
+                QTest.mouseClick(win.save_button, Qt.MouseButton.LeftButton)
+                assert win.screen == "Edit" and win.editor.text() == draft
+                assert win.error.text().startswith("Could not save this note:")
+                assert path.is_symlink() and other.read_bytes() == b"unrelated data"
+                assert previous.read_bytes() == before and record.value == text
+            finally:
+                path.unlink()
+                previous.rename(path)
+                other.unlink()
+            QTest.mouseClick(win.links["Edit", "View saved note"], Qt.MouseButton.LeftButton)
         elif phase == "cannot-commit":
             before = path.read_bytes()
             value = "This must stay as a draft"

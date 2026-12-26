@@ -15,7 +15,9 @@ The portable literal memory filename stays inside an explicit data directory.
 QLockFile prevents two active writers and QSaveFile replaces a valid record
 atomically with no direct-write fallback. Invalid input and unsuccessful
 saves retain the draft and the previous record. Malformed existing data is
-refused. Use a trusted private data directory; saved text is not encrypted.
+refused. If the record path becomes a nonregular file while the editor is
+open, the next save is refused before Qt opens it. This is not protection
+against races in an untrusted data directory. Use a trusted private data directory; saved text is not encrypted.
 
 ## Build and run locally
 

@@ -60,6 +60,14 @@ class LocalRecord:
         if self.entry.problem(value):
             raise ValueError(self.entry.problem(value))
         data = (json.dumps({"format": 1, "value": value}, ensure_ascii=False) + "\n").encode("utf-8")
+        # QSaveFile follows a symlink. The record path may have changed
+        # since startup; refuse a nonregular destination again before saving.
+        # The enclosing data directory must still be trusted.
+        try:
+            if not stat.S_ISREG(self.path.lstat().st_mode):
+                raise OSError("The notebook data path is not an ordinary local file.")
+        except FileNotFoundError:
+            pass
         out = QSaveFile(str(self.path))
         out.setDirectWriteFallback(False)
         if not out.open(QIODevice.OpenModeFlag.WriteOnly):

@@ -84,7 +84,10 @@ class DesktopQt(unittest.TestCase):
             env = {**os.environ, "QT_QPA_PLATFORM": "offscreen", "XDG_RUNTIME_DIR": str(runtime),
                    "PLAIN_NO_UPDATE_CHECK": "1", "XDG_CACHE_HOME": str(runtime / "cache")}
             first_bytes = None
-            for phase in ("write", "reload", "cannot-commit"):
+            phases = ["write", "reload", "cannot-commit"]
+            if sys.platform.startswith("linux"):
+                phases.append("changed-path")
+            for phase in phases:
                 result = subprocess.run([sys.executable, str(EXAMPLE.with_name("probe.py")),
                                          phase, EXAMPLE, directory], cwd=directory, env=env,
                                         capture_output=True, text=True, timeout=15)
