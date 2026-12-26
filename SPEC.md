@@ -471,26 +471,19 @@ say the result of job.
 wait for job.
 ```
 
-- `X, in the background` (also `as background work`) submits `X` to a shared pool of background workers and at once gives a value of the type "background work". The program goes on.
-- Native programs use up to four background workers by default. Set the environment variable `PLAIN_WORKERS` to a number from 1 to 64 before starting the program to change that limit. Invalid settings use four. The limit applies to background jobs, not independent parallel maps or web request threads.
-- The native waiting queue is unlimited by default. Set `PLAIN_QUEUE_LIMIT` before startup to a decimal integer from 1 to 2147483647 to cap waiting jobs. Zero and invalid settings leave it unlimited. Running and inline jobs do not occupy queue slots. When full, submitting work immediately raises `overload` ("The background queue is full."). Catch it with `try` around submission, not around a later wait. Earlier jobs remain intact. A slot opens when a worker takes a job or the job is cancelled.
-- `cancel pending job.` removes the indicated work while it is queued, immediately freeing its queue slot. In the [Linux timer preview](TIMER-PREVIEW.md), it can also remove a parked timer before its wait elapses, freeing its timer slot. Once the wait has elapsed, the prepared result wins. Repeating cancellation or targeting finished or otherwise running work has no effect; this cannot interrupt a blocking wait or signal children. Every wait or result read on removed work raises `cancelled` ("The background work was cancelled."). Do not use cancellation inside `do the following as one change`: removing a job cannot be rolled back.
-- The off-by-default [nested timer cancellation preview](NESTED-CANCEL-PREVIEW.md) adds scoped native checkpoints and a separate explicit propagation choice. It does not change the default behavior above.
-- The off-by-default [native task deadline preview](TASK-DEADLINE-PREVIEW.md) can bound a narrow two-wait task by one absolute monotonic deadline; it counts queue time without changing the default behavior.
-- The off-by-default [native background HTTP preview](HTTP-GET-PREVIEW.md) lets eligible literal loopback GET jobs wait for data without blocking a worker. It preserves ordinary sequential requests and the default background behavior.
-- Jobs wait in submission order for an available worker. A worker runs its own nested background jobs and parallel maps directly, so even one worker can finish nested waits. With no available thread support the submitting thread does the work. Program exit does not wait for ignored jobs.
+- `X, in the background` (also `as background work`) gives `X` to a shared pool of background workers and at once gives a value of the type "background work". The program goes on.
+- A native program works on up to four such jobs at the same time by default. Set the environment variable `PLAIN_WORKERS` to a number from 1 to 64 before starting the program to change that limit; any other setting uses four. The limit is for background work only, not for parallel maps or the requests of a site.
+- Work that only waits does not count. While a job waits (`wait 2 seconds`), requests a page, or waits for the result of other work, its place goes to the next job, and it takes a place again when it has something to do. So a hundred requests in the background run together even with one worker, and work that waits for work it started itself never blocks the pool.
+- Jobs start in the order they were given. The waiting queue has no limit by default. Set `PLAIN_QUEUE_LIMIT` before startup to a whole number from 1 to 2147483647 to cap the jobs that have not started; zero and any other setting leave it unlimited. When it is full, giving new work raises `overload` ("The background queue is full."): catch it with `try` around the sentence that starts the work, not around a later wait. Work started inside background work is then done right there instead.
 - `the result of job` waits until the work is done and gives its value; asking again gives the same value. `wait for job` only waits.
+- `wait for job, waiting at most 5 seconds.` raises `timeout` ("The background work took longer than 5 seconds.") when the work is not done by then. The number may be any whole or decimal value, in `seconds` or `milliseconds`. The time counts from this sentence. The work itself goes on; cancel it if nobody needs it.
+- `cancel pending job.` stops work that is still in the queue, and work that waits at that moment: in `wait`, in a request, or for the result of other work. The work it had started itself is asked to stop the same way. Work that is busy, that has ended, or whose wait has just passed keeps its result: nothing is ever interrupted halfway through a sentence. Cancelling again changes nothing. Every wait for cancelled work, and every read of its result, raises `cancelled` ("The background work was cancelled."). Do not cancel inside `do the following as one change`: it can't be undone.
+- With no thread support, and in WebAssembly, the program does the work itself where it is started. The program's end does not wait for work whose result nobody asked for.
 - Everything the work takes from outside (names, lists, tables, things, text) is copied when it starts. If the program changes them afterwards, the work does not see it.
 - Like work at the same time (5.5.1), background work may only work out values: it can't print, change shared names and so on. Also, the functions it calls may not read shared names, since the program may change them while the work runs. Pass what it needs into it.
 - An error in the work comes out where the program waits for the result, with the line where it happened, and can be caught with `try`. If the result is never needed, the error does nothing.
-- The interpreter `engc.py run` does the work at once; the built program does it in a thread. The interpreter has no pending queue: cancellation is a no-op there. Queue outcomes and the moment the work reads files or the network can differ.
+- The interpreter `engc.py run` does the work at once, so there cancelling does nothing and work is never late. The built program does it in a thread; the moment the work reads files or the network can differ.
 - `the result of x` is read this way only when `result` is not a name, table or the start of a function of your own.
-
-The [experimental scalar steps mode](SCALAR-STEPS-PREVIEW.md) can release a native Linux worker during a supported nested wait. Ordinary builds and unsupported job forms keep the behavior above.
-
-The opt-in [native channel source-unit preview](CHANNEL-PREVIEW.md) has a separate bounded Int grammar and does not change ordinary background work.
-
-The [parallel native debugger preview](PARALLEL-DEBUG-PREVIEW.md) is opt-in; ordinary debugging retains sequential execution.
 
 The [local durable queue preview](DURABLE-QUEUE-PREVIEW.md) is an independent opt-in operator scheduler; it does not change ordinary background work.
 
@@ -2422,7 +2415,7 @@ with a setting is a compile error. Supply values through the process environment
 | `plain build FILE --target wasm\|windows` | builds for another platform (section 12.1) |
 | `plain deploy FILE user@host` | builds, installs and checks a site on a systemd server (section 12.2) |
 | `plain test [FILE or DIRECTORY]`, `engc.py test [FILE or DIRECTORY]` | run app or function tests and report each result (section 12.3) |
-| `plain debug FILE [ARGS...]`, `engc.py debug FILE [ARGS...]` | step through a program sentence by sentence (section 12.4) |
+| `plain debug FILE [--parallel] [ARGS...]`, `engc.py debug FILE [--parallel] [ARGS...]` | step through a program sentence by sentence (section 12.4) |
 | `plain dap`, `engc.py dap` | start the local stdio Debug Adapter Protocol (section 12.4) |
 | `plain mcp` | a Model Context Protocol server (stdio) for AI agents, with the tools `plain_check`, `plain_explain`, `plain_run` (with input, arguments and a time limit) and `plain_guide` |
 | `plain lsp` | a Language Server Protocol server for editors: problems as you type, completion, hover, and [Go to Definition](editors/vscode/README.md#go-to-definition) and [Find All References](editors/vscode/README.md#find-all-references) and [confirmed automatic imports](editors/vscode/AUTO-IMPORTS.md) and [Rename Symbol](editors/vscode/README.md#rename-a-project-local-function) |
@@ -2753,6 +2746,15 @@ Both the prompt and the program's `ask` sentences read from stdin.
 
 The debugger stops for an uncaught runtime error and allows inspecting globals. It executes parallel
 expressions and background work in interpreter order while debugging so calls can be followed in order.
+
+`plain debug FILE --parallel` lets background work run on its own threads instead, as in the built program
+(Linux console programs; `engc.py debug FILE --parallel` starts the `plain` on the `PATH`). There
+
+- `break FILE:LINE` and `delete FILE:LINE` name a line of any source file of the program;
+- `tasks` lists the jobs with a number and a state: queued, running, waiting for another job, stopped, done, failed or
+  cancelled; `where N` shows the active calls of job N as last seen;
+- other jobs go on while one is stopped; `step` and `next` follow the stopped one, `show` and `names` see only its names.
+
 Site rule bodies run one at a time in a debug build. Regular builds leave out the debugger hooks.
 
 ## 13. The vocabulary

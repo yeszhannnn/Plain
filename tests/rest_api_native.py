@@ -52,7 +52,6 @@ def launch(frontend, source, where, extra_env=None):
     src.write_text(source)
     env = {**os.environ, "PORT": "0", "PLAIN_WEB_EXIT_AFTER": "256",
            "PLAIN_WEB_THREADS": "3", "PLAIN_NO_UPDATE_CHECK": "1"}
-    env.pop("PLAIN_EXPERIMENTAL_CHANNELS", None)
     env.update(extra_env or {})
     if frontend == "reference":
         cmd = [*PY, "run", str(src)]

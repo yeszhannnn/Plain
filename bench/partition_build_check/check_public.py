@@ -16,10 +16,7 @@ def run(compiler, *args, env=None):
 
 
 stock_env = dict(os.environ, PLAIN_NO_UPDATE_CHECK="1")
-for key in ("PLAIN_OBJECT_CACHE", "PLAIN_EXPERIMENTAL_HTTP", "PLAIN_EXPERIMENTAL_CHANNELS",
-            "PLAIN_EXPERIMENTAL_NESTED_CANCEL", "PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS",
-            "PLAIN_EXPERIMENTAL_PARALLEL_DEBUG", "PLAIN_EXPERIMENTAL_SCALAR_STEPS",
-            "PLAIN_EXPERIMENTAL_TIMER", "PLAIN_LIST_PROFILE_LINE"):
+for key in ("PLAIN_OBJECT_CACHE", "PLAIN_LIST_PROFILE_LINE"):
     stock_env.pop(key, None)
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
@@ -59,23 +56,6 @@ with tempfile.TemporaryDirectory() as tmp:
             assert not cold[0] and b"incremental" not in cold[2]
             checked = run(compiler, "check", main, "--incremental", env=env)
             assert checked[:2] == cold[:2] and b"checked 0, reused 4" in checked[2]
-        for preview, selected in (
-            ("PLAIN_EXPERIMENTAL_SCALAR_STEPS", "1"),
-            ("PLAIN_EXPERIMENTAL_NESTED_CANCEL", "parent-only"),
-            ("PLAIN_EXPERIMENTAL_CHANNELS", "1"),
-        ):
-            rejected = run(compiler, "check", main, "--incremental", env=dict(env, **{preview: selected}))
-            assert rejected == (2, b"", b"--incremental cannot be combined with scalar, nested-cancel or channel preview modes.\n")
-        http_conflict = run(compiler, "build", main, "--incremental",
-                            env=dict(env, PLAIN_EXPERIMENTAL_HTTP="1"))
-        assert http_conflict == (2, b"", b"--incremental cannot be combined with the HTTP preview.\n")
-        debug_conflict = run(compiler, "check", main, "--incremental",
-                             env=dict(env, PLAIN_EXPERIMENTAL_PARALLEL_DEBUG="1"))
-        assert debug_conflict == (2, b"", b"--incremental cannot be combined with the parallel-debug preview.\n")
-        for value in ("25", "", "0"):
-            rejected = run(compiler, "build", main, "--incremental",
-                           env=dict(env, PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS=value))
-            assert rejected == (2, b"", b"--incremental cannot be combined with the task-deadline preview.\n")
         # Cache corruption must not admit typed results.
         solved = cache / f"{prefix}-checked-modules.json"
         solved.write_bytes(b"truncated")

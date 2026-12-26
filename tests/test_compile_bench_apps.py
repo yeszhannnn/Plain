@@ -44,14 +44,6 @@ class CompileAppsBenchmark(unittest.TestCase):
 import os, sys
 from pathlib import Path
 assert os.environ["BENCH_CONTROL"] == "keep"
-assert "PLAIN_EXPERIMENTAL_TIMER" not in os.environ
-assert "PLAIN_EXPERIMENTAL_HTTP_GET" not in os.environ
-assert "PLAIN_EXPERIMENTAL_HTTP" not in os.environ
-assert "PLAIN_EXPERIMENTAL_SCALAR_STEPS" not in os.environ
-assert "PLAIN_EXPERIMENTAL_NESTED_CANCEL" not in os.environ
-assert "PLAIN_EXPERIMENTAL_CHANNELS" not in os.environ
-assert "PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS" not in os.environ
-assert "PLAIN_EXPERIMENTAL_PARALLEL_DEBUG" not in os.environ
 assert "PLAIN_BENCH_MAIN_LTO_LINES" not in os.environ
 if sys.argv[1] == "--version":
     print("plain 0.3.0 (edition 2026)")
@@ -78,14 +70,7 @@ else:
 """, encoding="utf-8")
             fake.chmod(0o700)
             result = root / "report.json"
-            with patch.dict(os.environ, {"BENCH_CONTROL": "keep", "PLAIN_EXPERIMENTAL_TIMER": "1",
-                                         "PLAIN_EXPERIMENTAL_HTTP_GET": "1",
-                                         "PLAIN_EXPERIMENTAL_HTTP": "1",
-                                         "PLAIN_EXPERIMENTAL_SCALAR_STEPS": "1",
-                                         "PLAIN_EXPERIMENTAL_NESTED_CANCEL": "propagate",
-                                         "PLAIN_EXPERIMENTAL_CHANNELS": "1",
-                                         "PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS": "100",
-                                         "PLAIN_EXPERIMENTAL_PARALLEL_DEBUG": "1",
+            with patch.dict(os.environ, {"BENCH_CONTROL": "keep",
                                          "PLAIN_BENCH_MAIN_LTO_LINES": "1", "PLAIN_OBJECT_CACHE": str(root),
                                          "ImageOS": "ubuntu24", "ImageVersion": "/private/unknown"}):
                 self.assertEqual(measure_apps.benchmark(fake, 3, 2, 2026, 5, 20, "debug", result), 0)

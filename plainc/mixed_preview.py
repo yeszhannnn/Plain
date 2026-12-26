@@ -114,10 +114,7 @@ def compile_app(source, compiler, working):
     import engc
     from plainc.llvm import Gen
 
-    # Preserve toolchain configuration, but never enable an ambient HTTP
-    # lowering in the sealed build. The CLI conflict check rejects it first.
     build_env = dict(os.environ)
-    build_env.pop("PLAIN_EXPERIMENTAL_HTTP", None)
     build_env.pop("PLAIN_OBJECT_CACHE", None)
     preflight(source)
     p = engc.compile_source(source, "preview.eng")
@@ -169,12 +166,6 @@ def run(path, manifest, compiler=None):
         raise EngError("Mixed fixture preview requires Linux descriptor sealing.",0,path)
     if sys.version_info < (3,11) or not hasattr(sqlite3.Connection,"serialize"):
         raise EngError("Mixed fixture preview requires Python 3.11+ with SQLite serialization.",0,path)
-    flags=("PLAIN_EXPERIMENTAL_CHANNELS","PLAIN_EXPERIMENTAL_NESTED_CANCEL",
-           "PLAIN_EXPERIMENTAL_SCALAR_STEPS","PLAIN_PRIVATE_CHANNEL_STEPS",
-           "PLAIN_PRIVATE_SCALAR_STEPS","PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS","PLAIN_EXPERIMENTAL_PARALLEL_DEBUG","PLAIN_EXPERIMENTAL_HTTP")
-    conflict=next((flag for flag in flags if flag in os.environ),None)
-    if conflict:
-        raise EngError(f"Unset {conflict} before running mixed fixture preview.",0,path)
     try:
         notes, state = parse(manifest)
         with open(path, encoding="utf-8") as f:

@@ -111,7 +111,7 @@ long long queuegate(long long action) {
 
     @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("clang"),
                          "needs Linux and clang")
-    def test_timer_progress_during_sqlite_contention(self):
+    def test_waits_beside_a_held_sqlite_query(self):
         if not ctypes.util.find_library("sqlite3"):
             self.skipTest("needs SQLite")
         root = Path(__file__).resolve().parents[1]

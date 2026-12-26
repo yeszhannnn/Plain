@@ -70,6 +70,12 @@ void buf_put(Buf *b, const char *s, size_t n);
 void buf_putc(Buf *b, char c);
 void buf_puts(Buf *b, const char *s);
 void pl_job_queue_metrics(Buf *out);
+/* Around a wait for something outside the program: background work gives its worker to other work until it is over.
+   The last one does not come back to work that was cancelled, so it goes after everything is put away. */
+void pl_wait_begins(void);
+void pl_wait_ends(void);
+int pl_wait_cancelled(void);
+void pl_wait_over(void);
 char *buf_take(Buf *b);
 void buf_piece(Buf *b, const char *s);
 const char *pl_format(Buf *b, int64_t v, const char *desc);

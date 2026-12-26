@@ -14,15 +14,13 @@ plain=Path(sys.argv[1]).resolve()
 expected=(fixture/"main.expected").read_bytes()
 base=os.environ|{"PATH":str(plain.parent)+":"+os.environ["PATH"],"PLAIN_WORKERS":"3",
                  "PLAIN_QUEUE_LIMIT":"0","GC_MARKERS":"1","PLAIN_NO_UPDATE_CHECK":"1"}
-for key in ("PLAIN_EXPERIMENTAL_SCALAR_STEPS","PLAIN_EXPERIMENTAL_TIMER",
-            "PLAIN_EXPERIMENTAL_NESTED_CANCEL","PLAIN_LIST_PROFILE_LINE",
-            "PLAIN_EXPERIMENTAL_CHANNELS","PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS","PLAIN_EXPERIMENTAL_HTTP","PLAIN_UNIT_COVERAGE"):
+for key in ("PLAIN_LIST_PROFILE_LINE","PLAIN_UNIT_COVERAGE"):
  base.pop(key,None)
 prompt=b"(plain) "
 
 class Terminal:
- def __init__(self,command,flag,workers="3",extra=None):
-  self.proc=subprocess.Popen(command,cwd=fixture,env=base|{"PLAIN_EXPERIMENTAL_PARALLEL_DEBUG":flag,"PLAIN_WORKERS":workers}|(extra or {}),
+ def __init__(self,command,workers="3"):
+  self.proc=subprocess.Popen(command,cwd=fixture,env=base|{"PLAIN_WORKERS":workers},
           stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
   self.parts=bytearray()
   self.sel=selectors.DefaultSelector()
@@ -51,7 +49,7 @@ class Terminal:
    self.proc.wait()
 
 def parallel(command,label):
- t=Terminal(command,"1")
+ t=Terminal(command)
  try:
   t.until()
   t.send("break work.eng:2")
@@ -86,29 +84,19 @@ def parallel(command,label):
   print(f"{label}: stopped #{second}; #{left} waiting for #{child}; separate stack snapshots; all tasks done")
  finally:t.close()
 
-native=[str(plain),"debug","main.eng"]
-t=Terminal(native,"0",extra={"PLAIN_EXPERIMENTAL_HTTP":"1"})
+native=[str(plain),"debug","main.eng","--parallel"]
+t=Terminal([str(plain),"debug","main.eng"])
 try:
  t.until();t.send("continue");end=t.finish()
  assert not re.search(rb"task \d+ ",end),end
 finally:t.close()
 print("default sequential native debugger: 11, 12")
-inline=Terminal([str(plain),"debug","inline.eng"],"1",workers="1")
+inline=Terminal([str(plain),"debug","inline.eng","--parallel"],workers="1")
 try:
  inline.until();inline.send("continue");end=inline.finish(b"11\n")
- assert re.search(rb"task 1 done",end) and not re.search(rb"task 2 ",end),end
+ assert re.search(rb"task 1 done",end) and re.search(rb"task 2 done",end),end
 finally:inline.close()
-print("one-worker preview fallback: nested child ran inline and completed")
-reference=[sys.executable,str(root/"engc.py"),"debug","main.eng"]
+print("one worker: the nested child and its parent both completed")
+reference=[sys.executable,str(root/"engc.py"),"debug","main.eng","--parallel"]
 parallel(native,"Rust native")
 parallel(reference,"Python delegated native")
-for frontend in (native,reference):
- for flag,value in (("PLAIN_EXPERIMENTAL_SCALAR_STEPS","1"),("PLAIN_EXPERIMENTAL_TIMER","1"),
-                    ("PLAIN_EXPERIMENTAL_CHANNELS","1"),("PLAIN_EXPERIMENTAL_NESTED_CANCEL","parent-only"),
-                    ("PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS","5"),("PLAIN_EXPERIMENTAL_HTTP","1"),("PLAIN_LIST_PROFILE_LINE","2"),
-                    ("PLAIN_UNIT_COVERAGE","1")):
-  p=subprocess.run(frontend,cwd=fixture,
-      env=base|{"PLAIN_EXPERIMENTAL_PARALLEL_DEBUG":"1",flag:value},
-      stdin=subprocess.DEVNULL,capture_output=True,timeout=8)
-  assert p.returncode!=0 and b"does not combine with other task or instrumentation" in p.stderr,(flag,p)
-print("both entry points reject every conflicting task/instrumentation preview before a console starts")

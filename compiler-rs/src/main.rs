@@ -2,7 +2,6 @@
 
 mod api;
 mod app_tests;
-mod channel_preview;
 mod project_tests;
 #[cfg(any(test, all(target_arch = "wasm32", target_os = "unknown")))] mod browser;
 mod core;
@@ -64,6 +63,7 @@ Usage:
     plain test  FILE --statement-coverage-preview  report authored screenless RETURN, PRINT, variable and field SET, collection REMOVE, FAIL, counted REPEAT, collection FOR EACH, numeric FOR RANGE, explicit UNTIL, direct WHILE, direct file reads/writes/appends/copies/deletes, list and scalar numeric ADD, scalar DOUBLE/HALVE, loop BREAK/CONTINUE, list SORT/REVERSE, block TRY, command calls, timed WAIT, and CANCEL PENDING (Linux)
     plain queue --state DIR COMMAND  manage a local durable queue preview
     plain debug FILE [ARGS...]      build and step through the program sentence by sentence
+    plain debug FILE --parallel [ARGS...]  the same with background work on its own threads (Linux)
     plain dap                       local stdio Debug Adapter Protocol
     plain check FILE [--strict] [--all-type-errors] [--json]       only check the program, build nothing
     plain ir    FILE                print the LLVM IR
@@ -339,32 +339,12 @@ fn main() {
             exit(2);
         }
         args.remove(flags[0]);
-        if std::env::var("PLAIN_EXPERIMENTAL_HTTP").as_deref() == Ok("1") {
-            eprintln!("--incremental cannot be combined with the HTTP preview.");
-            exit(2);
-        }
-        if std::env::var("PLAIN_EXPERIMENTAL_PARALLEL_DEBUG").is_ok_and(|v| !v.is_empty() && v != "0") {
-            eprintln!("--incremental cannot be combined with the parallel-debug preview.");
-            exit(2);
-        }
-        if std::env::var_os("PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS").is_some() {
-            eprintln!("--incremental cannot be combined with the task-deadline preview.");
-            exit(2);
-        }
-        if ["PLAIN_EXPERIMENTAL_SCALAR_STEPS", "PLAIN_EXPERIMENTAL_NESTED_CANCEL", "PLAIN_EXPERIMENTAL_CHANNELS"]
-            .iter().any(|key| std::env::var(key).is_ok_and(|v| !v.is_empty() && v != "0")) {
-            eprintln!("--incremental cannot be combined with scalar, nested-cancel or channel preview modes.");
-            exit(2);
-        }
     }
     let incremental_root: Option<PathBuf> = {
         #[cfg(target_os = "linux")]
         {
             if incremental && !strict && vocabulary == syntax::LEXICON_JSON && profile.is_none()
-                && !args.iter().any(|a| a == "--target") && ![
-                    "PLAIN_EXPERIMENTAL_SCALAR_STEPS", "PLAIN_EXPERIMENTAL_NESTED_CANCEL",
-                    "PLAIN_EXPERIMENTAL_TIMER", "PLAIN_LIST_PROFILE_LINE",
-                ].iter().any(|k| std::env::var_os(k).is_some()) {
+                && !args.iter().any(|a| a == "--target") && std::env::var_os("PLAIN_LIST_PROFILE_LINE").is_none() {
                 object_cache::trusted_root()
             } else { None }
         }
@@ -431,24 +411,6 @@ fn main() {
         let n = packages::get(path, &Lexicon::load()).unwrap_or_else(|e| report(e));
         println!("got {} package{}; wrote plain.lock", n, if n == 1 { "" } else { "s" });
         exit(0);
-    }
-    if matches!(cmd, "ir" | "build") && channel_preview::enabled() && std::env::var_os("PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS").is_some() {
-        report(EngError::new("Task deadline and channel previews cannot be combined.",0,path));
-    }
-    if channel_preview::enabled() {
-        if let Ok(src) = std::fs::read_to_string(path) {
-            if src.lines().next() == Some(channel_preview::MARKER) {
-                match channel_preview::cli(&src, path, cmd, &args[2..], as_json, profile.is_some()) {
-                    Ok(()) => exit(0),
-                    Err(e) if cmd == "check" && as_json => {
-                        println!("{}", serde_json::json!({"ok":false,"file":pyfmt::basename(path),
-                            "line":e.line,"message":e.message,"ambiguous":false}));
-                        exit(1);
-                    },
-                    Err(e) => report(e),
-                }
-            }
-        }
     }
     if cmd == "check" && as_json {
         update::notify();
@@ -613,12 +575,13 @@ fn main() {
             let dir = llvm::temp_dir("run");
             let name = pyfmt::basename(path.strip_suffix(".eng").unwrap_or(path));
             let exe = if cfg!(windows) { dir.join(format!("{name}.exe")) } else { dir.join(name) };
+            let parallel_debug = cmd == "debug" && args.get(2).is_some_and(|a| a == "--parallel");
             let built = if cmd == "profile" {
                 llvm::build_profile(&program.prog, &program.types, &program.file, &exe, Some(if physical_profile { "cpu-physical" } else { "cpu" }), None)
             } else if cmd == "debug" {
                 let source = std::fs::read_to_string(path)
                     .map_err(|_| EngError::new(format!("I can't find the file {}.", path), 0, ""));
-                source.and_then(|source| llvm::build_debug(&program.prog, &program.types, &program.file, &source, &exe))
+                source.and_then(|source| llvm::build_debug(&program.prog, &program.types, &program.file, &source, &exe, parallel_debug))
             } else {
                 llvm::build(&program.prog, &program.types, &program.file, &exe)
             };

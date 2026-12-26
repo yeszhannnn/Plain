@@ -2,6 +2,7 @@
 
 Run from the checkout root: python3 -m unittest discover -s tests -p test_http_queue_error.py
 Uses both native compilers; PLAIN_TEST_BINARY can name an existing Rust CLI.
+A request that waits holds no worker, so the worker is occupied by reading a named pipe.
 Unlike the GET timeout/repeat-join tests, this couples one occupied worker
 and one occupied queue slot with an unrelated error *between* joins.
 """
@@ -12,6 +13,7 @@ from queue import Empty, Queue
 import subprocess
 import sys
 import tempfile
+import time
 from threading import Event, Lock, Thread
 import unittest
 
@@ -23,9 +25,11 @@ SOURCE = """to find the page at an address
   fetch the address into body.
   give back body.
 that's all.
+to find the text of a path, give back the contents of the file path.
 set failed to the page at "{url}/failed", in the background.
 ask "starting" and remember the answer as begin.
-set blocker to the page at "{url}/blocker", in the background.
+try to wait for failed, and if that fails, say "failed".
+set blocker to the text of "{gate}", in the background.
 ask "submitted" and remember the answer as start.
 set spare to the page at "{url}/spare", in the background.
 try the following.
@@ -74,7 +78,9 @@ class HTTPQueueError(unittest.TestCase):
 
     def run_case(self, compiler, env, folder):
         paths, lock = [], Lock()
-        first, let_first_fail, blocked, release = Event(), Event(), Event(), Event()
+        first, let_first_fail = Event(), Event()
+        gate = folder / "gate"
+        os.mkfifo(gate)
 
         class Handler(BaseHTTPRequestHandler):
             def setup(self):
@@ -87,12 +93,7 @@ class HTTPQueueError(unittest.TestCase):
                 if self.path == "/failed":
                     first.set()
                     self.send_error(503 if let_first_fail.wait(HTTP_WAIT) else 504)
-                elif self.path in ("/blocker", "/spare"):
-                    if self.path == "/blocker":
-                        blocked.set()
-                        if not release.wait(HTTP_WAIT):
-                            self.send_error(504)
-                            return
+                elif self.path == "/spare":
                     body = self.path[1:].encode()
                     self.send_response(200)
                     self.send_header("Content-Length", str(len(body)))
@@ -107,25 +108,24 @@ class HTTPQueueError(unittest.TestCase):
         with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
             url = f"http://127.0.0.1:{server.server_port}"
             source, binary = folder / "queue-http.eng", folder / "queue-http"
-            source.write_text(SOURCE.format(url=url), encoding="utf-8")
+            source.write_text(SOURCE.format(url=url, gate=gate), encoding="utf-8")
             built = subprocess.run([*compiler, "build", source, "-o", binary], cwd=folder, env=env,
                                    timeout=60, capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stderr)
             peer = Thread(target=server.serve_forever)
             peer.start()
             try:
-                self.verify_native(binary, env, url, first, let_first_fail, blocked, release, paths, lock)
+                self.verify_native(binary, env, url, first, let_first_fail, gate, paths, lock)
             finally:
                 let_first_fail.set()
-                release.set()
                 server.shutdown()
                 peer.join(timeout=WAIT)
                 self.assertFalse(peer.is_alive(), "loopback listener did not exit")
 
-    def verify_native(self, binary, env, url, first, let_first_fail, blocked, release, paths, lock):
+    def verify_native(self, binary, env, url, first, let_first_fail, gate, paths, lock):
         network = f"network\nThe request to {url}/failed failed with status 503.\n"
         overload = "overload\nThe background queue is full.\n"
-        milestones = (b"starting ", b"submitted ", ((network + overload) * 2 + "checked ").encode())
+        milestones = (b"starting ", b"failed\nsubmitted ", ((network + overload) * 2 + "checked ").encode())
         found = Queue()
         with subprocess.Popen([binary], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE) as proc:
@@ -148,27 +148,37 @@ class HTTPQueueError(unittest.TestCase):
 
             reader = Thread(target=read_milestones, daemon=True)
             reader.start()
+            writer = None
             try:
                 milestone(0, "first job submitted")
                 self.assertTrue(first.wait(WAIT), "first GET did not reach loopback")
+                let_first_fail.set()
                 proceed()
                 milestone(1, "blocker submitted")
-                let_first_fail.set()
-                self.assertTrue(blocked.wait(WAIT), "blocker GET did not take over sole worker")
+                deadline = time.monotonic() + WAIT
+                while writer is None:   # there is a reader once the sole worker opened the pipe
+                    self.assertLess(time.monotonic(), deadline, "the blocker did not take the sole worker")
+                    try:
+                        writer = os.open(gate, os.O_WRONLY | os.O_NONBLOCK)
+                    except OSError:
+                        time.sleep(0.01)
                 proceed()
                 milestone(2, "repeat joins under confirmed overload")
                 with lock:
-                    self.assertEqual(paths, ["/failed", "/blocker"])
+                    self.assertEqual(paths, ["/failed"])
                 reader.join(timeout=WAIT)
                 self.assertFalse(reader.is_alive())
-                release.set()
+                os.write(writer, b"blocker")
+                os.close(writer)
+                writer = None
                 out, err = proc.communicate(input=b"go\n", timeout=WAIT)
                 self.assertEqual((proc.returncode, out, err), (0, b"blocker\nspare\n", b""))
                 with lock:
-                    self.assertEqual(paths, ["/failed", "/blocker", "/spare"])
+                    self.assertEqual(paths, ["/failed", "/spare"])
             finally:
                 let_first_fail.set()
-                release.set()
+                if writer is not None:
+                    os.close(writer)
                 if proc.poll() is None:
                     proc.kill()
                 reader.join(timeout=WAIT)

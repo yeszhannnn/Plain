@@ -1289,6 +1289,10 @@ class Checker:
         if n == "cancel_pending":
             self.eq(a0, JobT(self.new()), "Only background work can be cancelled.")
             return INT
+        if n == "wait_most":
+            self.eq(a0, JobT(self.new()), "Only background work can be waited for.")
+            self.numeric(ts[1], "How long to wait at most must be a number.")
+            return INT
         if n == "wait":
             self.numeric(a0, "How long to wait must be a number.")
             return INT

@@ -41,7 +41,6 @@ class CancelTerminalCompatibility(unittest.TestCase):
                     root = Path(d)
                     (root / "terminal.eng").write_text(SOURCE, encoding="ascii")
                     env = dict(os.environ, PLAIN_NO_UPDATE_CHECK="1", PLAIN_WORKERS="1")
-                    env.pop("PLAIN_EXPERIMENTAL_TIMER", None)
                     out = subprocess.run([*compiler, "--edition", edition, "run", "terminal.eng"],
                                          cwd=root, env=env, capture_output=True, text=True, timeout=45)
                     self.assertEqual((out.returncode, out.stdout, out.stderr), (0, "42\nmath\nmath\n", ""))

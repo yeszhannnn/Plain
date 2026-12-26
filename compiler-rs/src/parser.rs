@@ -3983,6 +3983,20 @@ impl<'a> Parser<'a> {
         }
         if k == "WAIT" {
             if n >= 3 && toks[1].is_word(&["for"]) {
+                let cut = top_positions(toks, &["COMMA"]).into_iter().rev()
+                    .find(|&i| toks.get(i + 1).is_some_and(|t| t.is_word(&["waiting"])));
+                if let Some(cut) = cut {
+                    let most = &toks[cut + 1..];
+                    let last = &most[most.len() - 1];
+                    if most.len() < 5 || !most[1].is_word(&["at"]) || !most[2].is_word(&["most"])
+                        || !last.is_word(&["second", "seconds", "millisecond", "milliseconds"]) {
+                        return self.err("Write it like: wait for the job, waiting at most 5 seconds.");
+                    }
+                    let ms = if last.value.starts_with("milli") { 1 } else { 1000 };
+                    let job = self.one_expr(sl(toks, 2, cut), "the background work to wait for")?;
+                    let amount = self.one_expr(&most[3..most.len() - 1], "how long to wait at most")?;
+                    return Ok(self.at(St::Eval(builtin("wait_most", vec![job, amount, num(ms)]))));
+                }
                 let job = self.one_expr(&toks[2..], "the background work to wait for")?;
                 return Ok(self.at(St::Eval(ex(Ex::Await(job)))));
             }

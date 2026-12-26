@@ -29,9 +29,6 @@ frontend. The companion script and the reference
 frontend travel inside the Rust binary. A Linux /proc/self/fd executable mapping and memfd
 execution must be permitted by the host. Toolchain/bootstrap and private
 build source are trusted; user manifests provide only typed rows/text.
-Existing channel, scalar-step, task deadline, parallel debugger, HTTP, or nested cancel preview toggles conflict and
-must be unset for this mode; ordinary commands are not changed by this guard.
-The native build subprocesses omit the HTTP preview flag defensively.
 The sealed preview build is fresh and ignores ambient PLAIN_OBJECT_CACHE;
 ordinary incremental and object-cache behavior is not changed.
 Before native link both use the checked effect-count and direct-call

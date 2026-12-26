@@ -2396,6 +2396,12 @@ impl Checker {
                 self.eq(&a0, &job_t(value), m("Only background work can be cancelled."))?;
                 Ok(int())
             }
+            "wait_most" => {
+                let value = self.new();
+                self.eq(&a0, &job_t(value), m("Only background work can be waited for."))?;
+                self.numeric(ts[1].clone(), m("How long to wait at most must be a number."))?;
+                Ok(int())
+            }
             "wait" => {
                 self.numeric(a0, m("How long to wait must be a number."))?;
                 Ok(int())

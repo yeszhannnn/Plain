@@ -9,13 +9,6 @@ flag="--mixed-fixtures-preview"
 manifest='{"notes":[{"name":"First","code":"A"},{"name":"Second","code":"B"}],"state":"initial file seed"}'
 cmds=[[sys.executable,str(root/"engc.py")],[os.getenv("PLAIN_PREVIEW_RUST",str(root/"target-fast/debug/plain"))]]
 for compiler in cmds:
-    if len(compiler)==1:
-        src=(root/"tests"/"fixtures"/"mixed-preview-notes.eng").read_text().split('test "First"',1)[0]
-        env=dict(os.environ); env.pop("PLAIN_EXPERIMENTAL_HTTP",None)
-        def ir(settings):
-            return subprocess.run([*compiler,"--internal-mixed-fixture-ir"],input=src,
-                                  capture_output=True,text=True,check=True,timeout=30,env=settings).stdout
-        assert ir(env)==ir(dict(env,PLAIN_EXPERIMENTAL_HTTP="1"))
     with tempfile.TemporaryDirectory() as d:
         d=Path(d); tmp=d/"tmp"; tmp.mkdir()
         cache=d/"cache"; cache.mkdir(mode=0o700)
@@ -43,31 +36,13 @@ for compiler in cmds:
             for args in ([flag,'{"notes":[],"notes":[],"state":""}'],[flag,manifest,"--fixtures","[]"],[flag,manifest,"--incremental"]):
                 result=go(args,"4")
                 assert result[0] and not result[1] and result[2], result
-            for ambient_flag in ("PLAIN_EXPERIMENTAL_CHANNELS","PLAIN_EXPERIMENTAL_SCALAR_STEPS",
-                                 "PLAIN_EXPERIMENTAL_NESTED_CANCEL","PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS","PLAIN_EXPERIMENTAL_PARALLEL_DEBUG","PLAIN_EXPERIMENTAL_HTTP"):
-                result=go([flag,manifest],"4",{ambient_flag:"1"})
-                assert result[0] and not result[1] and "Unset "+ambient_flag in result[2],result
             app.write_text(code.replace('"state.txt"','"outside.txt"'))
             result=go([flag,manifest],"4")
             assert result[0] and not result[1] and "outside finite preview" in result[2],result
         app.write_text('on the "Home" screen\n  say the contents of the file "state.txt".\nthat\'s all.\ntest "Legacy"\n  expect the screen to show "legacy text".\nthat\'s all.\n')
         legacy=['--fixtures','[["state.txt","legacy text"]]']
-        for ambient in ({},{"PLAIN_EXPERIMENTAL_CHANNELS":"1"},{"PLAIN_EXPERIMENTAL_PARALLEL_DEBUG":"1"},{"PLAIN_EXPERIMENTAL_HTTP":"1"}):
-            result=go(legacy,None,ambient)
-            assert result[0]==0 and "PASS Legacy" in result[1],result
-        ambient=dict(PLAIN_EXPERIMENTAL_CHANNELS="1",PLAIN_EXPERIMENTAL_SCALAR_STEPS="1",
-                     PLAIN_EXPERIMENTAL_NESTED_CANCEL="propagate")
-        result=go(legacy,None,ambient)
-        if len(compiler)==1:
-            # Stock Rust native app build intentionally rejects the console-only scalar mode.
-            assert result[0]==1 and "Scalar steps preview requires" in result[2],result
-        else:
-            assert result[0]==0 and "PASS Legacy" in result[1],result
-        deadline=go(legacy,None,{"PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS":"50"})
-        if len(compiler)==1:
-            assert deadline[0]==1 and "deadline preview requires a native Linux timer build" in deadline[2],deadline
-        else:
-            assert deadline[0]==0 and "PASS Legacy" in deadline[1],deadline
+        result=go(legacy,None)
+        assert result[0]==0 and "PASS Legacy" in result[1],result
         app.write_text('''a note has a name.
 the app keeps notes in the database "notes.db".
 on the "Home" screen

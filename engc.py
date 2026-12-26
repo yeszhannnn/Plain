@@ -33,6 +33,7 @@ Usage:
                                       the registry entry for a file you have put online
     engc.py queue --state DIR COMMAND  manage a local durable queue preview
     engc.py debug FILE [ARGS...]      run sentence by sentence: breakpoints, stepping, names
+    engc.py debug FILE --parallel [ARGS...]  the same in the native plain, background work on its own threads
     engc.py dap                       local stdio Debug Adapter Protocol
     engc.py mcp                       serve the tools to AI agents (Model Context Protocol, stdio)
     engc.py lsp                       serve editors (Language Server Protocol, stdio)
@@ -243,23 +244,8 @@ def main(argv):
             print("Use --incremental once, after FILE.", file=sys.stderr)
             return 2
         argv.pop(i)
-        if os.environ.get("PLAIN_EXPERIMENTAL_HTTP") == "1":
-            print("--incremental cannot be combined with the HTTP preview.", file=sys.stderr)
-            return 2
-        if os.environ.get("PLAIN_EXPERIMENTAL_PARALLEL_DEBUG", "0") not in ("", "0"):
-            print("--incremental cannot be combined with the parallel-debug preview.", file=sys.stderr)
-            return 2
-        if "PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS" in os.environ:
-            print("--incremental cannot be combined with the task-deadline preview.", file=sys.stderr)
-            return 2
-        if any(os.environ.get(k, "0") not in ("", "0") for k in (
-                "PLAIN_EXPERIMENTAL_SCALAR_STEPS", "PLAIN_EXPERIMENTAL_NESTED_CANCEL",
-                "PLAIN_EXPERIMENTAL_CHANNELS")):
-            print("--incremental cannot be combined with scalar, nested-cancel or channel preview modes.", file=sys.stderr)
-            return 2
         if (lx is None and not strict and profile is None and "--target" not in argv
-                and not any(os.environ.get(k) for k in ("PLAIN_EXPERIMENTAL_SCALAR_STEPS",
-                    "PLAIN_EXPERIMENTAL_NESTED_CANCEL", "PLAIN_EXPERIMENTAL_TIMER", "PLAIN_LIST_PROFILE_LINE"))):
+                and not os.environ.get("PLAIN_LIST_PROFILE_LINE")):
             from plainc.object_cache import private_root
             try:
                 cache_root = private_root()
@@ -315,20 +301,6 @@ def main(argv):
             return 1
         print(f"got {n} package{'' if n == 1 else 's'}; wrote plain.lock")
         return 0
-    if cmd in ("ir","build") and os.environ.get("PLAIN_EXPERIMENTAL_CHANNELS") == "1" and "PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS" in os.environ:
-        print(EngError("Task deadline and channel previews cannot be combined.",0,path).report(os.path.basename(path)),file=sys.stderr)
-        return 1
-    if os.environ.get("PLAIN_EXPERIMENTAL_CHANNELS") == "1" and os.path.isfile(path):
-        from plainc.channel_preview import cli, MARKER
-        try:
-            with open(path, encoding="utf-8") as source:
-                if source.readline().rstrip("\r\n") == MARKER:
-                    source.seek(0)
-                    return cli(source.read(), path, cmd, argv[2:], as_json, profile)
-        except EngError as e:
-            print(check_report(path, e) if cmd == "check" and as_json else e.report(os.path.basename(path)),
-                  file=sys.stdout if cmd == "check" and as_json else sys.stderr)
-            return 1
     if cmd == "check" and as_json:
         try:
             compile_requested()
@@ -430,21 +402,12 @@ def main(argv):
                 build(program, exe, profile="cpu-physical" if physical_profile else "cpu")
                 return subprocess.run([exe, *argv[2:]]).returncode
         elif cmd == "debug":
-            preview = os.environ.get("PLAIN_EXPERIMENTAL_PARALLEL_DEBUG", "0")
-            if preview not in ("0", "1"):
-                raise EngError("PLAIN_EXPERIMENTAL_PARALLEL_DEBUG must be 0 or 1.", 0, path)
-            if preview == "1":
-                task_flags = ("PLAIN_EXPERIMENTAL_SCALAR_STEPS", "PLAIN_EXPERIMENTAL_TIMER",
-                              "PLAIN_EXPERIMENTAL_CHANNELS", "PLAIN_EXPERIMENTAL_NESTED_CANCEL")
-                if (any(os.environ.get(flag, "0") != "0" for flag in task_flags)
-                        or "PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS" in os.environ
-                        or os.environ.get("PLAIN_EXPERIMENTAL_HTTP") == "1"
-                        or any(os.environ.get(flag) for flag in ("PLAIN_LIST_PROFILE_LINE", "PLAIN_UNIT_COVERAGE"))):
-                    raise EngError("Parallel debugging preview does not combine with other task or instrumentation previews.", 0, path)
+            if argv[2:3] == ["--parallel"]:
                 import shutil
                 import subprocess
                 if not sys.platform.startswith("linux") or not (native := shutil.which("plain")):
-                    raise EngError("Parallel debugging needs the matching native Linux plain on PATH.", 0, path)
+                    raise EngError("Debugging background work on its own threads needs the matching native Linux "
+                                   "plain on PATH.", 0, path)
                 return subprocess.run([native, "debug", path, *argv[2:]]).returncode
             from plainc.debug import debug
             return debug(program, argv[2:])

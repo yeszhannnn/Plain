@@ -99,7 +99,7 @@ that's all.
                 env = dict(os.environ, PLAIN_WORKERS=setting)
                 result = subprocess.run([exe, str(limit)], env=env, check=True,
                                         timeout=15, text=True, capture_output=True)
-                self.assertEqual(result.stdout, f"100 jobs, peak {limit}, workers {limit}\n")
+                self.assertEqual(result.stdout, f"100 jobs, peak {limit}\n")
             subprocess.run([exe, "4", "ignored"], env=dict(os.environ, PLAIN_WORKERS="4"),
                            check=True, timeout=5)
 

@@ -12,19 +12,9 @@ use crate::pyfmt::basename;
 use crate::syntax::{EngError, Res};
 use crate::types::{float, ratio_t, text_t, Ty, Types};
 
-mod cancel_effect;
 mod wasi_regions;
 #[cfg(any(windows, test))]
 mod windows_path;
-
-#[derive(Clone, Copy)]
-enum NestedCancel { ParentOnly, Propagate }
-
-impl NestedCancel {
-    fn entry(self) -> &'static str {
-        match self { Self::ParentOnly => "pl_nested_timer_parent_only", Self::Propagate => "pl_nested_timer_propagate" }
-    }
-}
 
 const DECLS: &str = include_str!("../../runtime/declarations.llvm"); // shared with plainc
 
@@ -132,43 +122,6 @@ impl Fn {
     }
 }
 
-// Private counterpart to plainc/llvm.py::_probe_get. No CLI or build flag.
-fn http_literal_job<'a>(work: &'a E, types: &Types) -> Option<(&'a str, String, u32)> {
-    let Ex::Lambda { body, captures, .. } = &work.k else { return None; };
-    if !captures.is_empty() { return None; }
-    let Ex::Call { func, args } = &body.k else { return None; };
-    let [arg] = args.as_slice() else { return None; };
-    let Ex::Text(url) = &arg.k else { return None; };
-
-    let (port, path) = url.strip_prefix("http://127.0.0.1:")?.split_once('/')?;
-    if port.is_empty() || port.len() > 5 || port.starts_with('0')
-        || !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().is_err()
-        || !path.bytes().all(|b| b.is_ascii_alphanumeric() || b"/_-".contains(&b))
-    {
-        return None;
-    }
-
-    let sig = func.borrow();
-    let [parameter] = sig.params.as_slice() else { return None; };
-    if sig.dispatch.is_some() || !sig.member_of.borrow().is_empty() || sig.part
-        || sig.uses_bot.get() || !matches!(types.ret_type(&sig), Ty::C(t) if t.name == "Text" && t.args.is_empty())
-    {
-        return None;
-    }
-    let statements = sig.body.borrow();
-    let [assignment, returned] = statements.as_slice() else { return None; };
-    let St::Assign { target, expr } = &assignment.k else { return None; };
-    let St::Return(Some(value)) = &returned.k else { return None; };
-    let (Ex::Var(target), Ex::Var(value)) = (&target.k, &value.k) else { return None; };
-    let same_local = |v: &VarRef, name: &str| v.scope == "local" && v.func == sig.name && v.name == name;
-    if !same_local(target, &target.name) || !same_local(value, &target.name) { return None; }
-    let Ex::Builtin(builtin, operands) = &expr.k else { return None; };
-    if builtin != "fetch" { return None; }
-    let [operand] = operands.as_slice() else { return None; };
-    let Ex::Var(var) = &operand.k else { return None; };
-    same_local(var, parameter).then(|| (url.as_str(), basename(&assignment.file).to_string(), assignment.line))
-}
-
 #[derive(Debug, Eq, PartialEq, Clone)]
 struct UnitAbi(&'static str, Vec<&'static str>);
 
@@ -188,8 +141,6 @@ struct Ownership {
 struct Gen<'a> {
     ownership: Option<Ownership>,
     partition_names: Option<HashMap<String, String>>,
-    deadline_ms: Option<i64>,
-    deadline_shape: Option<(E, i64, i64)>,
     prog: Vec<S>,
     types: &'a Types,
     file: String,
@@ -218,12 +169,6 @@ struct Gen<'a> {
     imported_readings: HashMap<(String, u32), String>,
     cpu: bool,
     cpu_physical_probe: bool,
-    scalar_resume_probe: bool,
-    nested_cancel: Option<NestedCancel>,
-    nested_cancel_name: Option<String>,
-    timer_enabled: bool,
-    http_probe: bool,
-    timers: IndexMap<String, i64>,
     coverage: Option<(String, Vec<TracePoint>)>,
     coverage_preview: Option<CoveragePreview>,
     private_fixture: bool,
@@ -289,15 +234,6 @@ impl<'a> Gen<'a> {
             imported_readings: HashMap::new(),
             cpu: false,
             cpu_physical_probe: false,
-            scalar_resume_probe: false,
-            deadline_ms: None,
-            deadline_shape: None,
-            nested_cancel: None,
-            nested_cancel_name: None,
-            timer_enabled: cfg!(target_os = "linux") && !web && !is_bot(prog)
-                && std::env::var("PLAIN_EXPERIMENTAL_TIMER").as_deref() == Ok("1"),
-            timers: IndexMap::new(),
-            http_probe: std::env::var("PLAIN_EXPERIMENTAL_HTTP").as_deref() == Ok("1"),
             coverage: None,
             coverage_preview: None,
             private_fixture: false,
@@ -759,17 +695,6 @@ impl<'a> Gen<'a> {
                     Ex::Lambda { name, captures, .. } => (name.clone(), captures.clone()),
                     _ => unreachable!(),
                 };
-                if let Some((admitted,first,second)) = &self.deadline_shape {
-                    if std::rc::Rc::ptr_eq(admitted, work) {
-                        let (first, second) = (*first,*second);
-                        let ms = self.deadline_ms.expect("deadline preview");
-                        let value = self.expr(&captures[0].1)?;
-                        self.cdecls.insert("pl_job_start_budget".into(),
-                            "declare ptr @pl_job_start_budget(i64, i64, i64, i64)".into());
-                        return Ok(self.call("ptr","pl_job_start_budget",
-                            &format!("i64 {value}, i64 {first}, i64 {second}, i64 {ms}")));
-                    }
-                }
                 let env = self.call("ptr", "pl_alloc", &format!("i64 {}", 8 * (captures.len() + 1)));
                 self.emit(format!("store ptr @plain.{}, ptr {}", san(&name), env));
                 for (k, (_, outer)) in captures.iter().enumerate() {
@@ -783,29 +708,6 @@ impl<'a> Gen<'a> {
                     let p = self.t();
                     self.emit(format!("{} = getelementptr inbounds i64, ptr {}, i64 {}", p, env, k + 1));
                     self.emit(format!("store i64 {}, ptr {}", v, p));
-                }
-                if self.nested_cancel_name.as_ref() == Some(&name) {
-                    let entry = self.nested_cancel.expect("nested cancellation policy selected").entry();
-                    self.cdecls.insert(entry.into(), format!("declare ptr @{entry}(ptr, ptr)"));
-                    return Ok(self.call("ptr", entry, &format!("ptr @plain.{}.job, ptr {}", san(&name), env)));
-                }
-                if let Some(ms) = self.timers.get(&name) {
-                    return Ok(self.call("ptr", "pl_job_start_timer", &format!(
-                        "ptr @plain.{}.job, ptr {}, ptr @plain.{}.timer_capture, i64 {}",
-                        san(&name), env, san(&name), ms)));
-                }
-                if self.http_probe && !self.parallel_debug && self.deadline_ms.is_none() && self.nested_cancel.is_none() && cfg!(target_os = "linux") && self.debug.is_none()
-                    && !self.cpu && self.profile_line.is_none() && self.coverage.is_none()
-                    && self.coverage_preview.is_none() && !is_web(&self.prog) && !is_bot(&self.prog)
-                {
-                    if let Some((url, site, line)) = http_literal_job(work, self.types) {
-                        let url = self.string(url);
-                        let site = self.string(&site);
-                        self.cdecls.insert("pl_job_start_http_probe".into(),
-                            "declare ptr @pl_job_start_http_probe(ptr, ptr, ptr, ptr, i32)".into());
-                        return Ok(self.call("ptr", "pl_job_start_http_probe", &format!(
-                            "ptr @plain.{}.job, ptr {}, ptr {}, ptr {}, i32 {}", san(&name), env, url, site, line)));
-                    }
                 }
                 self.call("ptr", "pl_job_start", &format!("ptr @plain.{}.job, ptr {}", san(&name), env))
             }
@@ -1807,6 +1709,19 @@ impl<'a> Gen<'a> {
                 self.call("void", "pl_job_cancel", &format!("ptr {}, ptr {}", a, what));
                 "0".into()
             }
+            "wait_most" => {
+                let limit = self.ty(&args[1]);
+                let amount = self.conv(vs[1].clone(), &limit, &fl);
+                let ms = self.t();
+                let scale = match &args[2].k {
+                    Ex::Num(n) => *n as f64,
+                    _ => 1.0,
+                };
+                self.emit(format!("{} = fmul double {}, {}", ms, amount, fconst(scale)));
+                let what = self.string(&en(&args[0]));
+                self.call("i64", "pl_job_wait_most", &format!("ptr {}, ptr {}, double {}", a, what, ms));
+                "0".into()
+            }
             "wait" => {
                 let amount = self.conv(a, at.as_ref().unwrap(), &fl);
                 let ms = self.t();
@@ -2577,7 +2492,7 @@ impl<'a> Gen<'a> {
     }
 
     fn owned_function(&mut self, sig: &Sig, targets: &HashMap<String, Sig>, linkage: &str) -> Res<Option<(String, UnitAbi, Ownership)>> {
-        if self.cpu || self.http_probe || self.debug.is_some() || self.profile_line.is_some() || self.coverage.is_some()
+        if self.cpu || self.debug.is_some() || self.profile_line.is_some() || self.coverage.is_some()
             || self.coverage_preview.is_some() || !sig.returns || sig.dispatch.is_some() {
             return Ok(None);
         }
@@ -2771,14 +2686,6 @@ impl<'a> Gen<'a> {
     /// Background work, as the runtime calls it from its thread: the result as a slot.
     fn job_function(&mut self, lam: &E) -> String {
         let Ex::Lambda { name, .. } = &lam.k else { unreachable!() };
-        if self.scalar_resume_probe && self.profile_line.is_none() && !self.cpu
-            && self.debug.is_none() && self.coverage.is_none() && self.coverage_preview.is_none()
-            && !self.timers.contains_key(name) && !is_web(&self.prog) && !is_bot(&self.prog)
-        {
-            if let Some(shape) = scalar_tail_shape::check(lam, self.types, &self.timers) {
-                return self.scalar_job_function(name, shape);
-            }
-        }
         let name = san(name);
         let ret = self.ty(lam).arg(0).clone();
         self.f = Fn::new(format!("define internal i64 @plain.{}.job(ptr %env)", name));
@@ -2787,24 +2694,6 @@ impl<'a> Gen<'a> {
         let out = self.to_slot(r, &ret);
         self.term(format!("ret i64 {}", out));
         self.f.text()
-    }
-
-    fn scalar_job_function(&mut self, name: &str, shape: scalar_tail_shape::Shape) -> String {
-        if !self.cdecls.contains_key("pl_scalar_tail") {
-            self.cdecls.insert("pl_scalar_tail".into(),
-                "declare i64 @pl_scalar_tail(ptr, ptr, i64, i32, i32)".into());
-            self.extra.push("define internal i64 @plain.scalar_finish(i64 %value, i64 %live) {\n  %sum = add i64 %value, %live\n  ret i64 %sum\n}".into());
-        }
-        let scalar_tail_shape::Shape { leaf, start, end, delay } = shape;
-        let args = format!("ptr @plain.{leaf}, ptr @plain.scalar_finish, i64 %live, i32 {start}, i32 {end}");
-        let call = if let Some(ms) = delay {
-            self.cdecls.insert("pl_scalar_timer_tail".into(),
-                "declare i64 @pl_scalar_timer_tail(ptr, ptr, i64, i32, i32, i64)".into());
-            format!("@pl_scalar_timer_tail({args}, i64 {ms})")
-        } else {
-            format!("@pl_scalar_tail({args})")
-        };
-        format!("define internal i64 @plain.{}.job(ptr %env) {{\n  %capture = getelementptr inbounds i64, ptr %env, i64 1\n  %live = load i64, ptr %capture\n  %result = call i64 {call}\n  ret i64 %result\n}}", san(name))
     }
 
     /// The work for one item, as the runtime calls it from a thread: the item and the result as slots.
@@ -2828,7 +2717,7 @@ impl<'a> Gen<'a> {
         if !self.globals.is_empty() || !self.users.is_empty() || !self.types.settings.is_empty()
             || self.types.kinds().values().any(|k| k.name != "moment" || k.line != 0 || !k.file.is_empty())
             || self.cpu || self.profile_line.is_some() || self.debug.is_some()
-            || self.coverage.is_some() || self.coverage_preview.is_some() || self.scalar_resume_probe || self.http_probe {
+            || self.coverage.is_some() || self.coverage_preview.is_some() {
             return Ok(None);
         }
         for s in &self.prog {
@@ -3112,40 +3001,6 @@ impl<'a> Gen<'a> {
             assert!(self.cpu, "physical probe requires CPU hooks");
             self.cdecls.insert("pl_probe_wait".into(), "declare void @pl_probe_wait(double)".into());
         }
-        if self.timer_enabled && self.debug.is_none() && !self.cpu
-            && self.profile_line.is_none() && self.coverage.is_none() {
-            for lam in background_lambdas(&self.prog) {
-                if let (Ex::Lambda { name, .. }, Some(ms)) = (&lam.k, timer_shape::delay(&lam, self.types)) {
-                    self.timers.insert(name.clone(), ms);
-                }
-            }
-        }
-        if self.nested_cancel.is_some() {
-            let candidates: Vec<_> = background_lambdas(&self.prog).into_iter().filter(|lam| {
-                matches!(&lam.k, Ex::Lambda { name,.. } if !self.timers.contains_key(name))
-                    && scalar_tail_shape::check(lam,self.types,&self.timers).is_some_and(|shape| shape.delay.is_some())
-            }).collect();
-            let candidate = match candidates.as_slice() {
-                [candidate] if self.prog.iter().filter(|s| matches!(&s.k,
-                    St::Assign { target,expr } if target.var().is_some_and(|v|v.scope=="global")
-                    && matches!(&expr.k, Ex::Background(lam) if std::rc::Rc::ptr_eq(lam,candidate)))).count()==1 => candidate,
-                _ => return Err(EngError::new("Private timer cancellation needs exactly one direct nested timer parent.",0,&self.file)),
-            };
-            if let Ex::Lambda { name,.. } = &candidate.k { self.nested_cancel_name=Some(name.clone()); }
-        }
-        if self.deadline_ms.is_some() {
-            let eligible: Vec<_> = background_lambdas(&self.prog).into_iter()
-                .filter_map(|lam| timer_shape::budget(&lam,self.types).map(|(a,b)|(lam,a,b))).collect();
-            let [(candidate,first,second)] = eligible.as_slice() else {
-                return Err(EngError::new("The deadline preview needs exactly one direct two-wait background task.",0,&self.file));
-            };
-            if self.prog.iter().filter(|s| matches!(&s.k,
-                     St::Assign { target, expr } if target.var().is_some_and(|v|v.scope=="global")
-                        && matches!(&expr.k, Ex::Background(lam) if std::rc::Rc::ptr_eq(lam,candidate)))).count()!=1 {
-                return Err(EngError::new("The deadline preview needs exactly one direct two-wait background task.",0,&self.file));
-            }
-            self.deadline_shape=Some((candidate.clone(),*first,*second));
-        }
         let mut fns = Vec::new();
         for s in self.prog.clone() {
             if let St::FuncDef(sig) = &s.k {
@@ -3160,10 +3015,6 @@ impl<'a> Gen<'a> {
         }
         for lam in background_lambdas(&self.prog.clone()) {
             fns.push(self.job_function(&lam));
-            let Ex::Lambda { name, .. } = &lam.k else { unreachable!() };
-            if self.timers.contains_key(name) {
-                fns.push(format!("define internal i64 @plain.{}.timer_capture(ptr %env) {{\n  %slot = getelementptr inbounds i64, ptr %env, i64 1\n  %value = load i64, ptr %slot\n  ret i64 %value\n}}", san(name)));
-            }
         }
         for node in foreign_in(&self.prog.clone()) {
             fns.push(self.foreign_function(&node));
@@ -3233,9 +3084,6 @@ impl<'a> Gen<'a> {
             main
         } else { main };
         out.push(String::new());
-        if !self.timers.is_empty() {
-            out.push("declare ptr @pl_job_start_timer(ptr, ptr, ptr, i64)".into());
-        }
         out.push(DECLS.trim_end_matches('\n').to_string());
         if self.debug.is_some() {
             out.extend(["declare void @pl_debug_begin(ptr, i32, ptr, i32)",
@@ -3338,73 +3186,8 @@ fn background_lambdas(prog: &[S]) -> Vec<E> {
     out
 }
 
-const SCALAR_PREVIEW_ENV: &str = "PLAIN_EXPERIMENTAL_SCALAR_STEPS";
-
-const NESTED_CANCEL_ENV: &str = "PLAIN_EXPERIMENTAL_NESTED_CANCEL";
-
-fn nested_cancel_mode(file: &str) -> Res<Option<NestedCancel>> {
-    match std::env::var(NESTED_CANCEL_ENV).as_deref() {
-        Ok("parent-only") => Ok(Some(NestedCancel::ParentOnly)),
-        Ok("propagate") => Ok(Some(NestedCancel::Propagate)),
-        Ok("0") | Err(std::env::VarError::NotPresent) => Ok(None),
-        _ => Err(EngError::new(format!("{NESTED_CANCEL_ENV} must be 0, parent-only, or propagate."),0,file)),
-    }
-}
-
-fn configure_nested_cancel(gen: &mut Gen<'_>, prog: &[S], file: &str) -> Res<()> {
-    gen.nested_cancel = nested_cancel_mode(file)?;
-    if gen.nested_cancel.is_some() {
-        if !(gen.scalar_resume_probe && gen.timer_enabled) {
-            return Err(EngError::new("Nested cancellation preview needs both scalar steps and timer previews.",0,file));
-        }
-        cancel_effect::check(prog,file)?;
-    }
-    Ok(())
-}
-
-fn scalar_preview(prog: &[S], file: &str, unsupported: bool) -> Res<bool> {
-    let enabled = match std::env::var(SCALAR_PREVIEW_ENV).as_deref() {
-        Ok("1") => true,
-        Ok("0") | Err(std::env::VarError::NotPresent) => false,
-        _ => return Err(EngError::new(format!("{SCALAR_PREVIEW_ENV} must be 0 or 1."), 0, file)),
-    };
-    if nested_cancel_mode(file)?.is_some() && !enabled {
-        return Err(EngError::new("Nested cancellation preview needs both scalar steps and timer previews.",0,file));
-    }
-    if enabled && (unsupported || !cfg!(target_os = "linux") || is_web(prog) || is_bot(prog)) {
-        return Err(EngError::new("Scalar steps preview requires an uninstrumented native Linux console build.", 0, file));
-    }
-    Ok(enabled)
-}
-
-fn configure_deadline(gen: &mut Gen<'_>, prog: &[S], file: &str, unsupported: bool) -> Res<()> {
-    let raw = match std::env::var("PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS") {
-        Ok(raw) => raw,
-        Err(std::env::VarError::NotPresent) => return Ok(()),
-        _ => return Err(EngError::new("The deadline preview timeout is a whole number from 1 to 60000 milliseconds.",0,file)),
-    };
-    let ms = raw.parse::<i64>().ok().filter(|x| (1..=60_000).contains(x));
-    if raw.len()>5 || !raw.bytes().all(|b|b.is_ascii_digit()) || ms.is_none() {
-        return Err(EngError::new("The deadline preview timeout is a whole number from 1 to 60000 milliseconds.",0,file));
-    }
-    if unsupported || !gen.timer_enabled || gen.scalar_resume_probe || gen.nested_cancel.is_some() {
-        return Err(EngError::new("The deadline preview requires a native Linux timer build without other task previews.",0,file));
-    }
-    if gen.http_probe {
-        return Err(EngError::new("Task deadline and HTTP previews cannot be combined.", 0, file));
-    }
-    cancel_effect::check(prog,file)?;
-    gen.deadline_ms=ms;
-    Ok(())
-}
-
 pub fn emit(prog: &[S], types: &Types, file: &str) -> Res<String> {
-    let mut gen = Gen::new(prog, types, file);
-    let list_profile = std::env::var_os("PLAIN_LIST_PROFILE_LINE").is_some_and(|p| !p.is_empty());
-    gen.scalar_resume_probe = scalar_preview(prog, file, list_profile)?;
-    configure_nested_cancel(&mut gen,prog,file)?;
-    configure_deadline(&mut gen,prog,file,list_profile)?;
-    gen.module()
+    Gen::new(prog, types, file).module()
 }
 
 #[cfg(test)]
@@ -3431,7 +3214,6 @@ pub(crate) fn verify_owned_fixture(prog: &[S], types: &Types, file: &str, expect
 pub(crate) fn emit_private_fixture(prog: &[S], types: &Types, file: &str) -> Res<String> {
     let mut g=Gen::new(prog,types,file);
     g.private_fixture=true;
-    g.http_probe=false;
     Ok(g.module()? + "\ndeclare ptr @pl_test_notes_rows()\ndeclare i64 @pl_test_notes_keep(ptr)\ndeclare ptr @pl_test_state_read()\ndeclare void @pl_test_state_write(ptr)\n")
 }
 
@@ -3601,9 +3383,6 @@ fn native_flags(tc: &Toolchain, profile: Option<&str>) -> NativeFlags {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NativeRuntime {
     Stock,
-    ScalarSteps,
-    ChannelSteps,
-    TaskDeadline,
     ParallelDebug,
 }
 
@@ -3611,31 +3390,22 @@ impl NativeRuntime {
     fn flags(self) -> &'static [&'static str] {
         match self {
             Self::Stock => &[],
-            Self::TaskDeadline => &["-DPLAIN_PRIVATE_TASK_DEADLINE"],
-            Self::ScalarSteps => &["-DPLAIN_PRIVATE_SCALAR_STEPS"],
-            Self::ChannelSteps => &["-DPLAIN_PRIVATE_SCALAR_STEPS", "-DPLAIN_PRIVATE_CHANNEL_STEPS"],
             Self::ParallelDebug => &["-DPLAIN_PRIVATE_PARALLEL_DEBUG"],
         }
     }
 
     fn extra_source(self) -> Option<(&'static str, &'static str)> {
         match self {
-            Self::Stock | Self::TaskDeadline => None,
+            Self::Stock => None,
             Self::ParallelDebug => Some(("parallel_debug.h", include_str!("../../runtime/parallel_debug.h"))),
-            Self::ScalarSteps | Self::ChannelSteps => Some(("scalar_step.h", include_str!("../../runtime/scalar_step.h"))),
         }
     }
 }
 
-// One plan drives both cache fingerprinting and C compilation. A default
-// rebuild is intentional: RUNTIME's embedded core.c contains the guarded
-// implementation, even though its preprocessed stock code is unchanged.
+// One plan drives both cache fingerprinting and C compilation.
 fn runtime_mode_sources(mode: NativeRuntime) -> Vec<(&'static str, &'static str)> {
     let mut runtime = RUNTIME.to_vec();
     runtime.extend(mode.extra_source());
-    if mode == NativeRuntime::ChannelSteps {
-        runtime.push(("channel_step.h", include_str!("../../runtime/channel_step.h")));
-    }
     runtime
 }
 
@@ -3677,7 +3447,7 @@ fn mysql_preview_headers(db: bool) -> Res<Vec<(String, String)>> {
 }
 
 fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py: bool, debug: bool,
-                   profile: Option<&str>, flags: &NativeFlags, mode: NativeRuntime, http_probe: bool, redis: bool) -> Res<Vec<PathBuf>> {
+                   profile: Option<&str>, flags: &NativeFlags, mode: NativeRuntime, redis: bool) -> Res<Vec<PathBuf>> {
     let mut runtime = runtime_mode_sources(mode);
     let mfa = web && std::env::var("PLAIN_PRIVATE_MFA_REFRESH").as_deref() == Ok("1");
     runtime.push(("account_factor_ui.h", include_str!("../../runtime/account_factor_ui.h")));
@@ -3693,12 +3463,6 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
         ]);
     }
     if redis { runtime.push(("redis.c", include_str!("../../runtime/redis.c"))); }
-    if http_probe {
-        runtime.extend([
-            ("http_preview.h", include_str!("../../runtime/http_preview.h")),
-            ("http_preview.inc", include_str!("../../runtime/http_preview.inc")),
-        ]);
-    }
     if profile == Some("cpu") {
         runtime.push(("cpu_profile.c", include_str!("../../runtime/cpu_profile.c")));
     } else if profile == Some("cpu-physical") {
@@ -3714,7 +3478,6 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
         parts.extend(mysql.iter().flat_map(|(n,s)| [n.as_str(), s.as_str()]));
     }
     parts.push(profile.unwrap_or("default"));
-    if http_probe { parts.push("private-http-v2"); }
     if redis { parts.push("workspace-redis-runtime-v1"); }
     if mfa { parts.push("private-account-runtime-v1"); }
     if web && !bot { parts.push("web-memory-only-v1"); }
@@ -3778,7 +3541,6 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
             let mut cmd = tc.command();
             cmd.args(&flags.runtime).args(mode.flags());
             if !mysql.is_empty() { cmd.arg("-DPLAIN_MYSQL_PREVIEW").arg("-I").arg(&include); }
-            if http_probe && matches!(name, "core.c" | "net.c") { cmd.arg("-DPL_HTTP_PRIVATE"); }
             if redis && name == "db.c" { cmd.arg("-DPLAIN_WORKSPACE_REDIS_RUNTIME"); }
             if mfa { cmd.arg("-DPL_ACCOUNT_RUNTIME"); }
             if web && !bot && name == "telegram.c" { cmd.arg("-DPLAIN_WEB_MEMORY_ONLY"); }
@@ -4051,11 +3813,7 @@ fn build_for(ir: &str, target: &str, output: &Path, regions: bool) -> Res<()> {
 }
 
 pub fn build_target(prog: &[S], types: &Types, file: &str, output: &Path, target: &str) -> Res<()> {
-    scalar_preview(prog, file, true)?;
     let mut gen = Gen::new(prog, types, file);
-    gen.http_probe = false;
-    configure_deadline(&mut gen,prog,file,true)?;
-    gen.timer_enabled = false;
     if target == "wasm" {
         gen.wasi_regions = wasi_regions::enabled(prog, types, file)?;
         if gen.wasi_regions {
@@ -4073,13 +3831,7 @@ pub fn build(prog: &[S], types: &Types, file: &str, output: &Path) -> Res<()> {
 
 pub fn build_profile(prog: &[S], types: &Types, file: &str, output: &Path, profile: Option<&str>, cache: Option<&str>) -> Res<()> {
     let mut gen = Gen::new(prog, types, file);
-    gen.http_probe &= matches!(profile, None | Some("release"));
-    if profile == Some("debug") {
-        gen.timer_enabled = false;
-    }
     let list_profile = std::env::var_os("PLAIN_LIST_PROFILE_LINE").filter(|point| !point.is_empty());
-    gen.scalar_resume_probe = scalar_preview(prog, file, !matches!(profile, None | Some("release")) || list_profile.is_some())?;
-    configure_nested_cancel(&mut gen,prog,file)?;
     if matches!(profile, Some("cpu" | "cpu-physical")) {
         if !cfg!(target_os = "linux") || is_web(prog) || is_bot(prog) {
             return Err(EngError::new("CPU profiling requires a native Linux console program.", 0, file));
@@ -4100,17 +3852,8 @@ pub fn build_profile(prog: &[S], types: &Types, file: &str, output: &Path, profi
         gen.cdecls.insert("pl_profile_snapshot".into(), "declare void @pl_profile_snapshot(i32)".into());
         gen.cdecls.insert("pl_profile_add".into(), "declare void @pl_profile_add(ptr, i64, ptr, i32)".into());
     }
-    let deadline_unsupported = !matches!(profile,None|Some("release")) || gen.profile_line.is_some();
-    configure_deadline(&mut gen,prog,file,deadline_unsupported)?;
     let ir = gen.module()?;
-    if gen.deadline_ms.is_some() {
-        build_native_mode(prog, &ir, output, false, profile, None, NativeRuntime::TaskDeadline)
-    } else if gen.scalar_resume_probe {
-        // No sharing with ordinary application-cache entries in the preview.
-        build_native_mode(prog, &ir, output, false, profile, None, NativeRuntime::ScalarSteps)
-    } else {
-        build_native(prog, &ir, output, false, profile, cache)
-    }
+    build_native(prog, &ir, output, false, profile, cache)
 }
 
 // Declaration order preserves v1's else-before-then sorting.
@@ -4200,7 +3943,6 @@ pub(crate) type TracePoint = (String, (u32, u32), (u32, u32), TraceArm);
 
 pub(crate) fn build_coverage(prog: &[S], types: &Types, file: &str, output: &Path,
                              marker: &str) -> Res<Vec<TracePoint>> {
-    scalar_preview(prog, file, true)?;
     let mut gen = Gen::new(prog, types, file);
     gen.coverage = Some((marker.to_string(), Vec::new()));
     gen.cdecls.insert("dprintf".into(), "declare i32 @dprintf(i32, ptr, ...)".into());
@@ -4211,7 +3953,6 @@ pub(crate) fn build_coverage(prog: &[S], types: &Types, file: &str, output: &Pat
 
 pub(crate) fn build_statement_coverage(prog: &[S], types: &Types, file: &str, output: &Path,
                              marker: &str, preview: CoveragePreview) -> Res<Vec<TracePoint>> {
-    scalar_preview(prog, file, true)?;
     let mut gen = Gen::new(prog, types, file);
     gen.coverage_preview = Some(preview);
     gen.coverage = Some((marker.to_string(), Vec::new()));
@@ -4221,29 +3962,12 @@ pub(crate) fn build_statement_coverage(prog: &[S], types: &Types, file: &str, ou
     Ok(gen.coverage.take().unwrap().1)
 }
 
-pub fn build_debug(prog: &[S], types: &Types, file: &str, source: &str, output: &Path) -> Res<()> {
-    let parallel_debug = match std::env::var("PLAIN_EXPERIMENTAL_PARALLEL_DEBUG").as_deref() {
-        Ok("0") | Err(std::env::VarError::NotPresent) => false,
-        Ok("1") if cfg!(target_os="linux") && !is_web(prog) && !is_bot(prog) => true,
-        Ok("1") => return Err(EngError::new("Parallel debugging preview requires a native Linux console program.",0,file)),
-        _ => return Err(EngError::new("PLAIN_EXPERIMENTAL_PARALLEL_DEBUG must be 0 or 1.",0,file)),
-    };
-    if parallel_debug {
-        let task_flags = [SCALAR_PREVIEW_ENV, "PLAIN_EXPERIMENTAL_TIMER",
-            "PLAIN_EXPERIMENTAL_CHANNELS", NESTED_CANCEL_ENV];
-        let active = task_flags.iter().any(|flag| std::env::var_os(flag).is_some_and(|v| v != "0"))
-            || std::env::var_os("PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS").is_some()
-            || std::env::var("PLAIN_EXPERIMENTAL_HTTP").as_deref() == Ok("1")
-            || ["PLAIN_LIST_PROFILE_LINE","PLAIN_UNIT_COVERAGE"].iter()
-                .any(|flag| std::env::var_os(flag).is_some_and(|v| !v.is_empty()));
-        if active {
-            return Err(EngError::new("Parallel debugging preview does not combine with other task or instrumentation previews.",0,file));
-        }
+pub fn build_debug(prog: &[S], types: &Types, file: &str, source: &str, output: &Path, parallel_debug: bool) -> Res<()> {
+    if parallel_debug && (!cfg!(target_os = "linux") || is_web(prog) || is_bot(prog)) {
+        return Err(EngError::new("Debugging background work on its own threads needs a native Linux console program.", 0, file));
     }
-    scalar_preview(prog, file, true)?;
     let mut lines: Vec<_> = source.split('\n').map(|s| (s.trim().to_string(), String::new())).collect();
     let mut gen = Gen::new(prog, types, file);
-    gen.http_probe = false;
     // Preserve full paths: two modules may share a basename and line number.
     for (path, _, _, rows) in crate::explain::readings(prog, types, file).0 {
         for (line, reading) in rows {
@@ -4276,67 +4000,6 @@ fn build_native(prog: &[S], ir: &str, output: &Path, debug: bool, profile: Optio
     build_native_mode(prog, ir, output, debug, profile, _cache, NativeRuntime::Stock)
 }
 
-// Explicit mode for tests without setting a process-global environment variable.
-#[cfg(test)]
-fn build_private_scalar(prog: &[S], types: &Types, file: &str, output: &Path, timer: bool) -> Res<()> {
-    if !cfg!(target_os = "linux") || is_web(prog) || is_bot(prog) {
-        return Err(EngError::new("Private scalar steps are limited to Linux console builds.", 0, file));
-    }
-    let mut gen = Gen::new(prog, types, file);
-    gen.scalar_resume_probe = true;
-    gen.timer_enabled = timer;
-    // Do not involve the application-object cache in the private preview.
-    build_native_mode(prog, &gen.module()?, output, false, None, None, NativeRuntime::ScalarSteps)
-}
-
-#[cfg(test)]
-fn build_private_nested_cancel(prog: &[S], types: &Types, file: &str, output: &Path, policy: NestedCancel) -> Res<String> {
-    if !cfg!(target_os="linux") || is_web(prog) || is_bot(prog) {
-        return Err(EngError::new("Private scalar steps are limited to Linux console builds.",0,file));
-    }
-    cancel_effect::check(prog,file)?;
-    let mut gen=Gen::new(prog,types,file);
-    gen.scalar_resume_probe=true;
-    gen.timer_enabled=true;
-    gen.nested_cancel=Some(policy);
-    let ir=gen.module()?;
-    build_native_mode(prog,&ir,output,false,None,None,NativeRuntime::ScalarSteps)?;
-    Ok(ir)
-}
-
-#[cfg(all(test,target_os="linux"))]
-#[test]
-#[ignore = "requires native Clang, LLD and Boehm GC"]
-fn authored_nested_cancel_acceptance() {
-    let dir=temp_dir("nested-cancel-acceptance");
-    for (file, src, policy, expected) in [
-        ("nested.eng",include_str!("../../tests/nested.eng"),NestedCancel::ParentOnly,"13\ncancelled\ncancelled\n14\ncancelled\n"),
-        ("full_capacity.eng",include_str!("../../tests/full_capacity.eng"),NestedCancel::Propagate,include_str!("../../tests/full_capacity.expected")),
-    ] {
-        let p=crate::compile_source(src,file).unwrap();
-        let binary=dir.join(file.replace(".eng",""));
-        let ir=build_private_nested_cancel(&p.prog,&p.types,file,&binary,policy).unwrap();
-        assert_eq!(ir.matches(&format!("call ptr @{}(",policy.entry())).count(),1);
-        assert_eq!(ir.matches("call i64 @pl_scalar_timer_tail(").count(),1);
-        let out=Command::new("timeout").args(["5s",binary.to_str().unwrap()])
-            .envs([("PLAIN_WORKERS","1"),("PLAIN_QUEUE_LIMIT","0")]).output().unwrap();
-        assert!(out.status.success(),"{:?}",out);
-        assert_eq!(out.stdout,expected.as_bytes());
-        assert!(out.stderr.is_empty(),"{:?}",out);
-    }
-    let file="rolled_back.eng";
-    let p=crate::compile_source(include_str!("../../tests/rolled_back.eng"),file).unwrap();
-    let binary=dir.join("not-built");
-    let e=build_private_nested_cancel(&p.prog,&p.types,file,&binary,NestedCancel::Propagate).unwrap_err();
-    assert!(e.message.contains("Cancellation effects could not be proven"));
-    assert!(!binary.exists());
-    let _=std::fs::remove_dir_all(dir);
-}
-
-pub(crate) fn build_channel_ir(ir: &str, output: &Path) -> Res<()> {
-    build_native_mode(&[], ir, output, false, None, None, NativeRuntime::ChannelSteps)
-}
-
 fn build_native_mode(prog: &[S], ir: &str, output: &Path, debug: bool, profile: Option<&str>,
                      _cache: Option<&str>, mode: NativeRuntime) -> Res<()> {
     build_native_units(prog, ir, output, debug, profile, _cache, mode, None)
@@ -4356,8 +4019,7 @@ fn build_native_units(prog: &[S], ir: &str, output: &Path, debug: bool, profile:
     let dir = temp_dir("build");
     let ll = dir.join("out.ll");
     std::fs::write(&ll, &ir).map_err(|e| EngError::new(e.to_string(), 0, ""))?;
-    let preview = ir.contains("call ptr @pl_job_start_http_probe(");
-    let net = preview || ["call ptr @pl_fetch", "call ptr @pl_post", "call void @pl_email("].iter().any(|call| ir.contains(call));
+    let net = ["call ptr @pl_fetch", "call ptr @pl_post", "call void @pl_email("].iter().any(|call| ir.contains(call));
     let web = is_web(prog);
     let workspace = ir.contains("call ptr @pl_workspace_acl(");
     let db = workspace || ir.contains("call ptr @pl_db_page(") || ir.contains("call ptr @pl_db_query_at(") || ir.contains("call ptr @pl_db_rows(");
@@ -4365,7 +4027,7 @@ fn build_native_units(prog: &[S], ir: &str, output: &Path, debug: bool, profile:
     let redis = workspace || ir.contains(" @pl_redis_");
     let bot_transport = prog.iter().any(|s| matches!(&s.k, St::Handler { .. })
         && !crate::parser::is_web_rule(s));
-    let objs = runtime_objects(&tc, bot_transport, net, web, db, py, debug, profile, &flags, mode, preview, redis)?;
+    let objs = runtime_objects(&tc, bot_transport, net, web, db, py, debug, profile, &flags, mode, redis)?;
     let mut cmd = tc.command();
     let mut inputs = Vec::new();
     #[cfg(target_os = "linux")]
@@ -4492,261 +4154,15 @@ fn private_units(prog: &[S], types: &Types, file: &str) -> Res<Option<Vec<(Strin
 
 pub(crate) fn build_incremental(prog: &[S], types: &Types, file: &str, output: &Path, root: &Path)
     -> Res<Vec<bool>> {
-    if std::env::var_os("PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS").is_some()
-        || std::env::var("PLAIN_EXPERIMENTAL_HTTP").as_deref() == Ok("1")
-        || std::env::var("PLAIN_EXPERIMENTAL_PARALLEL_DEBUG").is_ok_and(|v| !v.is_empty() && v != "0") {
-        build(prog, types, file, output)?;
-        return Ok(Vec::new());
-    }
     let ir = emit(prog, types, file)?;
     let mut hits = Vec::new();
-    let units = if cfg!(target_os = "linux") && std::env::var_os(SCALAR_PREVIEW_ENV).is_none()
-        && std::env::var_os("PLAIN_LIST_PROFILE_LINE").is_none()
-        && std::env::var_os("PLAIN_EXPERIMENTAL_TIMER").is_none()
-        && std::env::var_os(NESTED_CANCEL_ENV).is_none()
-        && std::env::var_os("PLAIN_EXPERIMENTAL_CHANNELS").is_none() {
+    let units = if cfg!(target_os = "linux") && std::env::var_os("PLAIN_LIST_PROFILE_LINE").is_none() {
         private_units(prog, types, file)?
     } else { None };
     let request = units.as_deref().map(|units| (root, units, &mut hits));
     build_native_units(prog, &ir, output, false, None, None, NativeRuntime::Stock, request)?;
     Ok(hits)
 }
-
-// Deliberately narrow timer preview for background lambdas after type checking. A match returns milliseconds; the result is always
-// the sole copied Int capture (environment slot 1), never a fresh evaluation.
-mod scalar_tail_shape {
-    use super::*;
-
-    pub(super) struct Shape {
-        pub(super) leaf: String,
-        pub(super) start: u32,
-        pub(super) end: u32,
-        pub(super) delay: Option<i64>,
-    }
-
-    fn local(expr: &E, owner: &str, name: &str) -> bool {
-        expr.var().is_some_and(|v| v.scope == "local" && v.func == owner && v.name == name)
-    }
-
-    fn direct(lam: &E, types: &Types) -> Option<Sig> {
-        let Ex::Lambda { name, params, captures, body } = &lam.k else { return None };
-        let [(inner, outer)] = captures.as_slice() else { return None };
-        let Ex::Call { func, args } = &body.k else { return None };
-        let [arg] = args.as_slice() else { return None };
-        let sig = func.borrow();
-        if !params.is_empty() || !local(arg, name, &inner.var()?.name)
-            || types.of(outer).name() != "Int" || sig.params.len() != 1 || !sig.returns
-            || sig.dispatch.is_some() || !sig.member_of.borrow().is_empty()
-            || sig.part || sig.uses_bot.get() || types.ret_type(&sig).name() != "Int"
-            || types.param_types(&sig)[0].name() != "Int" {
-            return None;
-        }
-        Some((*sig).clone())
-    }
-
-    pub(super) fn check(lam: &E, types: &Types, timers: &IndexMap<String, i64>) -> Option<Shape> {
-        let parent = direct(lam, types)?;
-        let stmts = parent.body.borrow();
-        let [first, last] = stmts.as_slice() else { return None };
-        let St::Assign { target, expr } = &first.k else { return None };
-        let Ex::Background(child) = &expr.k else { return None };
-        let St::Return(Some(result)) = &last.k else { return None };
-        let Ex::Bin(op, await_expr, live) = &result.k else { return None };
-        let Ex::Await(job) = &await_expr.k else { return None };
-        let target_name = &target.var()?.name;
-        if op != "+" || !local(target, &parent.name, target_name)
-            || !local(job, &parent.name, target_name) || !local(live, &parent.name, &parent.params[0])
-            || types.of(await_expr).name() != "Int" || types.of(result).name() != "Int" {
-            return None;
-        }
-        let leaf = direct(child, types)?;
-        let Ex::Lambda { name, captures, .. } = &child.k else { return None };
-        let [(_, outer)] = captures.as_slice() else { return None };
-        if !local(outer, &parent.name, &parent.params[0]) {
-            return None;
-        }
-        let delay = timers.get(name).copied();
-        if delay.is_none() {
-            let stmts = leaf.body.borrow();
-            let [stmt] = stmts.as_slice() else { return None };
-            let St::Return(Some(result)) = &stmt.k else { return None };
-            let Ex::Bin(op, left, right) = &result.k else { return None };
-            if op != "+" || !local(left, &leaf.name, &leaf.params[0])
-                || !matches!(&right.k, Ex::Num(_)) || types.of(right).name() != "Int" {
-                return None;
-            }
-        }
-        Some(Shape { leaf: leaf.name.clone(), start: first.line, end: last.line, delay })
-    }
-
-    #[cfg(test)]
-    fn fixture(src: &str, scalar: bool, timer: bool) -> String {
-        let p = crate::compile_source(src, "scalar_nested_timer.eng").unwrap();
-        let mut gen = Gen::new(&p.prog, &p.types, "scalar_nested_timer.eng");
-        gen.scalar_resume_probe = scalar;
-        gen.timer_enabled = timer;
-        gen.module().unwrap()
-    }
-
-    #[test]
-    fn worker_only_fixture() {
-        let src = include_str!("../../tests/scalar_nested_timer.eng");
-        let ordinary = fixture(src, false, true);
-        let stepped = fixture(src, true, true);
-        assert_eq!(fixture(src, false, false), fixture(src, true, false));
-        assert!(!ordinary.contains("pl_scalar_tail") && !ordinary.contains("pl_scalar_timer_tail"));
-        assert!(stepped.matches("call i64 @pl_scalar_timer_tail(").count() == 1);
-        assert!(stepped.contains("i64 %live, i32 6, i32 7, i64 2000)"));
-        fn normal_parent(ir: &str) -> &str {
-            ir.split_once("define internal i64 @plain.parent").unwrap().1
-                .split_once("\n}").unwrap().0
-        }
-        assert_eq!(normal_parent(&ordinary), normal_parent(&stepped));
-        let twice = src.replacen("wait 2000 milliseconds.", "wait 1 millisecond.\n  wait 1 millisecond.", 1);
-        assert_eq!(fixture(&twice, false, true), fixture(&twice, true, true));
-        let immediate = src.replacen("wait 2000 milliseconds.\n  give back the number.",
-                                    "give back the number + 1.", 1);
-        assert_eq!(fixture(&immediate, true, false).matches("call i64 @pl_scalar_tail(").count(), 1);
-    }
-}
-
-#[cfg(all(test, target_os = "linux"))]
-#[test]
-#[ignore = "requires native clang, Boehm GC development files, and coreutils"]
-fn scalar_pool_original_acceptance() {
-    use std::io::{BufRead, BufReader, Read};
-    use std::process::Stdio;
-    use std::time::{Duration, Instant};
-
-    let file = "scalar_pool_criterion.eng";
-    let p = crate::compile_source(include_str!("../../tests/scalar_pool_criterion.eng"), file).unwrap();
-    let dir = temp_dir("scalar-pool-acceptance");
-    let stock = dir.join("stock");
-    let preview = dir.join("preview");
-    let mut stock_gen = Gen::new(&p.prog, &p.types, file);
-    stock_gen.timer_enabled = true;
-    let stock_ir = stock_gen.module().unwrap();
-    assert!(!stock_ir.contains("call i64 @pl_scalar_timer_tail("));
-    build_native(&p.prog, &stock_ir, &stock, false, None, None).unwrap();
-    build_private_scalar(&p.prog, &p.types, file, &preview, true).unwrap();
-
-    let check = |binary: &Path| {
-        let start = Instant::now();
-        let mut child = Command::new("timeout")
-            .args(["9s", "stdbuf", "-oL"]).arg(binary)
-            .envs([("PLAIN_WORKERS", "1"), ("PLAIN_QUEUE_LIMIT", "0"), ("GC_MARKERS", "1")])
-            .stdout(Stdio::piped()).spawn().unwrap();
-        let mut read = BufReader::new(child.stdout.take().unwrap());
-        let mut out = String::new();
-        read.read_line(&mut out).unwrap();
-        let first = start.elapsed();
-        read.read_to_string(&mut out).unwrap();
-        assert!(child.wait().unwrap().success(), "{binary:?}");
-        let printed: Vec<u32> = out.lines().map(|s| s.parse().unwrap()).collect();
-        let expected: Vec<u32> = std::iter::once(2001).chain(1..=1000)
-            .chain(std::iter::once(2000)).collect();
-        assert_eq!(printed, expected, "{binary:?}");
-        first
-    };
-    let first_stock = check(&stock);
-    let first_preview = check(&preview);
-    assert!(first_stock >= Duration::from_millis(1800), "stock unexpectedly deferred: {first_stock:?}");
-    assert!(first_preview < Duration::from_millis(1500), "preview did not run the ready sibling before the nested timer: {first_preview:?}");
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-mod timer_shape {
-    use super::*;
-
-    pub(super) fn delay(lam: &E, types: &Types) -> Option<i64> {
-        let Ex::Lambda { name, params, captures, body } = &lam.k else { return None };
-        let [(inner, outer)] = captures.as_slice() else { return None };
-        let Ex::Call { func, args } = &body.k else { return None };
-        let [arg] = args.as_slice() else { return None };
-        let v = arg.var()?;
-        if !params.is_empty() || v.scope != "local" || &v.func != name || v.name != inner.var()?.name
-            || types.of(arg).name() != "Int" || types.of(outer).name() != "Int" {
-            return None;
-        }
-        let sig = func.borrow();
-        let [param] = sig.params.as_slice() else { return None };
-        if sig.dispatch.is_some() || !sig.member_of.borrow().is_empty()
-            || !sig.returns || sig.part || sig.uses_bot.get() || types.ret_type(&sig).name() != "Int"
-            || types.param_types(&sig)[0].name() != "Int" {
-            return None;
-        }
-        let stmts = sig.body.borrow();
-        let [first, last] = stmts.as_slice() else { return None };
-        let (St::Eval(wait), St::Return(Some(result))) = (&first.k, &last.k) else { return None };
-        let r = result.var()?;
-        if r.scope != "local" || r.func != sig.name || &r.name != param { return None; }
-        let Ex::Builtin(op, operands) = &wait.k else { return None };
-        let [amount, scale] = operands.as_slice() else { return None };
-        let (Ex::Num(n), Ex::Num(unit)) = (&amount.k, &scale.k) else { return None };
-        if op != "wait" || !matches!(unit, 1 | 1000) { return None; }
-        let ms = n.checked_mul(*unit)?;
-        (1..=60_000).contains(&ms).then_some(ms)
-    }
-
-    pub(super) fn budget(lam: &E, types: &Types) -> Option<(i64,i64)> {
-        let Ex::Lambda { name, params, captures, body } = &lam.k else { return None };
-        let [(inner, outer)] = captures.as_slice() else { return None };
-        let Ex::Call { func, args } = &body.k else { return None };
-        let [arg] = args.as_slice() else { return None };
-        let v = arg.var()?;
-        if !params.is_empty() || v.scope != "local" || &v.func != name || v.name != inner.var()?.name
-            || types.of(arg).name() != "Int" || types.of(outer).name() != "Int" {
-            return None;
-        }
-        let sig = func.borrow();
-        let [param] = sig.params.as_slice() else { return None };
-        if sig.dispatch.is_some() || !sig.member_of.borrow().is_empty()
-            || !sig.returns || sig.part || sig.uses_bot.get() || types.ret_type(&sig).name() != "Int"
-            || types.param_types(&sig)[0].name() != "Int" {
-            return None;
-        }
-        let stmts = sig.body.borrow();
-        let [first, second, last] = stmts.as_slice() else { return None };
-        let (St::Eval(a), St::Eval(b), St::Return(Some(result))) = (&first.k, &second.k, &last.k) else { return None };
-        let r = result.var()?;
-        if r.scope != "local" || r.func != sig.name || &r.name != param { return None; }
-        let delay = |wait: &E| -> Option<i64> {
-            let Ex::Builtin(op, operands) = &wait.k else { return None };
-            let [amount, scale] = operands.as_slice() else { return None };
-            let (Ex::Num(n), Ex::Num(unit)) = (&amount.k, &scale.k) else { return None };
-            if op != "wait" || !matches!(unit, 1 | 1000) { return None; }
-            let ms = n.checked_mul(*unit)?;
-            (1..=60_000).contains(&ms).then_some(ms)
-        };
-        Some((delay(a)?,delay(b)?))
-    }
-
-    #[cfg(test)]
-    fn probe(duration: &str, result: &str, arg: &str) -> Option<i64> {
-        let src = format!("to find the delayed of a number\n  wait {duration}.\n  give back {result}.\nthat's all.\nset seed to 10.\nset timer to the delayed of {arg}, in the background.\nsay the result of timer.\n");
-        let (mut prog, funcs) = crate::parser::parse_program(&src, "timer.eng", &mut crate::Lexicon::load(), false).unwrap();
-        let types = crate::types::check(&mut prog, &funcs).unwrap();
-        let jobs = background_lambdas(&prog);
-        assert_eq!(jobs.len(), 1);
-        delay(&jobs[0], &types)
-    }
-
-    #[test]
-    fn captured_int() {
-        assert_eq!(probe("1 millisecond", "the number", "seed"), Some(1));
-        assert_eq!(probe("60 seconds", "the number", "seed"), Some(60000));
-    }
-
-    #[test]
-    fn fallback() {
-        for d in ["0 seconds", "60001 milliseconds", "0.5 seconds", "the number seconds", "1 second.\n  wait 1 second"] {
-            assert_eq!(probe(d, "the number", "seed"), None, "{d}");
-        }
-        assert_eq!(probe("1 second", "the number + 1", "seed"), None);
-        assert_eq!(probe("1 second", "the number", "10"), None);
-    }
-}
-
 
 #[cfg(test)]
 #[test]
@@ -4761,62 +4177,6 @@ fn private_physical_cpu_emit() {
         gen.cpu_physical_probe = physical;
         std::fs::write(dir.join(format!("{name}-rust.ll")), gen.module().unwrap()).unwrap();
     }
-}
-
-
-#[cfg(all(test, target_os = "linux"))]
-#[test]
-fn private_http_literal_emit() {
-    let fixture = include_str!("../../tests/fixtures/http_literal_probe.eng");
-    let expected = include_str!("../../tests/fixtures/http_literal_probe.ir");
-    let verify = |source: &str, selected: bool, instrumented: bool| {
-        let p = crate::compile_source(source, "case.eng").unwrap();
-        let emit_with = |probe| {
-            let mut gen = Gen::new(&p.prog, &p.types, "case.eng");
-            gen.http_probe = probe;
-            if instrumented { gen.profile_line = Some(2); }
-            gen.module().unwrap()
-        };
-        let stock = emit_with(false);
-        let opted = emit_with(true);
-        if !selected {
-            assert_eq!(stock, opted);
-            return;
-        }
-        assert!(!stock.contains("pl_job_start_http_probe"));
-        let lines: Vec<_> = opted.lines().filter(|line| line.contains("pl_job_start_http_probe")).collect();
-        let abi: Vec<_> = expected.lines().collect();
-        assert_eq!(lines.len(), abi.len());
-        for (line, fragment) in lines.iter().zip(abi) { assert!(line.contains(fragment), "{line}"); }
-        if let Some(dir) = std::env::var_os("PLAIN_PRIVATE_PROBE_TEST_DIR") {
-            let dir = std::path::PathBuf::from(dir);
-            std::fs::write(dir.join("http-stock-rust.ll"), stock).unwrap();
-            std::fs::write(dir.join("http-opt-rust.ll"), opted).unwrap();
-        }
-    };
-    verify(fixture, true, false);
-    verify(fixture, false, true);
-    verify(&fixture.replace(", in the background.", ".").replace("the result of job", "job"), false, false);
-    verify(&fixture.replace("127.0.0.1", "example.test"), false, false);
-    verify(&fixture.replace(":8123/", ":08123/"), false, false);
-    verify(&fixture.replace(":8123/", ":65536/"), false, false);
-    verify(&fixture.replace("into page.", "into page, trying 2 times."), false, false);
-    verify(&fixture.replace("into page.", "into page, with the header \"X-Test\" set to \"probe\"."), false, false);
-}
-
-#[cfg(all(test, target_os = "linux"))]
-#[test]
-fn private_http_native_control() {
-    let Some(dir) = std::env::var_os("PLAIN_PRIVATE_HTTP_NATIVE_DIR") else { return; };
-    let dir = std::path::PathBuf::from(dir);
-    let src = std::fs::read_to_string(dir.join("case.eng")).unwrap();
-    let p = crate::compile_source(&src, "case.eng").unwrap();
-    let mut gen = Gen::new(&p.prog, &p.types, "case.eng");
-    gen.http_probe = std::env::var_os("PLAIN_PRIVATE_HTTP_NATIVE_ON").is_some();
-    let ir = gen.module().unwrap();
-    assert_eq!(ir.matches("call ptr @pl_job_start_http_probe(").count(), if gen.http_probe { 2 } else { 0 });
-    std::fs::write(dir.join("rust.ll"), &ir).unwrap();
-    build_native(&p.prog, &ir, &dir.join("case"), false, None, None).unwrap();
 }
 
 

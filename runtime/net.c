@@ -1,9 +1,4 @@
 /* HTTP requests over libcurl: "fetch ... into page" and "send ... to ...". */
-#ifdef PL_HTTP_PRIVATE
-#define GC_THREADS
-#include <gc.h>
-#define PL_WITH_CURL_MULTI
-#endif
 #define PL_WITH_CURL
 #include "libs.h"
 #include <errno.h>
@@ -147,6 +142,11 @@ static void capture_response(HttpResponse *response, CURL *easy, CURLcode result
     curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &response->status);
 }
 
+static int on_progress(void *unused, long long down, long long down_now, long long up, long long up_now) {
+    (void)unused, (void)down, (void)down_now, (void)up, (void)up_now;
+    return pl_wait_cancelled();
+}
+
 static char *request(const char *url, const char *body, const char *type, long timeout, int attempts,
                      const char *name, const char *value) {
     url = nz(url);
@@ -169,6 +169,10 @@ static char *request(const char *url, const char *body, const char *type, long t
             curl_easy_setopt(c, CURLOPT_HTTPHEADER, extended);
         }
     }
+    /* In background work the request holds no worker while it waits, and it can be cancelled. */
+    curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, on_progress);
+    curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
+    pl_wait_begins();
     for (int attempt = 0; ; attempt++) {
         response.body.n = 0;
         if (response.body.p) response.body.p[0] = 0;
@@ -178,7 +182,7 @@ static char *request(const char *url, const char *body, const char *type, long t
         int retry = response.rc == 0 ? response.status == 429 || (response.status >= 500 && response.status <= 599) :
                     response.rc == 5 || response.rc == 6 || response.rc == 7 || response.rc == 18 || response.rc == 28 ||
                     response.rc == 52 || response.rc == 55 || response.rc == 56 || response.rc == 92;
-        if (!retry || attempt + 1 >= attempts) break;
+        if (!retry || attempt + 1 >= attempts || pl_wait_cancelled()) break;
         unsigned jitter;
         pl_random_bytes(&jitter, sizeof jitter);
         unsigned ms = (50 + jitter % 51) * (1u << attempt);
@@ -186,7 +190,9 @@ static char *request(const char *url, const char *body, const char *type, long t
         while (nanosleep(&pause, &pause) < 0 && errno == EINTR) {}
     }
     release_request(&transfer);
+    pl_wait_ends();
     pl_trace_end(&trace, response.rc != CURLE_OK || response.status >= (name ? 300 : 400));
+    pl_wait_over();
     return finish_response(&response, url, name != NULL);
 }
 
@@ -358,6 +364,3 @@ void pl_email(const char *to, const char *subject, const char *text) {
 
 #include "s3_upload.h"
 
-#ifdef PL_HTTP_PRIVATE
-#include "http_preview.inc"
-#endif

@@ -138,148 +138,6 @@ class Fn:
         return "\n".join([self.header + " {", "entry:"] + self.allocas + self.prologue + self.lines + ["}"])
 
 
-def _timer_delay(lam, types):
-    """Only a single captured Int passed straight through a literal wait."""
-    call = lam.body
-    if lam.params or len(lam.captures) != 1 or not isinstance(call, Call) or len(call.args) != 1:
-        return None
-    inner, outer = lam.captures[0]
-    arg = call.args[0]
-    if not (isinstance(inner, Var) and isinstance(arg, Var) and arg.scope == "local"
-            and arg.func == lam.name and arg.name == inner.name
-            and types.of(arg).name == types.of(outer).name == "Int"):
-        return None
-    sig = call.func
-    if (len(sig.params) != 1 or sig.dispatch is not None or sig.member_of or not sig.returns
-            or sig.part or sig.uses_bot or len(sig.body) != 2
-            or types.ret_type(sig).name != "Int" or types.param_types(sig)[0].name != "Int"):
-        return None
-    first, last = sig.body
-    if not isinstance(first, Eval) or not isinstance(last, Return):
-        return None
-    wait, result = first.expr, last.expr
-    if not (isinstance(result, Var) and result.scope == "local" and result.func == sig.name
-            and result.name == sig.params[0] and isinstance(wait, Builtin)
-            and wait.name == "wait" and len(wait.args) == 2):
-        return None
-    amount, unit = wait.args
-    if isinstance(amount, Num) and isinstance(unit, Num) and unit.value in (1, 1000):
-        ms = amount.value * unit.value
-        if 1 <= ms <= 60_000:
-            return ms
-    return None
-
-
-def _budget_delays(lam, types):
-    """Only a single captured Int passed through two literal waits."""
-    call = lam.body
-    if lam.params or len(lam.captures) != 1 or not isinstance(call, Call) or len(call.args) != 1:
-        return None
-    inner, outer = lam.captures[0]
-    arg = call.args[0]
-    if not (isinstance(inner, Var) and isinstance(arg, Var) and arg.scope == "local"
-            and arg.func == lam.name and arg.name == inner.name
-            and types.of(arg).name == types.of(outer).name == "Int"):
-        return None
-    sig = call.func
-    if (len(sig.params) != 1 or sig.dispatch is not None or sig.member_of or not sig.returns
-            or sig.part or sig.uses_bot or len(sig.body) != 3
-            or types.ret_type(sig).name != "Int" or types.param_types(sig)[0].name != "Int"):
-        return None
-    first, second, last = sig.body
-    if not isinstance(first, Eval) or not isinstance(second, Eval) or not isinstance(last, Return):
-        return None
-    result = last.expr
-    if not (isinstance(result, Var) and result.scope == "local" and result.func == sig.name
-            and result.name == sig.params[0]):
-        return None
-    delays = []
-    for stmt in (first, second):
-        wait = stmt.expr
-        if not isinstance(wait, Builtin) or wait.name != "wait" or len(wait.args) != 2:
-            return None
-        amount, unit = wait.args
-        if not (isinstance(amount, Num) and isinstance(unit, Num) and unit.value in (1, 1000)):
-            return None
-        ms = amount.value * unit.value
-        if not 1 <= ms <= 60000:
-            return None
-        delays.append(ms)
-    return tuple(delays)
-
-
-def scalar_tail_shape(lam, types, timers):
-    def local(v, owner, name):
-        return isinstance(v, Var) and v.scope == "local" and v.func == owner.name and v.name == name
-
-    def direct(work):
-        if work.params or len(work.captures) != 1 or not isinstance(work.body, Call):
-            return None
-        f = work.body.func
-        if (len(f.params) != 1 or not f.returns or f.dispatch is not None
-                or f.member_of or f.part or f.uses_bot or types.ret_type(f).name != "Int"
-                or types.param_types(f)[0].name != "Int"):
-            return None
-        cap, outer = work.captures[0]
-        if (len(work.body.args) == 1 and local(work.body.args[0], work, cap.name)
-                and types.of(outer).name == "Int"):
-            return f
-        return None
-
-    parent = direct(lam)
-    if parent is None or len(parent.body) != 2:
-        return None
-    first, last = parent.body
-    if not (isinstance(first, Assign) and isinstance(first.expr, Background)
-            and isinstance(first.target, Var) and local(first.target, parent, first.target.name)
-            and isinstance(last, Return) and isinstance(last.expr, Bin)
-            and last.expr.op == "+" and isinstance(last.expr.left, Await)
-            and local(last.expr.left.job, parent, first.target.name)
-            and local(last.expr.right, parent, parent.params[0])
-            and types.of(last.expr.left).name == "Int" and types.of(last.expr).name == "Int"):
-        return None
-    child = first.expr.work
-    leaf = direct(child)
-    if leaf is None or not local(child.captures[0][1], parent, parent.params[0]):
-        return None
-    delay = timers.get(child.name)
-    if delay is not None:
-        return leaf, first.line, last.line, delay
-    if len(leaf.body) != 1:
-        return None
-    r = leaf.body[0]
-    if (isinstance(r, Return) and isinstance(r.expr, Bin) and r.expr.op == "+"
-            and local(r.expr.left, leaf, leaf.params[0]) and isinstance(r.expr.right, Num)
-            and types.of(r.expr.right).name == "Int"):
-        return leaf, first.line, last.line, None
-    return None
-
-
-def _probe_get(lam, types):
-    call = lam.body
-    if lam.captures or not isinstance(call, Call) or len(call.args) != 1:
-        return None
-    url = call.args[0]
-    if not isinstance(url, Text) or not re.fullmatch(r"http://127\.0\.0\.1:[1-9][0-9]{0,4}/[a-zA-Z0-9/_-]*", url.value):
-        return None
-    if int(url.value.split(":")[2].split("/")[0]) > 65535:
-        return None
-    fn = call.func
-    if (len(fn.params) != 1 or fn.dispatch or fn.member_of or fn.part or fn.uses_bot
-            or types.ret_type(fn) != TEXT or len(fn.body) != 2):
-        return None
-    a, b = fn.body
-    if not (isinstance(a, Assign) and isinstance(a.target, Var) and isinstance(b, Return)
-            and isinstance(b.expr, Var) and a.target.name == b.expr.name and a.target.scope == b.expr.scope == "local"
-            and a.target.func == b.expr.func == fn.name):
-        return None
-    e = a.expr
-    if not isinstance(e, Builtin) or e.name != "fetch" or len(e.args) != 1:
-        return None
-    v = e.args[0]
-    return (url.value, os.path.basename(a.file), a.line) if isinstance(v, Var) and v.scope == "local" and v.func == fn.name and v.name == fn.params[0] else None
-
-
 @dataclasses.dataclass(frozen=True)
 class FunctionOwnership:
     """Structured records of supported function emissions, not linkable units."""
@@ -299,14 +157,8 @@ class Gen:
 
     def __init__(self, prog, funcs, types, file, *, _test_notes=False):
         self._test_notes = _test_notes
-        self.scalar_resume_probe = False
-        self.deadline_ms = None
-        self.deadline_shape = None
-        self.nested_cancel_policy = "legacy"
-        self.nested_cancel_name = None
         self.profile_line = None
         self.cpu = False
-        self.http_probe = not _test_notes and os.environ.get("PLAIN_EXPERIMENTAL_HTTP") == "1"
         self.cpu_physical_probe = False
         self.prog = prog
         self.funcs = funcs
@@ -335,9 +187,6 @@ class Gen:
                          if isinstance(t, AddTo) and t.kind == "text" and isinstance(t.target, Var)
                          for t in [t.target]}
         self.extra = []
-        self.timer_enabled = (sys.platform.startswith("linux") and not is_web(prog) and not is_bot(prog)
-                              and os.environ.get("PLAIN_EXPERIMENTAL_TIMER") == "1")
-        self.timers = {}
         self.cdecls = {}          # C functions the program calls: symbol -> declaration
         self.links = []           # their libraries
         files = {os.path.basename(getattr(s, "file", "") or file) for s in walk_all(prog)}
@@ -600,12 +449,6 @@ class Gen:
             return self.apply(e)
         if isinstance(e, Background):
             lam = e.work
-            if self.deadline_shape is not None and lam is self.deadline_shape[0]:
-                first, second = self.deadline_shape[1]
-                value = self.expr(lam.captures[0][1])
-                self.cdecls["pl_job_start_budget"] = "declare ptr @pl_job_start_budget(i64, i64, i64, i64)"
-                return self.call("ptr","pl_job_start_budget",
-                                 f"i64 {value}, i64 {first}, i64 {second}, i64 {self.deadline_ms}")
             env = self.call("ptr", "pl_alloc", f"i64 {8 * (len(lam.captures) + 1)}")
             f.emit(f"store ptr @plain.{san(lam.name)}, ptr {env}")
             for k, (_, outer) in enumerate(lam.captures, 1):
@@ -616,22 +459,6 @@ class Gen:
                 p = f.t()
                 f.emit(f"{p} = getelementptr inbounds i64, ptr {env}, i64 {k}")
                 f.emit(f"store i64 {v}, ptr {p}")
-            if lam.name == self.nested_cancel_name:
-                entry = "pl_nested_timer_" + self.nested_cancel_policy.replace("-", "_")
-                self.cdecls[entry] = f"declare ptr @{entry}(ptr, ptr)"
-                return self.call("ptr", entry, f"ptr @plain.{san(lam.name)}.job, ptr {env}")
-            if lam.name in self.timers:
-                name = san(lam.name)
-                return self.call("ptr", "pl_job_start_timer",
-                                 f"ptr @plain.{name}.job, ptr {env}, ptr @plain.{name}.timer_capture, "
-                                 f"i64 {self.timers[lam.name]}")
-            url = (_probe_get(lam, self.types) if self.http_probe and self.deadline_ms is None and self.nested_cancel_policy == "legacy" and not self.cpu and not self.profile_line
-                   and sys.platform.startswith("linux") and not is_web(self.prog) and not is_bot(self.prog) else None)
-            if url is not None:
-                self.cdecls["pl_job_start_http_probe"] = "declare ptr @pl_job_start_http_probe(ptr, ptr, ptr, ptr, i32)"
-                url, site, line = url
-                return self.call("ptr", "pl_job_start_http_probe",
-                                 f"ptr @plain.{san(lam.name)}.job, ptr {env}, ptr {self.string(url)}, ptr {self.string(site)}, i32 {line}")
             return self.call("ptr", "pl_job_start", f"ptr @plain.{san(lam.name)}.job, ptr {env}")
         if isinstance(e, Await):
             j = self.expr(e.job)
@@ -1314,6 +1141,12 @@ class Gen:
         if n == "cancel_pending":
             self.call("void", "pl_job_cancel", f"ptr {a}, ptr {self.string(english(e.args[0]))}")
             return "0"
+        if n == "wait_most":
+            amount = self.conv(vs[1], self.T(e.args[1]), FLOAT)
+            ms = f.t()
+            f.emit(f"{ms} = fmul double {amount}, {fconst(float(e.args[2].value))}")
+            self.call("i64", "pl_job_wait_most", f"ptr {a}, ptr {self.string(english(e.args[0]))}, double {ms}")
+            return "0"
         if n == "wait":
             amount = self.conv(a, at, FLOAT)
             ms = f.t()
@@ -1765,7 +1598,7 @@ class Gen:
         return ret, tuple(llt(t) for t in self.types.param_types(sig))
 
     def _ownership_supported(self, sig, targets):
-        if self.cpu or self.profile_line is not None or self.http_probe:
+        if self.cpu or self.profile_line is not None:
             return False
         if not sig.returns or sig.dispatch or len(sig.body) != 1:
             return False
@@ -1803,7 +1636,7 @@ class Gen:
         """Emit the synchronous direct-Print entry subset, or decline the whole entry."""
         targets = {s.sig.name: s.sig for s in self.prog if type(s) is FuncDef}
         kinds = self.types.kinds.by_name if self.types.kinds else {}
-        if (self.cpu or self.profile_line is not None or self.http_probe or self.globals_ or self.users
+        if (self.cpu or self.profile_line is not None or self.globals_ or self.users
                 or self.types.settings or any(k.name != "moment" or k.file or k.line for k in kinds.values())
                 or any(not self._ownership_supported(sig, targets) for sig in targets.values())):
             return None
@@ -1952,27 +1785,6 @@ class Gen:
 
     def job_function(self, lam):
         """Background work, as the runtime calls it from its thread: the result as a slot."""
-        shape = (scalar_tail_shape(lam, self.types, self.timers)
-                 if self.scalar_resume_probe and not self.profile_line and not self.cpu
-                 and lam.name not in self.timers and not is_web(self.prog) and not is_bot(self.prog) else None)
-        if shape:
-            leaf, start, end, delay = shape
-            if "pl_scalar_tail" not in self.cdecls:
-                self.cdecls["pl_scalar_tail"] = "declare i64 @pl_scalar_tail(ptr, ptr, i64, i32, i32)"
-                self.extra.append("""define internal i64 @plain.scalar_finish(i64 %value, i64 %live) {
-  %sum = add i64 %value, %live
-  ret i64 %sum
-}""")
-            call = f"@pl_scalar_tail(ptr @plain.{leaf.name}, ptr @plain.scalar_finish, i64 %live, i32 {start}, i32 {end})"
-            if delay is not None:
-                self.cdecls["pl_scalar_timer_tail"] = "declare i64 @pl_scalar_timer_tail(ptr, ptr, i64, i32, i32, i64)"
-                call = f"@pl_scalar_timer_tail(ptr @plain.{leaf.name}, ptr @plain.scalar_finish, i64 %live, i32 {start}, i32 {end}, i64 {delay})"
-            return f"""define internal i64 @plain.{san(lam.name)}.job(ptr %env) {{
-  %capture = getelementptr inbounds i64, ptr %env, i64 1
-  %live = load i64, ptr %capture
-  %result = call i64 {call}
-  ret i64 %result
-}}"""
         ret = self.T(lam).args[0]
         f = self.f = Fn(self, f"define internal i64 @plain.{san(lam.name)}.job(ptr %env)")
         r = f.t()
@@ -2138,34 +1950,6 @@ class Gen:
             if not self.cpu:
                 raise ValueError("Physical probe requires statement instrumentation")
             self.cdecls["pl_probe_wait"] = "declare void @pl_probe_wait(double)"
-        if self.timer_enabled and not self.cpu and not self.profile_line:
-            for lam in background_lambdas(self.prog):
-                ms = _timer_delay(lam, self.types)
-                if ms is not None:
-                    self.timers[lam.name] = ms
-        if self.nested_cancel_policy != "legacy":
-            # Enroll exactly one direct top-level timer-aware scalar wrapper.
-            candidates = []
-            all_candidates = []
-            for lam in background_lambdas(self.prog):
-                shape = scalar_tail_shape(lam, self.types, self.timers) if lam.name not in self.timers else None
-                if shape and shape[-1] is not None:
-                    all_candidates.append(lam)
-            for s in self.prog:
-                if isinstance(s, Assign) and isinstance(s.target, Var) and s.target.scope == "global" \
-                        and isinstance(s.expr, Background) and s.expr.work in all_candidates:
-                    candidates.append(s.expr.work)
-            if len(candidates) != 1 or len(all_candidates) != 1:
-                raise EngError("Private timer cancellation needs exactly one direct nested timer parent.", 0, self.file)
-            self.nested_cancel_name = candidates[0].name
-        if self.deadline_ms is not None:
-            matches = [(lam, delays) for lam in background_lambdas(self.prog)
-                       if (delays := _budget_delays(lam,self.types)) is not None]
-            if len(matches) != 1 or sum(isinstance(s, Assign) and isinstance(s.target, Var)
-                    and s.target.scope == "global" and isinstance(s.expr, Background)
-                    and s.expr.work is matches[0][0] for s in self.prog) != 1:
-                raise EngError("The deadline preview needs exactly one direct two-wait background task.",0,self.file)
-            self.deadline_shape = matches[0]
         sigs = [s.sig for s in self.prog if isinstance(s, FuncDef)]
         if ownership is None:
             fns = [self.function(sig) for sig in sigs]
@@ -2179,14 +1963,6 @@ class Gen:
         fns += [self.lambda_function(lam) for lam in lambdas_in(self.prog)]
         fns += [self.slot_function(lam) for lam in parallel_lambdas(self.prog)]
         fns += [self.job_function(lam) for lam in background_lambdas(self.prog)]
-        if self.timers:
-            self.cdecls["pl_job_start_timer"] = "declare ptr @pl_job_start_timer(ptr, ptr, ptr, i64)"
-            for name in self.timers:
-                fns.append(f"""define internal i64 @plain.{san(name)}.timer_capture(ptr %env) {{
-  %slot = getelementptr inbounds i64, ptr %env, i64 1
-  %value = load i64, ptr %slot
-  ret i64 %value
-}}""")
         fns += [self.foreign_function(node) for node in foreign_in(self.prog)]
         main = self.main()
         if is_web(self.prog):
@@ -2282,27 +2058,8 @@ def walk_all(prog):
         yield s
 
 
-def configure_deadline(gen, prog, file, unsupported=False):
-    ms = os.environ.get("PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS")
-    if ms is None:
-        return
-    if not ms.isascii() or not ms.isdigit() or len(ms) > 5 or not 1 <= int(ms) <= 60000:
-        raise EngError("The deadline preview timeout is a whole number from 1 to 60000 milliseconds.",0,file)
-    if unsupported or not gen.timer_enabled or gen.scalar_resume_probe or gen.nested_cancel_policy != "legacy":
-        raise EngError("The deadline preview requires a native Linux timer build without other task previews.",0,file)
-    if gen.http_probe:
-        raise EngError("Task deadline and HTTP previews cannot be combined.", 0, file)
-    from .cancel_effect_preview import check as check_cancel_effects
-    check_cancel_effects(prog,file)
-    gen.deadline_ms=int(ms)
-
-
 def emit(prog, funcs, types, file=""):
-    gen = Gen(prog, funcs, types, file)
-    gen.scalar_resume_probe = scalar_preview(prog, file, unsupported=bool(os.environ.get("PLAIN_LIST_PROFILE_LINE")))
-    configure_nested_cancel(gen, prog, file)
-    configure_deadline(gen,prog,file,bool(os.environ.get("PLAIN_LIST_PROFILE_LINE")))
-    return gen.module()
+    return Gen(prog, funcs, types, file).module()
 
 
 def emit_with_function_ownership(prog, funcs, types, file=""):
@@ -2329,41 +2086,6 @@ def native_flags(profile=None):
     if profile not in (None, "release", "cpu"):
         raise ValueError("Unknown build profile")
     return ["-O3", *LTO[:1]], ["-O2", *LTO[:1]], LTO[1:]
-
-
-_SCALAR_BUILD_ENV = "PLAIN_EXPERIMENTAL_SCALAR_STEPS"
-_SCALAR_RUNTIME_DEFINE = "-DPLAIN_PRIVATE_SCALAR_STEPS"
-
-
-_NESTED_CANCEL_ENV = "PLAIN_EXPERIMENTAL_NESTED_CANCEL"
-
-
-def nested_cancel_mode(file):
-    mode = os.environ.get(_NESTED_CANCEL_ENV, "0")
-    if mode not in ("0", "parent-only", "propagate"):
-        raise EngError(f"{_NESTED_CANCEL_ENV} must be 0, parent-only, or propagate.", 0, file)
-    return "legacy" if mode == "0" else mode
-
-
-def configure_nested_cancel(gen, prog, file):
-    gen.nested_cancel_policy = nested_cancel_mode(file)
-    if gen.nested_cancel_policy != "legacy":
-        if not (gen.scalar_resume_probe and gen.timer_enabled):
-            raise EngError("Nested cancellation preview needs both scalar steps and timer previews.", 0, file)
-        from .cancel_effect_preview import check as check_cancel_effects
-        check_cancel_effects(prog, file)
-
-
-def scalar_preview(prog, file, *, unsupported=False):
-    value = os.environ.get(_SCALAR_BUILD_ENV, "0")
-    if value not in ("0", "1"):
-        raise EngError(f"{_SCALAR_BUILD_ENV} must be 0 or 1.", 0, file)
-    enabled = value == "1"
-    if nested_cancel_mode(file) != "legacy" and not enabled:
-        raise EngError("Nested cancellation preview needs both scalar steps and timer previews.", 0, file)
-    if enabled and (unsupported or not sys.platform.startswith("linux") or is_web(prog) or is_bot(prog)):
-        raise EngError("Scalar steps preview requires an uninstrumented native Linux console build.", 0, file)
-    return enabled
 
 
 def mysql_preview_headers(db):
@@ -2401,7 +2123,7 @@ def mysql_preview_headers(db):
         raise EngError("PLAIN_MYSQL_INCLUDE must contain the flat MySQL 8 header directory.") from None
 
 
-def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None, *, scalar_steps=False, channel_steps=False, task_deadline=False, _http_probe=False, redis=False):
+def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None, *, redis=False):
     """Compiled runtime, cached by the hash of its sources."""
     sources = CORE_SOURCES + (NET_SOURCES if net or bot or web else []) + (WEB_SOURCES if web else
                                                                          BOT_SOURCES if bot else []) + \
@@ -2426,23 +2148,14 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None,
     for name in sorted(os.listdir(RUNTIME_DIR)):
         if name == "redis.c" and not redis:
             continue
-        if name == "http_preview.h" and not _http_probe:
-            continue
         if name == "parallel_debug.h":
             continue  # native parallel debug is built by the Rust debugger entry
-        if name == "channel_step.h" and not channel_steps:
-            continue
-        if name == "scalar_step.h" and not scalar_steps:
-            continue
         if ((name == "cpu_profile.c" and profile != "cpu") or
             (name == "cpu_physical.c" and profile != "cpu-physical")):
             continue
         if name.endswith((".c", ".h")):
             with open(os.path.join(RUNTIME_DIR, name), "rb") as f:
                 h.update(name.encode() + f.read())
-    if _http_probe:
-        with open(os.path.join(RUNTIME_DIR, "http_preview.inc"), "rb") as f:
-            h.update(b"private-http-v2\0" + f.read())
     _, runtime_flags, _ = native_flags(profile)
     if redis:
         h.update(b"workspace-redis-runtime-v1\0")
@@ -2450,12 +2163,6 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None,
         runtime_flags.append("-DPL_ACCOUNT_RUNTIME")
     if web and not bot:
         runtime_flags.append("-DPLAIN_WEB_MEMORY_ONLY")
-    if scalar_steps or channel_steps:
-        runtime_flags.append(_SCALAR_RUNTIME_DEFINE)
-    if channel_steps:
-        runtime_flags.append("-DPLAIN_PRIVATE_CHANNEL_STEPS")
-    if task_deadline:
-        runtime_flags.append("-DPLAIN_PRIVATE_TASK_DEADLINE")
     h.update((profile or "default").encode() + b"\0" + " ".join(runtime_flags).encode())
     cache = os.path.join(tempfile.gettempdir(), f"plain-runtime-{h.hexdigest()[:16]}")
     os.makedirs(cache, exist_ok=True)
@@ -2475,7 +2182,7 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None,
         obj = os.path.join(cache, name[:-2] + ".o")
         if not os.path.exists(obj):
             tmp = obj + f".{os.getpid()}.tmp"
-            private_flags = ["-DPL_HTTP_PRIVATE"] if _http_probe and name in ("core.c", "net.c") else []
+            private_flags = []
             if redis and name == "db.c":
                 private_flags.append("-DPLAIN_WORKSPACE_REDIS_RUNTIME")
             subprocess.run(["clang", *runtime_flags, *private_flags, "-c", "-DPLAIN_TELEGRAM", os.path.join(RUNTIME_DIR, name),
@@ -2658,21 +2365,12 @@ def build_windows(ir, output):
 
 
 def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli=False, *,
-          _http_probe=None, _partition_cache=False):
+          _partition_cache=False):
     cpu_profile = profile in ("cpu", "cpu-physical")
     if profile and not cpu_profile and (target or sys.platform == "win32"):
         raise EngError("Profiles need a native build on a non-Windows host.", 0, file)
     point = os.environ.get("PLAIN_LIST_PROFILE_LINE")
-    scalar_steps = scalar_preview(prog, file, unsupported=bool(
-        target or profile not in (None, "release") or point))
     gen = Gen(prog, funcs, types, file)
-    gen.scalar_resume_probe = scalar_steps
-    if _http_probe is not None:
-        gen.http_probe = _http_probe
-    gen.http_probe = gen.http_probe and not target and profile in (None, "release")
-    configure_nested_cancel(gen, prog, file)
-    if profile == "debug" or cpu_profile or target:
-        gen.timer_enabled = False
     if cpu_profile:
         if not sys.platform.startswith("linux") or target or is_web(prog) or is_bot(prog):
             raise EngError("CPU profiling requires a native Linux console program.", 0, file)
@@ -2686,7 +2384,6 @@ def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli
         gen.profile_line = int(point)
         gen.cdecls["pl_profile_snapshot"] = "declare void @pl_profile_snapshot(i32)"
         gen.cdecls["pl_profile_add"] = "declare void @pl_profile_add(ptr, i64, ptr, i32)"
-    configure_deadline(gen,prog,file,bool(target or profile not in (None,"release") or point))
     if target == "wasm":
         from .wasi_regions import enabled
         gen.wasi_regions = enabled(prog, types, file)
@@ -2701,8 +2398,7 @@ def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli
         ll = os.path.join(d, "out.ll")
         with open(ll, "w", encoding="utf-8") as f:
             f.write(ir)
-        preview = "call ptr @pl_job_start_http_probe(" in ir
-        net = preview or any(call in ir for call in ("call ptr @pl_fetch", "call ptr @pl_post", "call void @pl_email("))
+        net = any(call in ir for call in ("call ptr @pl_fetch", "call ptr @pl_post", "call void @pl_email("))
         web = is_web(prog)
         workspace = "call ptr @pl_workspace_acl(" in ir
         db = workspace or "call ptr @pl_db_page(" in ir or "call ptr @pl_db_query_at(" in ir or "call ptr @pl_db_rows(" in ir
@@ -2715,17 +2411,15 @@ def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli
         app_flags, runtime_flags, link_flags = native_flags(profile)
         bot_transport = any(isinstance(s, Handler) and not (isinstance(s.cond, Builtin) and
                             s.cond.name == "web_is") for s in prog)
-        objs = runtime_objects(bot_transport, net, web, db, py, profile, scalar_steps=scalar_steps, task_deadline=gen.deadline_ms is not None, _http_probe=preview, redis=redis)
+        objs = runtime_objects(bot_transport, net, web, db, py, profile, redis=redis)
         inputs = None
-        if (_partition_cache and not redis and not gen.http_probe and not scalar_steps and gen.deadline_ms is None and profile is None and not point
-                and os.environ.get("PLAIN_EXPERIMENTAL_CHANNELS", "0") in ("0", "")
-                and os.environ.get("PLAIN_EXPERIMENTAL_PARALLEL_DEBUG", "0") in ("0", "")
+        if (_partition_cache and not redis and profile is None and not point
                 and not (bot or net or web or db or py or links)):
             from .partition_cache import application_inputs
             inputs = application_inputs(Gen, prog, funcs, types, file, ll, app_flags, link_flags, objs)
         if _partition_cache and inputs is None:
             print("incremental objects: stock fallback", file=sys.stderr)
-        if inputs is None and not scalar_steps and gen.deadline_ms is None and cache_cli and os.environ.get("PLAIN_OBJECT_CACHE"):
+        if inputs is None and cache_cli and os.environ.get("PLAIN_OBJECT_CACHE"):
             from .object_cache import application_input
             ll = application_input(ll, funcs.modules.cache_sources, profile, (app_flags, runtime_flags, link_flags), objs)
         subprocess.run(["clang", *app_flags, *link_flags, "-Wno-override-module"] + (inputs if inputs is not None else [ll]) +
@@ -2733,15 +2427,3 @@ def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli
         if profile and not cpu_profile:
             print(f"profile {profile}: app {' '.join(app_flags)}; runtime {' '.join(runtime_flags)}; "
                   f"link {' '.join(link_flags) or 'default'}", file=sys.stderr)
-
-
-
-def build_channel_ir(ir, output):
-    app, _, link = native_flags()
-    with tempfile.TemporaryDirectory() as directory:
-        path = os.path.join(directory, "channel.ll")
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(ir)
-        objects = runtime_objects(False, scalar_steps=True, channel_steps=True)
-        subprocess.run(["clang", *app, *link, "-Wno-override-module", path, *objects,
-                        "-o", output, "-lgc", "-lm"], check=True)

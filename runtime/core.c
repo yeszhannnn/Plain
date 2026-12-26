@@ -752,15 +752,6 @@ char *pl_new_id(const char *prefix) {
     return out;
 }
 
-void pl_wait(double ms) {
-    if (ms <= 0) return;
-    fflush(stdout);
-    struct timespec ts = {(time_t)(ms / 1000), (long)((ms - (double)(time_t)(ms / 1000) * 1000) * 1e6)};
-    struct timespec remaining;
-    while (nanosleep(&ts, &remaining) == -1 && errno == EINTR)
-        ts = remaining;
-}
-
 /* ── the system: environment and other programs ── */
 
 static int64_t exit_code;
@@ -1000,65 +991,30 @@ List *pl_par_map(List *items, void *venv, SlotFn vfn, void *kenv, SlotFn kfn, co
 
 /* ── "E, in the background": bounded workers shared by the program ── */
 
-#if defined(PLAIN_PRIVATE_PARALLEL_DEBUG) && (defined(PLAIN_PRIVATE_SCALAR_STEPS) || defined(PLAIN_PRIVATE_CHANNEL_STEPS) || defined(PLAIN_PRIVATE_TASK_DEADLINE))
-#error "Parallel debugging and task runtime preview modes cannot be combined."
-#endif
-
 typedef int64_t (*JobFn)(void *env);
-#if defined(PL_HTTP_PRIVATE) && defined(PLAIN_PRIVATE_PARALLEL_DEBUG)
-#error "HTTP owner and parallel debugger require distinct runtime modes."
-#endif
-#ifdef PL_HTTP_PRIVATE
-#include "http_preview.h"
-#endif
-#if defined(PLAIN_PRIVATE_CHANNEL_STEPS) && !defined(PLAIN_PRIVATE_SCALAR_STEPS)
-#error "Channel steps require the scalar-step scheduler."
-#endif
-
-#ifdef PLAIN_PRIVATE_SCALAR_STEPS
-enum StepOutcome { READY, SUSPENDED
-#ifdef PLAIN_PRIVATE_CHANNEL_STEPS
-    , CHANNEL_SUSPENDED
-#endif
-};
-#endif
-enum NestedCancelPolicy {
-    NESTED_CANCEL_LEGACY,
-    NESTED_CANCEL_PARENT_ONLY,
-    NESTED_CANCEL_PROPAGATE
-};
 
 #ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
 int pl_dbg_create(const char *, int);
-void pl_dbg_run(int), pl_dbg_complete(int), pl_dbg_cancel(int), pl_dbg_wait(int, int);
-static unsigned debug_pool_running; /* protected by pool_mu */
+void pl_dbg_run(int), pl_dbg_complete(int), pl_dbg_cancel(int), pl_dbg_wait(int, int), pl_dbg_inline(int, int);
 #endif
+
 typedef struct BgJob {
 #ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
     int debug_id;
 #endif
-#ifdef PLAIN_PRIVATE_SCALAR_STEPS
-    enum StepOutcome outcome;
-    struct BgJob *owner, *pending_resume;
-    enum NestedCancelPolicy nested_cancel_policy;
-    int nested_cancel_requested;
-    int is_nested_timer;
-#endif
-#ifdef PLAIN_PRIVATE_TASK_DEADLINE
-    struct timespec deadline;
-    int64_t budget_first, budget_second;
-    int budget_phase, budget_error;
-#endif
-    JobFn fn, before_wait;
-    int64_t wait_ms;
-    struct timespec wake_at;
+    JobFn fn;
     void *env;
     struct BgJob *next, *prev;
     int queued, cancelled;
     int done, failed;
-#ifdef PL_HTTP_PRIVATE
-    const HttpFailure *http_failure;
-#endif
+    /* While the job runs: where a cancelled one leaves to, the job this thread was already doing when it took
+     * this one, the job it is doing for this one, and what it waits for now. */
+    Trap *trap;
+    struct BgJob *outer, *inner;
+    struct BgJob *parent, *children, *younger, *older;   /* the job that started it, and the unfinished ones it started */
+    int waiting, timed;
+    struct timespec wake_at;
+    pthread_cond_t *wake;
     int64_t value;
     char *err;
     int64_t *err_payload;
@@ -1070,28 +1026,60 @@ typedef struct BgJob {
 
 /* A scanned static queue roots pending jobs. Once dequeued the worker's stack
  * keeps a job alive. Finished jobs need only their callers' handles, even when
- * several callers wait on the same job. No per-handle pthread resources. */
+ * several callers wait on the same job. No per-handle pthread resources.
+ *
+ * PLAIN_WORKERS bounds the jobs that are working, not the threads: a job that
+ * waits (for time to pass, for the network, for another job) gives its place
+ * to the next one and takes a place again when it goes on. So waits never
+ * hold up the queue; THREAD_LIMIT only bounds how many can wait at once. */
+enum { THREAD_LIMIT = 1024 };
 static pthread_mutex_t pool_mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t default_work = PTHREAD_COND_INITIALIZER;
-static pthread_cond_t *pool_work = &default_work;
-#if defined(__linux__) && !defined(__wasi__) && !defined(_WIN32) && defined(CLOCK_MONOTONIC) && defined(_POSIX_CLOCK_SELECTION) && _POSIX_CLOCK_SELECTION >= 0
-#define PL_TIMER_CLOCK 1
-static pthread_cond_t timer_work, timer_done;
-/* Under pool_mu: count includes workers evaluating the pre-wait argument.
- * One-shot only: the scanned list owns each parked job until publication.
- * No detached expiry events or saved worker stacks. */
-enum { TIMER_LIMIT = 1024 };
-static unsigned timer_count;
-static BgJob *timers;
-#else
-#define PL_TIMER_CLOCK 0
-#endif
-static pthread_cond_t default_done = PTHREAD_COND_INITIALIZER;
-static pthread_cond_t *pool_done = &default_done;
+static pthread_cond_t pool_work = PTHREAD_COND_INITIALIZER;   /* idle threads wait for a job */
+static pthread_cond_t pool_place = PTHREAD_COND_INITIALIZER;  /* jobs that go on wait for a place */
+static pthread_cond_t pool_done = PTHREAD_COND_INITIALIZER;   /* those who asked for a result */
 static pthread_once_t pool_once = PTHREAD_ONCE_INIT;
 static BgJob *pool_head, *pool_tail;
-static int pool_size, pool_stopping;
+static int pool_size, pool_threads, pool_idle, pool_running, pool_returning, pool_stopping;
 static unsigned long long queue_limit, queue_waiting, queue_rejected;
+static _Thread_local BgJob *working_on;   /* also on this thread's stack, which the collector looks at */
+
+#if defined(CLOCK_MONOTONIC) && defined(_POSIX_CLOCK_SELECTION) && _POSIX_CLOCK_SELECTION >= 0 && !defined(_WIN32) && !defined(__wasi__)
+#define PL_WAIT_CLOCK CLOCK_MONOTONIC
+#else
+#define PL_WAIT_CLOCK CLOCK_REALTIME
+#endif
+
+static void timed_cond(pthread_cond_t *cond) {
+#if defined(CLOCK_MONOTONIC) && defined(_POSIX_CLOCK_SELECTION) && _POSIX_CLOCK_SELECTION >= 0 && !defined(_WIN32) && !defined(__wasi__)
+    pthread_condattr_t attr;
+    pthread_condattr_init(&attr);
+    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+    pthread_cond_init(cond, &attr);
+    pthread_condattr_destroy(&attr);
+#else
+    pthread_cond_init(cond, NULL);
+#endif
+}
+
+static struct timespec time_after(double ms) {
+    struct timespec at;
+    clock_gettime(PL_WAIT_CLOCK, &at);
+    if (ms > 1e12) ms = 1e12;   /* some thirty years */
+    double seconds = (double)(int64_t)(ms / 1000);
+    at.tv_sec += (time_t)seconds;
+    at.tv_nsec += (long)((ms - seconds * 1000) * 1e6);
+    if (at.tv_nsec >= 1000000000) {
+        at.tv_nsec -= 1000000000;
+        at.tv_sec++;
+    }
+    return at;
+}
+
+static int time_reached(struct timespec at) {
+    struct timespec now;
+    clock_gettime(PL_WAIT_CLOCK, &now);
+    return now.tv_sec > at.tv_sec || (now.tv_sec == at.tv_sec && now.tv_nsec >= at.tv_nsec);
+}
 
 void pl_job_queue_metrics(Buf *out) {
     /* Take one snapshot; do not walk the queue or format under pool_mu. */
@@ -1114,28 +1102,25 @@ static void run_job(BgJob *j) {
     const char *saved_kind = error_kind;
     int line = pl_line;
     const char *file = pl_file;
+    Caught *cell = error_cell;
+    Buf *buf = cat_buf;
+    int background = in_background;
     Trap t;
     t.prev = traps;
     t.debug_depth = pl_debug_depth ? pl_debug_depth() : 0;
+    t.change = 0;
     traps = &t;
+    j->trap = &t;
     if (setjmp(t.jb) == 0) {
-#ifdef PLAIN_PRIVATE_SCALAR_STEPS
-        j->outcome = READY;
-        int stop = 0;
-        if (j->nested_cancel_policy != NESTED_CANCEL_LEGACY) {
-            pthread_mutex_lock(&pool_mu);
-            if ((stop = j->nested_cancel_requested)) {
-                j->nested_cancel_requested = 0;
-                j->cancelled = 1;
-            }
-            pthread_mutex_unlock(&pool_mu);
-        }
-        int64_t v = stop ? 0 : j->fn(j->env);
-        if (j->outcome == READY) j->value = v;
-#else
         j->value = j->fn(j->env);
-#endif
     } else {
+        if (cell != error_cell) {   /* left while this thread did another job for it: that one's cells */
+            GC_FREE(error_cell);
+            GC_FREE(cat_buf);
+            error_cell = cell;
+            cat_buf = buf;
+            in_background = background;
+        }
         j->failed = 1;
         j->err = last_error;
         j->err_payload = caught.payload;
@@ -1143,6 +1128,7 @@ static void run_job(BgJob *j) {
         j->err_line = pl_line;
         j->err_file = pl_file;
     }
+    j->trap = NULL;
     caught = saved_error;
     error_kind = saved_kind;
     traps = t.prev;
@@ -1180,416 +1166,234 @@ static void pool_unlink(BgJob *j) {
     queue_waiting--;
 }
 
-#ifdef PLAIN_PRIVATE_SCALAR_STEPS
-#include <assert.h>
-#include "scalar_step.h"
-static _Thread_local BgJob *scalar_current;
-#ifdef PLAIN_PRIVATE_CHANNEL_STEPS
-#include "channel_step.h"
-#endif
-#endif
-
-#ifdef PL_HTTP_PRIVATE
-typedef struct { BgJob *active; int abandon; } HttpPoolSlot;
-static HttpPoolSlot slots[PL_HTTP_SLOTS];
-static void abandon_locked(HttpPoolSlot *s){
- if(s->active)s->abandon=1;
-}
-#endif
-
-/* pool_mu is held. After pool_stop detaches the queue, retained handles
- * can still carry queued links; those jobs are no longer members. */
-static int pool_withdraw_pending(BgJob *j) {
-    if (pool_stopping || !j->queued) return 0;
-    pool_unlink(j);
-    return 1;
-}
-
-#if PL_TIMER_CLOCK
-#ifdef PLAIN_PRIVATE_TASK_DEADLINE
-static int budget_expire_queued(BgJob *j);
-#endif
-static void resume_due(void);
-
-static int timer_unlink_locked(BgJob *j) {
-    BgJob **slot = &timers;
-    while (*slot && *slot != j) slot = &(*slot)->next;
-    if (!*slot) return 0;
-    *slot = j->next;
-    j->next = NULL;
-    timer_count--;
-    /* Recalculate the earliest deadline if the head was removed. */
-    if (slot == &timers) pthread_cond_broadcast(pool_work);
-    return 1;
-}
-
-/* A reserved timer slot may still be evaluating its argument. Only
- * the parked list confers ownership to a canceller, under pool_mu. */
-static int timer_withdraw_pending(BgJob *j) {
-    if (pool_stopping || j->done || !timers) return 0;
-#ifdef PLAIN_PRIVATE_TASK_DEADLINE
-    if (!j->before_wait && j->budget_phase < 2) return 0;
-#else
-    if (!j->before_wait) return 0;
-#endif
-    /* An already elapsed wait succeeds, even if no worker published it yet. */
-    resume_due();
-    if (j->done) return 0;
-    return timer_unlink_locked(j);
-}
-#endif
-
-#if defined(PLAIN_PRIVATE_SCALAR_STEPS) && PL_TIMER_CLOCK
-/* Under pool_mu. Expire due children before attempting parked withdrawal. */
-static int nested_cancel_parked_parent(BgJob *parent) {
-    if (!parent->nested_cancel_policy || parent->done || parent->queued || pool_stopping)
-        return 0;
-    resume_due();
-    if (parent->queued || parent->done) return 0;
-    BgJob *tracked = step_pending;
-    while (tracked && tracked != parent) tracked = tracked->pending_resume;
-    if (!tracked) return 0;
-    BgJob *child = ((ScalarFrame *)parent->env)->child;
-    if (!child->is_nested_timer || child->owner != parent || child->done) return 0;
-    if (parent->nested_cancel_policy == NESTED_CANCEL_PROPAGATE) {
-        if (!timer_unlink_locked(child)) return 0;
-        child->owner = NULL;
-        child->env = NULL;
-        child->cancelled = child->done = 1;
+/* Under pool_mu: it is no more its parent's unfinished job, and has none itself. */
+static void part_family(BgJob *j) {
+    if (j->parent) {
+        if (j->younger) j->younger->older = j->older;
+        else j->parent->children = j->older;
+        if (j->older) j->older->younger = j->younger;
+        j->parent = j->younger = j->older = NULL;
     }
-    scalar_cancel(parent);
-    pthread_cond_broadcast(pool_done);
-    return 1;
+    for (BgJob *child = j->children, *next; child; child = next) {
+        next = child->older;
+        child->parent = child->younger = child->older = NULL;
+    }
+    j->children = NULL;
 }
-#endif
 
+/* Under pool_mu: the job has ended, unless it was cancelled while it waited. */
+static void pool_finish(BgJob *j) {
+    j->env = NULL;
+    if (j->done) return;
+    j->done = 1;
+    part_family(j);
+    pthread_cond_broadcast(&pool_done);
+}
+
+static void *pool_worker(void *unused);
+
+/* Under pool_mu: a place may be free. A job that goes on after a wait comes first, then the queue. */
+static void pool_next(void) {
+    if (pool_stopping || pool_running >= pool_size) return;
+    if (pool_returning) {
+        pthread_cond_signal(&pool_place);
+        return;
+    }
+    if (!pool_head) return;
+    if (pool_idle) {
+        pthread_cond_signal(&pool_work);
+        return;
+    }
+    pthread_t thread;
+    if (pool_threads < THREAD_LIMIT && pthread_create(&thread, NULL, pool_worker, NULL) == 0) {
+        pthread_detach(thread);
+        pool_threads++;
+        pool_idle++;   /* on its way */
+    }
+}
+
+/* Under pool_mu: this thread's job stops working for a while, and goes on. */
+static void pool_leave(void) {
+    pool_running--;
+    pool_next();
+}
+
+static void pool_return(void) {
+    pool_returning++;
+    while (pool_running >= pool_size && !pool_stopping) pthread_cond_wait(&pool_place, &pool_mu);
+    pool_returning--;
+    pool_running++;
+    pool_next();
+}
+
+/* The outermost cancelled job this thread is doing. */
+static BgJob *cancelled_work(void) {
+    BgJob *found = NULL;
+    for (BgJob *j = working_on; j; j = j->outer)
+        if (j->cancelled) found = j;
+    return found;
+}
+
+/* Background work changes nothing outside itself, so one that was cancelled is simply left. */
+static void leave_cancelled(void) {
+    BgJob *j = working_on ? cancelled_work() : NULL;
+    if (!j) return;
+    last_error = "";
+    traps = j->trap->prev;
+    working_on = j;
+    if (pl_debug_unwind) pl_debug_unwind(j->trap->debug_depth);
+    longjmp(j->trap->jb, 1);
+}
+
+/* Around a call that waits for something outside the program. Between the two, the job holds no place and can
+ * be cancelled; pl_wait_over does not come back to a job that was. */
+void pl_wait_begins(void) {
+    if (!working_on) return;
+    pthread_mutex_lock(&pool_mu);
+    working_on->waiting = 1;
+    pool_leave();
+    pthread_mutex_unlock(&pool_mu);
+}
+
+void pl_wait_ends(void) {
+    if (!working_on) return;
+    pthread_mutex_lock(&pool_mu);
+    working_on->waiting = 0;
+    if (cancelled_work()) pool_running++;   /* only to leave */
+    else pool_return();
+    pthread_mutex_unlock(&pool_mu);
+}
+
+int pl_wait_cancelled(void) {
+    if (!working_on) return 0;
+    pthread_mutex_lock(&pool_mu);
+    int cancelled = cancelled_work() != NULL;
+    pthread_mutex_unlock(&pool_mu);
+    return cancelled;
+}
+
+void pl_wait_over(void) { leave_cancelled(); }
+
+/* "wait 2 seconds" */
+void pl_wait(double ms) {
+    if (!(ms > 0)) return;
+    fflush(stdout);
+    if (!working_on) {
+        struct timespec ts = {(time_t)(ms / 1000), (long)((ms - (double)(time_t)(ms / 1000) * 1000) * 1e6)};
+        struct timespec remaining;
+        while (nanosleep(&ts, &remaining) == -1 && errno == EINTR)
+            ts = remaining;
+        return;
+    }
+    BgJob *j = working_on;
+    pthread_cond_t wake;
+    timed_cond(&wake);
+    pthread_mutex_lock(&pool_mu);
+    j->wake = &wake;
+    j->wake_at = time_after(ms);
+    j->waiting = j->timed = 1;
+    pool_leave();
+    while (!cancelled_work() && !time_reached(j->wake_at)) pthread_cond_timedwait(&wake, &pool_mu, &j->wake_at);
+    j->waiting = j->timed = 0;
+    j->wake = NULL;
+    if (cancelled_work()) pool_running++;   /* only to leave */
+    else pool_return();
+    pthread_mutex_unlock(&pool_mu);
+    pthread_cond_destroy(&wake);
+    leave_cancelled();
+}
+
+/* Under pool_mu. The work a cancelled job started was only for that job, so it stops the same way. */
+static void cancel_waiting(BgJob *j) {
+    if (j->done) return;
+    BgJob *last = j;
+    while (last->inner) last = last->inner;
+    if (j->queued) {
+        pool_unlink(j);
+        j->env = NULL;
+    } else if (!last->waiting || (last->timed && time_reached(last->wake_at))) return;
+    for (BgJob *each = j; each; each = each->inner) {
+        if (each->done) continue;
+        each->cancelled = each->done = 1;
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+        pl_dbg_cancel(each->debug_id);
+#endif
+    }
+    if (last->wake) pthread_cond_signal(last->wake);
+    pthread_cond_broadcast(&pool_done);
+    for (BgJob *each = j; each; each = each->inner) {
+        while (each->children) {
+            BgJob *child = each->children;
+            each->children = child->older;
+            if (child->older) child->older->younger = NULL;
+            child->parent = child->older = NULL;
+            cancel_waiting(child);
+        }
+        part_family(each);
+    }
+}
+
+/* "cancel pending job": work that waits, in the queue or for something else, stops there. Work that is working,
+ * or that has ended, keeps its result; so does a wait whose time has passed, even if no thread saw it yet. */
 void pl_job_cancel(void *job, const char *what) {
     BgJob *j = job;
     if (!j) pl_fail_kind("function", "\"%s\" holds no background work yet.", what);
     pthread_mutex_lock(&pool_mu);
-#ifdef PL_HTTP_PRIVATE
-    for (int i=0;i<PL_HTTP_SLOTS;i++) {
-        if (slots[i].active==j) {
-            abandon_locked(&slots[i]);
-            pthread_mutex_unlock(&pool_mu);
-            return;
-        }
-    }
-#endif
-#if defined(PLAIN_PRIVATE_SCALAR_STEPS) && PL_TIMER_CLOCK
-    if (nested_cancel_parked_parent(j)) {
-        pthread_mutex_unlock(&pool_mu);
-        return;
-    }
-#endif
-#ifdef PLAIN_PRIVATE_SCALAR_STEPS
-    if ((j->nested_cancel_policy == NESTED_CANCEL_LEGACY && j->fn == scalar_resume)
-#ifdef PLAIN_PRIVATE_CHANNEL_STEPS
-        || j->fn == channel_resume
-#endif
-    ) {
-        pthread_mutex_unlock(&pool_mu);
-        return;
-    }
-#endif
-#ifdef PLAIN_PRIVATE_TASK_DEADLINE
-    if (budget_expire_queued(j)) {
-        pthread_mutex_unlock(&pool_mu);
-        return;
-    }
-#endif
-    int withdrawn = pool_withdraw_pending(j);
-#if PL_TIMER_CLOCK
-    if (!withdrawn) withdrawn = timer_withdraw_pending(j);
-#endif
-    if (withdrawn) {
-#ifdef PLAIN_PRIVATE_SCALAR_STEPS
-        if (j->fn == scalar_resume) scalar_untrack(j);
-#endif
-        j->env = NULL;
-#ifdef PLAIN_PRIVATE_TASK_DEADLINE
-        j->budget_phase=0;
-#endif
-        j->cancelled = j->done = 1;
-#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
-        pl_dbg_cancel(j->debug_id);
-#endif
-        pthread_cond_broadcast(pool_done);
-    }
-#ifdef PLAIN_PRIVATE_SCALAR_STEPS
-    else if (j->nested_cancel_policy != NESTED_CANCEL_LEGACY && !j->done && !j->cancelled && !pool_stopping) {
-        j->nested_cancel_requested = 1;
-    }
-#endif
+    if (!pool_stopping) cancel_waiting(j);
     pthread_mutex_unlock(&pool_mu);
 }
 
-
-#if PL_TIMER_CLOCK
-static int earlier(struct timespec a, struct timespec b) {
-    return a.tv_sec < b.tv_sec || (a.tv_sec == b.tv_sec && a.tv_nsec < b.tv_nsec);
-}
-
-static int monotonic_now(struct timespec *now) {
-#ifdef CLOCK_MONOTONIC
-    return clock_gettime(CLOCK_MONOTONIC, now) == 0;
-#else
-    return 0;
-#endif
-}
-
-#ifdef PLAIN_PRIVATE_TASK_DEADLINE
-enum BudgetPhase { BUDGET_NONE, BUDGET_QUEUED, BUDGET_FIRST, BUDGET_SECOND };
-enum BudgetError { BUDGET_OK, BUDGET_TIMEOUT, BUDGET_CLOCK, BUDGET_FULL };
-static int budget_now(struct timespec *out) { return monotonic_now(out); }
-
-static int budget_add(struct timespec start, int64_t ms, struct timespec *out) {
-    if (ms <= 0 || ms > 60000 || start.tv_nsec < 0 || start.tv_nsec >= 1000000000) return 0;
-    long ns = start.tv_nsec + (long)(ms % 1000) * 1000000;
-    time_t add = (time_t)(ms / 1000 + ns / 1000000000);
-    if (__builtin_add_overflow(start.tv_sec, add, &out->tv_sec)) return 0;
-    out->tv_nsec = ns % 1000000000;
-    return 1;
-}
-
-/* All phase, queue and terminal changes share pool_mu. Never invoke user code. */
-static void budget_finish(BgJob *j, enum BudgetError error) {
-    j->budget_phase = BUDGET_NONE;
-    j->budget_error = error;
-    j->env = NULL;
-    j->done = 1;
-    pthread_cond_broadcast(pool_done);
-}
-
-static void budget_insert(BgJob *j) {
-    BgJob **slot=&timers;
-    while (*slot && !earlier(j->wake_at, (*slot)->wake_at)) slot=&(*slot)->next;
-    j->next=*slot;
-    *slot=j;
-    timer_count++;
-    if (slot==&timers) {
-        pthread_cond_broadcast(pool_done);
-        pthread_cond_broadcast(pool_work);
+/* A worker does the job itself, on its own stack. Not under pool_mu. */
+static void do_job(BgJob *j) {
+    BgJob *outer = working_on;
+    if (outer) {
+        pthread_mutex_lock(&pool_mu);
+        j->outer = outer;
+        outer->inner = j;
+        pthread_mutex_unlock(&pool_mu);
     }
+    working_on = j;
+    /* Fresh error slots, trap chain and formatting state for every job. */
+    if (outer && pl_debug_depth) run_job(j);
+    else worker_inline(job_worker, j);
+    working_on = outer;
+    pthread_mutex_lock(&pool_mu);
+    if (outer) outer->inner = j->outer = NULL;
+    pool_finish(j);
+    pthread_mutex_unlock(&pool_mu);
 }
-
-static void budget_schedule(BgJob *j, struct timespec now, int phase) {
-    struct timespec operation_end;
-    if (!earlier(now,j->deadline)) { budget_finish(j,BUDGET_TIMEOUT); return; }
-    if (!budget_add(now,phase==BUDGET_FIRST ? j->budget_first : j->budget_second,&operation_end)) {
-        budget_finish(j,BUDGET_CLOCK);
-        return;
-    }
-    j->budget_phase=phase;
-    j->wake_at=earlier(operation_end,j->deadline) ? operation_end : j->deadline;
-    budget_insert(j);
-}
-
-static int budget_expire_queued(BgJob *j) {
-    if (j->budget_phase!=BUDGET_QUEUED || !j->queued) return 0;
-    struct timespec now;
-    int ok=budget_now(&now);
-    if (ok && earlier(now,j->deadline)) return 0;
-    pool_unlink(j);
-    budget_finish(j,ok ? BUDGET_TIMEOUT : BUDGET_CLOCK);
-    return 1;
-}
-#endif
-
-/* Publish a previously evaluated integer while holding pool_mu.
- * No user code runs here. */
-static void resume_due(void) {
-    struct timespec now;
-#ifdef PLAIN_PRIVATE_TASK_DEADLINE
-    if (!timers) return;
-    if (!budget_now(&now)) {
-        /* A parked deadline cannot establish whether cancellation wins
-         * without its monotonic clock. Publish clock failure consistently
-         * before the cancellation path can withdraw it. */
-        for (BgJob *j = timers, *next; j; j = next) {
-            next = j->next;
-            if (j->budget_phase >= BUDGET_FIRST && timer_unlink_locked(j))
-                budget_finish(j, BUDGET_CLOCK);
-        }
-        return;
-    }
-    if (earlier(now, timers->wake_at)) return;
-#else
-    if (!timers || !monotonic_now(&now) || earlier(now, timers->wake_at)) return;
-#endif
-    do {
-        BgJob *j = timers;
-        timers = j->next;
-        j->next = NULL;
-        timer_count--;
-#ifdef PLAIN_PRIVATE_TASK_DEADLINE
-        if (j->budget_phase==BUDGET_FIRST) {
-            budget_schedule(j,now,BUDGET_SECOND);
-            continue;
-        }
-        if (j->budget_phase==BUDGET_SECOND) {
-            budget_finish(j,earlier(j->wake_at,j->deadline) ? BUDGET_OK : BUDGET_TIMEOUT);
-            continue;
-        }
-#endif
-        j->done = 1;
-#ifdef PLAIN_PRIVATE_SCALAR_STEPS
-        if (j->owner) scalar_child_terminal(j);
-#endif
-    } while (timers && !earlier(now, timers->wake_at));
-    pthread_cond_broadcast(pool_done);
-}
-
-#endif
-
-#if defined(PLAIN_PRIVATE_SCALAR_STEPS) && PL_TIMER_CLOCK
-/* Worker has unwound, but no parent frame ownership or ready continuation
- * has been published. Only this worker may interpret its provisional frame. */
-static int nested_cancel_unpublished(BgJob *parent) {
-    if (!parent->nested_cancel_requested || !parent->nested_cancel_policy || pool_stopping)
-        return 0;
-    ScalarFrame *frame = parent->env;
-    BgJob *child = frame->child;
-    if (!child->is_nested_timer || child->owner) return 0;
-    resume_due();
-    if (parent->nested_cancel_policy == NESTED_CANCEL_PROPAGATE && !child->done) {
-        if (!timer_unlink_locked(child)) return 0;
-        child->env = NULL;
-        child->cancelled = child->done = 1;
-    }
-    parent->env = NULL;
-    parent->nested_cancel_requested = 0;
-    parent->cancelled = parent->done = 1;
-    return 1;
-}
-#endif
 
 static void *pool_worker(void *unused) {
     (void)unused;
-    for (;;) {
-        pthread_mutex_lock(&pool_mu);
-#if PL_TIMER_CLOCK
-        while (!pool_stopping) {
-            resume_due();
-            if (pool_head) break;
-            if (timers) {
-                /* Another worker may remove and collect the job while asleep. */
-                struct timespec deadline = timers->wake_at;
-                pthread_cond_timedwait(pool_work, &pool_mu, &deadline);
-            } else pthread_cond_wait(pool_work, &pool_mu);
-        }
-#else
-        while (!pool_head && !pool_stopping) pthread_cond_wait(pool_work, &pool_mu);
-#endif
-        if (pool_stopping) {
-            pthread_mutex_unlock(&pool_mu);
-            return NULL;
+    pthread_mutex_lock(&pool_mu);
+    pool_idle--;
+    while (!pool_stopping) {
+        if (!pool_head || pool_running + pool_returning >= pool_size) {
+            if (pool_idle >= pool_size) break;   /* it was started while others waited */
+            pool_idle++;
+            pthread_cond_wait(&pool_work, &pool_mu);
+            pool_idle--;
+            continue;
         }
         BgJob *j = pool_head;
         pool_unlink(j);
-#ifdef PLAIN_PRIVATE_TASK_DEADLINE
-        if (j->budget_phase==BUDGET_QUEUED) {
-            struct timespec now;
-            if (!budget_now(&now)) budget_finish(j,BUDGET_CLOCK);
-            else if (!earlier(now,j->deadline)) budget_finish(j,BUDGET_TIMEOUT);
-            else if (timer_count==TIMER_LIMIT || pool_work!=&timer_work) budget_finish(j,BUDGET_FULL);
-            else budget_schedule(j,now,BUDGET_FIRST);
-            pthread_mutex_unlock(&pool_mu);
-            continue;
-        }
-#endif
-#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
-        debug_pool_running++;
-#endif
-#ifdef PLAIN_PRIVATE_SCALAR_STEPS
-        if (j->fn == scalar_resume) scalar_untrack(j);
-#ifdef PLAIN_PRIVATE_CHANNEL_STEPS
-        if (j->fn == channel_resume) channel_untrack(j->env);
-#endif
-#endif
-#if PL_TIMER_CLOCK
-        int park = j->before_wait && pool_work == &timer_work && timer_count < TIMER_LIMIT;
-        if (park) {
-            timer_count++;
-            j->fn = j->before_wait;
-        }
-#endif
+        pool_running++;
+        pool_next();
         pthread_mutex_unlock(&pool_mu);
-
-        /* Fresh error slots, trap chain and formatting state for every job. */
-#ifdef PLAIN_PRIVATE_SCALAR_STEPS
-        scalar_current = j;
-#endif
 #ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
         pl_dbg_run(j->debug_id);
 #endif
-        worker_inline(job_worker, j);
+        do_job(j);
 #ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
-        pl_dbg_complete(j->failed);
+        if (!j->cancelled) pl_dbg_complete(j->failed);
 #endif
-#ifdef PLAIN_PRIVATE_SCALAR_STEPS
-        scalar_current = NULL;
-#ifdef PLAIN_PRIVATE_CHANNEL_STEPS
-        if (j->outcome == CHANNEL_SUSPENDED) {
-            pthread_mutex_lock(&pool_mu);
-            channel_publish(j);
-            pthread_cond_broadcast(pool_done);
-            pthread_mutex_unlock(&pool_mu);
-            continue;
-        }
-#endif
-        if (j->outcome == SUSPENDED) {
-            pthread_mutex_lock(&pool_mu);
-#if PL_TIMER_CLOCK
-            if (!nested_cancel_unpublished(j))
-#endif
-                scalar_publish(j);
-            pthread_cond_broadcast(pool_done);
-            pthread_mutex_unlock(&pool_mu);
-            continue;
-        }
-#endif
-#if PL_TIMER_CLOCK
-        j->env = NULL;
-        int ready = 0;
-        if (park && !j->failed) {
-            fflush(stdout);
-            ready = monotonic_now(&j->wake_at);
-            if (!ready) pl_wait((double)j->wait_ms);  /* never repeat argument evaluation */
-        }
-
+        j = NULL;
         pthread_mutex_lock(&pool_mu);
-        if (ready && !pool_stopping) {
-            j->wake_at.tv_nsec += (long)(j->wait_ms % 1000) * 1000000;
-            j->wake_at.tv_sec += j->wait_ms / 1000 + j->wake_at.tv_nsec / 1000000000;
-            j->wake_at.tv_nsec %= 1000000000;
-            BgJob **slot = &timers;
-            while (*slot && !earlier(j->wake_at, (*slot)->wake_at)) slot = &(*slot)->next;
-            j->next = *slot;
-            *slot = j;
-            /* Wake joiners even if the inserting worker takes another job. */
-            if (slot == &timers) pthread_cond_broadcast(pool_done);
-            pthread_mutex_unlock(&pool_mu);
-            continue;
-        }
-        if (park) timer_count--;
-#else
-        pthread_mutex_lock(&pool_mu);
-        j->env = NULL;
-#endif
-#ifdef PLAIN_PRIVATE_SCALAR_STEPS
-        j->nested_cancel_requested = 0;
-#endif
-#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
-        debug_pool_running--;
-#endif
-        j->done = 1;
-#ifdef PLAIN_PRIVATE_SCALAR_STEPS
-        if (j->owner) scalar_child_terminal(j);
-#endif
-        pthread_cond_broadcast(pool_done);
-        pthread_mutex_unlock(&pool_mu);
+        pool_leave();
     }
+    pool_threads--;
+    pthread_mutex_unlock(&pool_mu);
+    return NULL;
 }
 
 /* Process exit is not an implicit wait on ignored work: an outstanding read
@@ -1598,65 +1402,13 @@ static void *pool_worker(void *unused) {
 static void pool_stop(void) {
     pthread_mutex_lock(&pool_mu);
     pool_stopping = 1;
-#ifdef PL_HTTP_PRIVATE
-    for(int i=0;i<PL_HTTP_SLOTS;i++)abandon_locked(&slots[i]);
-#endif
-#ifdef PLAIN_PRIVATE_SCALAR_STEPS
-    scalar_stop();
-#ifdef PLAIN_PRIVATE_CHANNEL_STEPS
-    channel_stop();
-#endif
-    pthread_cond_broadcast(pool_done);
-#endif
-#if PL_TIMER_CLOCK
-    while (timers) {
-        BgJob *j = timers;
-        timers = j->next;
-        j->next = NULL;
-        timer_count--;
-#ifdef PLAIN_PRIVATE_TASK_DEADLINE
-        if (j->budget_phase>=BUDGET_FIRST) {
-            j->cancelled=1;
-            budget_finish(j,BUDGET_OK);
-        }
-#endif
-#ifdef PLAIN_PRIVATE_SCALAR_STEPS
-        if (j->is_nested_timer) {
-            assert(!j->owner);
-            j->cancelled = j->done = 1;
-        }
-#endif
-    }
-#endif
-#ifdef PLAIN_PRIVATE_TASK_DEADLINE
-    for (BgJob *j=pool_head,*next; j; j=next) {
-        next=j->next;
-        if (j->budget_phase!=BUDGET_QUEUED) continue;
-        pool_unlink(j);
-        j->cancelled=1;
-        budget_finish(j,BUDGET_OK);
-    }
-#endif
     pool_head = pool_tail = NULL;
     queue_waiting = 0;
-    pthread_cond_broadcast(pool_work);
+    pthread_cond_broadcast(&pool_work);
     pthread_mutex_unlock(&pool_mu);
 }
 
 static void pool_start(void) {
-#if PL_TIMER_CLOCK
-    pthread_condattr_t attr;
-    if (!pthread_condattr_init(&attr)) {
-        if (!pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) &&
-            !pthread_cond_init(&timer_work, &attr)) {
-            if (!pthread_cond_init(&timer_done, &attr)) {
-                pool_work = &timer_work;
-                pool_done = &timer_done;
-            } else pthread_cond_destroy(&timer_work);
-        }
-        pthread_condattr_destroy(&attr);
-    }
-#endif
     const char *queue = getenv("PLAIN_QUEUE_LIMIT");
     if (queue && *queue && !queue[strspn(queue, "0123456789")]) {
         unsigned long long n = strtoull(queue, NULL, 10);
@@ -1666,28 +1418,22 @@ static void pool_start(void) {
     char *end;
     long limit = setting ? strtol(setting, &end, 10) : 4;
     if (limit < 1 || limit > 64 || (setting && *end)) limit = 4;
-    for (long i = 0; i < limit; i++) {
-        pthread_t worker;
-        if (pthread_create(&worker, NULL, pool_worker, NULL) != 0) break;
-        pthread_detach(worker);
-        pool_size++;
+    /* One thread shows that there are threads; the others start when there is work for them. */
+    pthread_t thread;
+    pthread_mutex_lock(&pool_mu);
+    timed_cond(&pool_done);
+    if (pthread_create(&thread, NULL, pool_worker, NULL) == 0) {
+        pthread_detach(thread);
+        pool_threads = pool_idle = 1;
+        pool_size = (int)limit;
     }
+    pthread_mutex_unlock(&pool_mu);
     if (pool_size) atexit(pool_stop);
 }
 
-/* Optional specialization for "wait literal milliseconds; return argument".
- * fn remains the full blocking implementation, including inline/debug paths. */
-static void *nested_admit(JobFn fn, void *env, JobFn before_wait, int64_t ms, enum NestedCancelPolicy policy) {
-    (void)policy;
+void *pl_job_start(JobFn fn, void *env) {
     BgJob *j = GC_MALLOC(sizeof *j);
     j->fn = fn;
-#ifdef PLAIN_PRIVATE_SCALAR_STEPS
-    j->nested_cancel_policy = policy;
-#endif
-    if (ms > 0 && ms <= INT32_MAX) {
-        j->before_wait = before_wait;
-        j->wait_ms = ms;
-    }
     j->env = env;
     j->line = pl_line;
     j->file = pl_file;
@@ -1695,298 +1441,107 @@ static void *nested_admit(JobFn fn, void *env, JobFn before_wait, int64_t ms, en
     const char *trace = pl_trace_context();
     if (*trace) memcpy(j->traceparent, trace, sizeof j->traceparent);
 #ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
-    if (pl_debug_depth) j->before_wait=NULL;
-    if (pl_debug_depth || !in_background) {
+    int pooled = 1;
 #else
-    if (!pl_debug_depth && !in_background) {
+    int pooled = !pl_debug_depth;
 #endif
+    /* An item of parallel work is in no job of the pool, so it does its own background work. */
+    if (pooled && (!in_background || working_on)) {
         pthread_once(&pool_once, pool_start);
         pthread_mutex_lock(&pool_mu);
-#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
-        if (pool_size && !pool_stopping &&
-            (!in_background || debug_pool_running + queue_waiting < (unsigned)pool_size)) {
-#else
-        if (pool_size && !pool_stopping) {
-#endif
-            if (queue_limit && queue_waiting >= queue_limit) {
-#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
-                if (in_background) {
-                    pthread_mutex_unlock(&pool_mu);
-                    goto inline_job;
-                }
-#endif
+        int full = queue_limit && queue_waiting >= queue_limit;
+        if (pool_size && !pool_stopping && !(full && in_background)) {
+            if (full) {
                 queue_rejected++;
                 pthread_mutex_unlock(&pool_mu);
                 /* A caught failure may immediately try another submission. */
                 pl_fail_kind("overload", "The background queue is full.");
             }
 #ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
-            j->debug_id=pl_dbg_create(j->file,j->line);
+            j->debug_id = pl_dbg_create(j->file, j->line);
 #endif
+            if (working_on) {
+                j->parent = working_on;
+                j->older = working_on->children;
+                if (j->older) j->older->younger = j;
+                working_on->children = j;
+            }
             queue_waiting++;
             j->queued = 1;
             j->prev = pool_tail;
             if (pool_tail) pool_tail->next = j;
             else pool_head = j;
             pool_tail = j;
-            pthread_cond_signal(pool_work);
+            pool_next();
             pthread_mutex_unlock(&pool_mu);
             return j;
         }
         pthread_mutex_unlock(&pool_mu);
     }
-    /* A parent must not occupy the last worker waiting for a queued child.
-     * Also covers platforms without threads and failed thread creation. */
-#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
-inline_job:
-#endif
-    if (pl_debug_depth) run_job(j);
-    else worker_inline(job_worker, j);
-    j->env = NULL;
-    j->done = 1;  /* not shared until this function returns */
+    /* No threads, no room in the queue for work of the work, or a debugger that goes sentence by sentence. */
+    if (working_on) do_job(j);
+    else {
+        if (pl_debug_depth) run_job(j);
+        else worker_inline(job_worker, j);
+        j->env = NULL;
+        j->done = 1;  /* not shared until this function returns */
+    }
     return j;
 }
-
-#ifdef PLAIN_PRIVATE_TASK_DEADLINE
-/* The compiler admits only two sequential literal waits returning the capture. */
-void *pl_job_start_budget(int64_t value, int64_t first, int64_t second, int64_t ms) {
-    struct timespec now, deadline;
-    if (pl_debug_depth || in_background || first<=0 || first>60000 || second<=0 || second>60000)
-        pl_fail_kind("function","Unsupported deadline task.");
-    if (!budget_now(&now) || !budget_add(now,ms,&deadline))
-        pl_fail_kind("clock","The task deadline clock is unavailable.");
-    BgJob *j=GC_MALLOC(sizeof *j);
-    j->deadline=deadline;
-    j->value=value;
-    j->budget_phase=BUDGET_QUEUED;
-    j->budget_first=first;
-    j->budget_second=second;
-    pthread_once(&pool_once,pool_start);
-    pthread_mutex_lock(&pool_mu);
-    if (!pool_size || pool_stopping || pool_work!=&timer_work || (queue_limit && queue_waiting>=queue_limit)) {
-        pthread_mutex_unlock(&pool_mu);
-        pl_fail_kind("overload","The deadline task could not be admitted.");
-    }
-    queue_waiting++;
-    j->queued=1;
-    j->prev=pool_tail;
-    if (pool_tail) pool_tail->next=j;
-    else pool_head=j;
-    pool_tail=j;
-    pthread_cond_broadcast(pool_work);
-    pthread_mutex_unlock(&pool_mu);
-    return j;
-}
-#endif
-
-void *pl_job_start_timer(JobFn fn, void *env, JobFn before_wait, int64_t ms) {
-    return nested_admit(fn, env, before_wait, ms, NESTED_CANCEL_LEGACY);
-}
-#ifdef PLAIN_PRIVATE_SCALAR_STEPS
-void *pl_nested_timer_parent_only(JobFn fn, void *env) { return nested_admit(fn, env, NULL, 0, NESTED_CANCEL_PARENT_ONLY); }
-void *pl_nested_timer_propagate(JobFn fn, void *env) { return nested_admit(fn, env, NULL, 0, NESTED_CANCEL_PROPAGATE); }
-#endif
-
-void *pl_job_start(JobFn fn, void *env) {
-    return pl_job_start_timer(fn, env, NULL, 0);
-}
-
-#ifdef PLAIN_PRIVATE_SCALAR_STEPS
-typedef int64_t (*ScalarLeaf)(int64_t);
-typedef struct { ScalarLeaf leaf; int64_t arg; } ScalarCall;
-static int64_t scalar_leaf(void *p) {
-    ScalarCall *call = p;
-    return call->leaf(call->arg);
-}
-/* Only the compiler-generated tail worker calls this symbol. */
-int64_t pl_scalar_tail(ScalarLeaf leaf, ScalarFinish finish, int64_t live,
-                       int32_t start_line, int32_t resume_line) {
-    pl_line = start_line;
-    if (scalar_current && in_background == 1 && !pl_debug_depth) {
-        ScalarCall *call = GC_MALLOC(sizeof *call);
-        *call = (ScalarCall){leaf, live};
-        BgJob *child = GC_MALLOC(sizeof *child);
-        child->fn = scalar_leaf;
-        child->env = call;
-        child->line = start_line;
-        child->file = pl_file;
-        child->seed = rng_state ^ 0xD1B54A32D192ED03ULL;
-        ScalarFrame *frame = GC_MALLOC(sizeof *frame);
-        *frame = (ScalarFrame){child, "scalar child", live, finish};
-        pthread_mutex_lock(&pool_mu);
-        if (!pool_stopping && (!queue_limit || queue_waiting < queue_limit)) {
-            scalar_append(child);
-            pthread_mutex_unlock(&pool_mu);
-            scalar_current->env = frame;
-            scalar_current->line = resume_line;
-            scalar_current->outcome = SUSPENDED;
-            return 0;
-        }
-        pthread_mutex_unlock(&pool_mu);
-    }
-    int64_t value = leaf(live);
-    pl_line = resume_line;
-    return finish(value, live);
-}
-/* Existing literal timer lowering guarantees wait(ms); return live, with
- * no intervening effects. Keep the ordinary leaf for the stock fallback. */
-int64_t pl_scalar_timer_tail(ScalarLeaf leaf, ScalarFinish finish, int64_t live,
-                            int32_t start_line, int32_t resume_line, int64_t ms) {
-    pl_line = start_line;
-#if PL_TIMER_CLOCK
-    if (scalar_current && in_background == 1 && !pl_debug_depth && ms > 0 && ms <= 60000) {
-        BgJob *child = GC_MALLOC(sizeof *child);
-        child->value = live;
-        ScalarFrame *frame = GC_MALLOC(sizeof *frame);
-        *frame = (ScalarFrame){child, "nested timer child", live, finish};
-        pthread_mutex_lock(&pool_mu);
-        if (!pool_stopping && pool_work == &timer_work && timer_count < TIMER_LIMIT
-                && monotonic_now(&child->wake_at)) {
-            child->wake_at.tv_nsec += (ms % 1000) * 1000000;
-            child->wake_at.tv_sec += ms / 1000 + child->wake_at.tv_nsec / 1000000000;
-            child->wake_at.tv_nsec %= 1000000000;
-            child->is_nested_timer = 1;
-            BgJob **slot = &timers;
-            while (*slot && !earlier(child->wake_at, (*slot)->wake_at)) slot = &(*slot)->next;
-            child->next = *slot;
-            *slot = child;
-            timer_count++;
-            if (slot == &timers) {
-                pthread_cond_broadcast(pool_done);
-                pthread_cond_broadcast(pool_work);
-            }
-            pthread_mutex_unlock(&pool_mu);
-            scalar_current->env = frame;
-            scalar_current->line = resume_line;
-            scalar_current->outcome = SUSPENDED;
-            return 0;
-        }
-        pthread_mutex_unlock(&pool_mu);
-    }
-#endif
-    int64_t value = leaf(live);
-    pl_line = resume_line;
-    return finish(value, live);
-}
-
-#endif
 
 static int64_t *copy_record(int64_t *payload);
 
-#ifdef PL_HTTP_PRIVATE
-int pl_http_pool_ready(void) {
-    pthread_once(&pool_once, pool_start);
-    pthread_mutex_lock(&pool_mu);
-    int ready = pool_size && !pool_stopping && !queue_limit;
-    pthread_mutex_unlock(&pool_mu);
-    return ready;
-}
-
-void *pl_http_pool_reserve(unsigned i) {
-    if (i >= PL_HTTP_SLOTS) return NULL;
-    BgJob *j = pl_alloc(sizeof *j);
-    *j = (BgJob){0};
-    pthread_mutex_lock(&pool_mu);
-    HttpPoolSlot *s = &slots[i];
-    if (!pool_size || pool_stopping || queue_limit || s->active) j = NULL;
-    else {
-        s->active = j;
-        s->abandon = 0;
-    }
-    pthread_mutex_unlock(&pool_mu);
-    return j;
-}
-
-int pl_http_pool_abandoned(unsigned i, const void *job) {
-    if (i >= PL_HTTP_SLOTS) return 1;
-    pthread_mutex_lock(&pool_mu);
-    int stop = pool_stopping || slots[i].active != job || slots[i].abandon;
-    pthread_mutex_unlock(&pool_mu);
-    return stop;
-}
-
-int pl_http_pool_publish(unsigned i, void *job, char *body, const HttpFailure *failure) {
-    if (i >= PL_HTTP_SLOTS || !job || (body && failure)) return 0;
-    BgJob *j = job;
-    pthread_mutex_lock(&pool_mu);
-    HttpPoolSlot *s = &slots[i];
-    if (s->active != j) {
-        pthread_mutex_unlock(&pool_mu);
-        return 0;
-    }
-    if (s->abandon || pool_stopping || (!body && !failure)) j->cancelled = 1;
-    else if (failure) j->http_failure = failure;
-    else j->value = (int64_t)(intptr_t)body;
-    j->done = 1;
-    s->active = NULL;
-    pthread_cond_broadcast(pool_done);
-    pthread_mutex_unlock(&pool_mu);
-    return 1;
-}
-#endif
-
-int64_t pl_job_wait(void *job, const char *what) {
-    BgJob *j = job;
+/* ms: how long at most, or less than nothing for as long as it takes */
+static int64_t job_result(BgJob *j, const char *what, double ms) {
     if (!j) pl_fail_kind("function", "\"%s\" holds no background work yet.", what);
     pthread_mutex_lock(&pool_mu);
-
 #ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
-    int tracked=!j->done && j->debug_id;
-    if (tracked) pl_dbg_wait(j->debug_id,1);
+    int tracked = !j->done && j->debug_id;
+    if (tracked) pl_dbg_wait(j->debug_id, 1);
 #endif
-    while (!j->done) {
-#ifdef PLAIN_PRIVATE_TASK_DEADLINE
-        if (budget_expire_queued(j)) break;
-        if (j->budget_phase!=BUDGET_NONE) {
-            struct timespec now;
-            if (j->budget_phase>=BUDGET_FIRST && !budget_now(&now)) {
-                if (timer_unlink_locked(j)) budget_finish(j,BUDGET_CLOCK);
-                if (j->done) break;
+    if (!j->done) {
+        BgJob *self = working_on;
+        /* A job that asks for one nobody has started does it itself, unless a worker is free to take every job
+         * in the queue. So a job only ever waits for jobs that have started, and they can't wait for each other. */
+        if (self && ms < 0 && j->queued && !pool_stopping &&
+            (queue_waiting > (unsigned long long)pool_idle ||
+             (unsigned long long)(pool_running + pool_returning) + queue_waiting > (unsigned long long)pool_size)) {
+            pool_unlink(j);
+            pthread_mutex_unlock(&pool_mu);
+            do_job(j);
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+            pl_dbg_inline(j->debug_id, j->failed);
+#endif
+            pthread_mutex_lock(&pool_mu);
+        } else {
+            struct timespec until = {0};
+            if (ms >= 0) until = time_after(ms);
+            if (self) {
+                self->waiting = 1;
+                pool_leave();
             }
-            resume_due();
-            if (j->done) break;
-            struct timespec next=j->deadline;
-            if (timers && earlier(timers->wake_at,next)) next=timers->wake_at;
-            pthread_cond_timedwait(pool_done,&pool_mu,&next);
-            continue;
-        }
-#endif
-
-#if PL_TIMER_CLOCK
-        /* A worker may be joining a parked job, or all workers may be
-         * blocked in other jobs. Any waiter can publish prepared values
-         * under the same lock without callbacks or recursion. */
-        if (timers) {
-            resume_due();
-            if (j->done) break;
-            if (timers) {
-                struct timespec deadline = timers->wake_at;
-                pthread_cond_timedwait(pool_done, &pool_mu, &deadline);
-                continue;
+            while (!j->done && !(self && cancelled_work()) && !(ms >= 0 && time_reached(until))) {
+                if (ms >= 0) pthread_cond_timedwait(&pool_done, &pool_mu, &until);
+                else pthread_cond_wait(&pool_done, &pool_mu);
+            }
+            if (self) {
+                self->waiting = 0;
+                if (cancelled_work()) {
+                    pool_running++;   /* only to leave */
+                    pthread_mutex_unlock(&pool_mu);
+                    leave_cancelled();
+                }
+                pool_return();
             }
         }
-#endif
-        pthread_cond_wait(pool_done, &pool_mu);
     }
+    int done = j->done;
     pthread_mutex_unlock(&pool_mu);
-#ifdef PLAIN_PRIVATE_TASK_DEADLINE
-    if (j->budget_error==BUDGET_TIMEOUT) pl_fail_kind("timeout","The background deadline expired.");
-    if (j->budget_error==BUDGET_CLOCK) pl_fail_kind("clock","The task deadline clock is unavailable.");
-    if (j->budget_error==BUDGET_FULL) pl_fail_kind("overload","The deadline timer capacity is full.");
-#endif
 #ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
-    if (tracked) pl_dbg_wait(j->debug_id,0);
+    if (tracked) pl_dbg_wait(j->debug_id, 0);
 #endif
+    if (!done) pl_fail_kind("timeout", "The background work took longer than %.15g seconds.", ms / 1000);
     if (j->cancelled) pl_fail_kind("cancelled", "The background work was cancelled.");
-#ifdef PL_HTTP_PRIVATE
-    if (j->http_failure) {
-        const HttpFailure *f=j->http_failure;
-        pl_line=f->line;pl_file=f->file;
-        if(f->kind==HTTP_PREPARE)pl_fail_kind("network","I couldn't prepare the request to %s.",f->url);
-        if(f->kind==HTTP_TRANSPORT)pl_fail_kind("network","I couldn't reach %s.",f->url);
-        pl_fail_kind("network","The request to %s failed with status %ld.",f->url,f->status);
-    }
-#endif
     if (j->failed) {
         pl_line = j->err_line;
         pl_file = j->err_file;
@@ -1995,6 +1550,11 @@ int64_t pl_job_wait(void *job, const char *what) {
     }
     return j->value;
 }
+
+int64_t pl_job_wait(void *job, const char *what) { return job_result(job, what, -1); }
+
+/* "wait for job, waiting at most 5 seconds" */
+int64_t pl_job_wait_most(void *job, const char *what, double ms) { return job_result(job, what, ms < 0 ? 0 : ms); }
 
 /* A copy of a value that shares nothing that can change: lists, tables, things and texts are copied all
  * the way down (a thing met again is the same copy again, so rings of things stay rings). */

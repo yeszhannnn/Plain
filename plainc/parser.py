@@ -2414,6 +2414,16 @@ class Parser:
             return self.at(Eval(post))
         if k == "WAIT":
             if n >= 3 and is_word(toks[1], "for"):
+                commas = [i for i in top_positions(toks, ("COMMA",)) if i + 1 < n and is_word(toks[i + 1], "waiting")]
+                if commas:
+                    most = toks[commas[-1] + 1:]
+                    if (len(most) < 5 or not is_word(most[1], "at") or not is_word(most[2], "most")
+                            or not is_word(most[-1], "second", "seconds", "millisecond", "milliseconds")):
+                        self.err("Write it like: wait for the job, waiting at most 5 seconds.")
+                    job = self.one_expr(toks[2:commas[-1]], "the background work to wait for")
+                    amount = self.one_expr(most[3:-1], "how long to wait at most")
+                    ms = 1 if most[-1].value.startswith("milli") else 1000
+                    return self.at(Eval(Builtin("wait_most", [job, amount, Num(ms)])))
                 return self.at(Eval(Await(self.one_expr(toks[2:], "the background work to wait for"))))
             if n >= 3 and is_word(toks[-1], "second", "seconds", "millisecond", "milliseconds"):
                 ms = 1 if toks[-1].value.startswith("milli") else 1000

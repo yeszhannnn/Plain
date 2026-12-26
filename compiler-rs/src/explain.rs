@@ -101,6 +101,10 @@ fn describe(s: &Stmt) -> (String, Subs) {
                 if n == "cancel_pending" {
                     return (format!("cancel pending {}.", en(&args[0])), vec![]);
                 }
+                if n == "wait_most" {
+                    let unit = if matches!(args[2].k, Ex::Num(1000)) { "seconds" } else { "milliseconds" };
+                    return (format!("wait for {}, waiting at most {} {}.", en(&args[0]), en(&args[1]), unit), vec![]);
+                }
                 if n == "raise_record" {
                     return (format!("fail with {} carrying {}.", en(&args[0]), en(&args[1])), vec![]);
                 }

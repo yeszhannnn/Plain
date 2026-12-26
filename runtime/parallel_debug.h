@@ -88,6 +88,13 @@ void pl_dbg_complete(int failed) {
     tasks_list[task_id].target=0;
     pthread_mutex_unlock(&task_state);
 }
+/* A task another one did itself, because it asked for the result before a worker was free. */
+void pl_dbg_inline(int id, int failed) {
+    if (!id) return;
+    pthread_mutex_lock(&task_state);
+    if (tasks_list[id].state != DBG_CANCELLED) tasks_list[id].state = failed ? DBG_FAILED : DBG_DONE;
+    pthread_mutex_unlock(&task_state);
+}
 void pl_dbg_cancel(int id) {
     if (!id) return;
     pthread_mutex_lock(&task_state);

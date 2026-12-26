@@ -1,4 +1,4 @@
-/* On Linux, a foreground join can publish a timer while a worker is in SQLite. */
+/* On Linux: a query that SQLite holds keeps its place and can't be withdrawn; work that waits can. */
 #include <assert.h>
 #include <pthread.h>
 #define PL_WITH_SQLITE
@@ -40,7 +40,7 @@ static void execute(sqlite3 *h,const char *sql) {
     assert(sqlite3_finalize(st)==SQLITE_OK);
 }
 static int64_t read_value(void *p) { return *(int*)p; }
-static int64_t must_not_run(void *p) { (void)p; abort(); }
+static int64_t long_wait(void *p) { pl_wait(60000); return *(int*)p; }
 static int64_t locked_query(void *p) {
     (void)p;
     pl_file="worker-query.eng";
@@ -75,30 +75,28 @@ int main(int argc,char **argv) {
     execute(locker,"BEGIN IMMEDIATE");
 
     int value=42;
-    BgJob *due=pl_job_start_timer(must_not_run,&value,read_value,60000);
-    BgJob *withdraw=pl_job_start_timer(must_not_run,&value,read_value,61000);
+    BgJob *due=pl_job_start(long_wait,&value);
+    BgJob *withdraw=pl_job_start(long_wait,&value);
     BgJob *db=pl_job_start(locked_query,NULL);
     pthread_mutex_lock(&gate_mu);
     while (!busy_calls) pthread_cond_wait(&gate_cv,&gate_mu);
     pthread_mutex_unlock(&gate_mu);
     pthread_mutex_lock(&pool_mu);
-    assert(pool_size==1 && timers==due && due->next==withdraw && timer_count==2);
+    assert(pool_size==1 && pool_running==1 && due->waiting && withdraw->waiting);
     assert(!db->done && !db->queued && !queue_waiting);
-    due->wake_at=(struct timespec){0,0}; /* one actual prepared timer due edge */
+    due->wake_at=(struct timespec){0,0}; /* its time has passed: it can no longer be withdrawn */
+    pthread_cond_signal(due->wake);
     pthread_mutex_unlock(&pool_mu);
 
     pl_job_cancel(db,"running database job");
     pl_job_cancel(db,"running database job again");
-    assert(pl_job_wait(due,"due timer while SQLite owns worker")==42);
-    pthread_mutex_lock(&pool_mu);
-    assert(!db->done && !db->cancelled && timers==withdraw && timer_count==1);
-    pthread_mutex_unlock(&pool_mu);
+    pl_job_cancel(due,"elapsed wait");
     pl_job_cancel(withdraw,"pending timer");
     pl_job_cancel(withdraw,"pending timer again");
     expect(withdraw,"cancelled","The background work was cancelled.");
     expect(withdraw,"cancelled","The background work was cancelled.");
     pthread_mutex_lock(&pool_mu);
-    assert(!db->done && !db->cancelled && !timers && !timer_count);
+    assert(!db->done && !db->cancelled && !due->cancelled);
     pthread_mutex_unlock(&pool_mu);
 
     pthread_mutex_lock(&gate_mu);
@@ -106,6 +104,7 @@ int main(int argc,char **argv) {
     pthread_cond_broadcast(&gate_cv);
     pthread_mutex_unlock(&gate_mu);
     expect(db,"database","The database said: database is locked.");
+    assert(pl_job_wait(due,"elapsed wait")==42);
     pl_job_cancel(db,"already failed database job");
     expect(db,"database","The database said: database is locked.");
     execute(locker,"ROLLBACK");

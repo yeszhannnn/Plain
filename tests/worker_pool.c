@@ -27,20 +27,16 @@ static int64_t parent(void *p) {
     if (active > peak) peak = active;
     pthread_cond_broadcast(&gate);
     while (!open_gate) pthread_cond_wait(&gate, &mu);
+    active--;
     pthread_mutex_unlock(&mu);
 
-    /* The entire pool can be in this block at once. A queued-and-waited
-     * child or a map that sends children to the same pool would deadlock. */
+    /* The entire pool can be in this block at once: a parent that kept its
+     * place while it waits for its child would deadlock. */
     void *j = pl_job_start(child, p);
     assert(pl_job_wait(j, "child") == i + 1);
     List *items = pl_list_of("i");
     pl_list_add(items, 1);
-    int64_t answer = pl_par_map(items, p, item, NULL, NULL, "i")->items[0];
-
-    pthread_mutex_lock(&mu);
-    active--;
-    pthread_mutex_unlock(&mu);
-    return answer;
+    return pl_par_map(items, p, item, NULL, NULL, "i")->items[0];
 }
 
 static void *waiter(void *p) {
@@ -59,7 +55,7 @@ int main(int argc, char **argv) {
     }
     pthread_mutex_lock(&mu);
     while (active < limit) pthread_cond_wait(&gate, &mu);
-    assert(peak == limit);
+    assert(peak == limit && distinct == limit);
     pthread_mutex_unlock(&mu);
     if (argc > 2) return 0;  /* ignored jobs still blocked: exit must not join them */
     GC_gcollect();
@@ -75,6 +71,6 @@ int main(int argc, char **argv) {
         assert(executions[i] == 1);
     }
     for (int i = 0; i < 2; i++) pthread_join(waiters[i], NULL);
-    assert(!active && peak == limit && distinct == limit);
-    printf("100 jobs, peak %d, workers %d\n", peak, distinct);
+    assert(!active && peak == limit);
+    printf("100 jobs, peak %d\n", peak);
 }

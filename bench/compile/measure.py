@@ -114,11 +114,7 @@ def benchmark_env():
     """
     env = dict(os.environ, PLAIN_NO_UPDATE_CHECK="1")
     for name in ("PLAIN_HOME", "PLAIN_LIST_PROFILE_LINE", "PLAIN_OBJECT_CACHE", "PLAIN_SLOW_QUERY_MS",
-                 "PLAIN_BENCH_MAIN_LTO_LINES", "PLAIN_EXPERIMENTAL_TIMER",
-                 "PLAIN_EXPERIMENTAL_HTTP_GET", "PLAIN_EXPERIMENTAL_HTTP",
-                 "PLAIN_EXPERIMENTAL_SCALAR_STEPS",
-                 "PLAIN_EXPERIMENTAL_NESTED_CANCEL", "PLAIN_EXPERIMENTAL_CHANNELS",
-                 "PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS", "PLAIN_EXPERIMENTAL_PARALLEL_DEBUG"):
+                 "PLAIN_BENCH_MAIN_LTO_LINES"):
         env.pop(name, None)
     return env
 

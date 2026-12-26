@@ -352,6 +352,16 @@ class Interpreter:
 
     # ── expressions ──
 
+    def job_result(self, job, what):
+        if job is None:
+            self.fail_as("function", f'"{english(what)}" holds no background work yet.')
+        if job.error is not None:
+            err = job.error
+            # Each waiter gets a fresh exception; raising the stored one
+            # would accumulate its previous waiters' tracebacks.
+            raise EngError(err.message, err.line, err.file, err.kind, payload=deepcopy(err.payload))
+        return job.value
+
     def ev(self, e):
         if isinstance(e, (Num, Dec, Text)):
             return e.value
@@ -465,15 +475,7 @@ class Interpreter:
             finally:
                 self.line, self.file = here
         if isinstance(e, Await):
-            job = self.ev(e.job)
-            if job is None:
-                self.fail_as("function", f'"{english(e.job)}" holds no background work yet.')
-            if job.error is not None:
-                err = job.error
-                # Each waiter gets a fresh exception; raising the stored one
-                # would accumulate its previous waiters' tracebacks.
-                raise EngError(err.message, err.line, err.file, err.kind, payload=deepcopy(err.payload))
-            return job.value
+            return self.job_result(self.ev(e.job), e.job)
         if isinstance(e, ToMoney):
             v = self.ev(e.expr)
             if e.source == "int":
@@ -1148,6 +1150,9 @@ class Interpreter:
             # Eager jobs have already finished. Don't observe a saved failure here.
             if a is None:
                 self.fail_as("function", f'"{english(e.args[0])}" holds no background work yet.')
+            return 0
+        if n == "wait_most":   # eager work has ended: it is never late
+            self.job_result(a, e.args[0])
             return 0
         if n == "wait":
             time.sleep(max(a * args[1] / 1000, 0))

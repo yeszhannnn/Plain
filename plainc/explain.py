@@ -81,6 +81,9 @@ def describe(s):
         return f"sort {english(s.items)}{by}{' from largest to smallest' if s.descending else ''}.", []
     if isinstance(s, Eval) and isinstance(s.expr, Builtin) and s.expr.name == "cancel_pending":
         return f"cancel pending {english(s.expr.args[0])}.", []
+    if isinstance(s, Eval) and isinstance(s.expr, Builtin) and s.expr.name == "wait_most":
+        job, most, ms = s.expr.args
+        return f"wait for {english(job)}, waiting at most {english(most)} {'seconds' if ms.value == 1000 else 'milliseconds'}.", []
     if isinstance(s, Eval) and isinstance(s.expr, Await):
         return f"wait for {english(s.expr.job)}.", []
     if isinstance(s, Eval) and isinstance(s.expr, Builtin) and s.expr.name == "raise_record":

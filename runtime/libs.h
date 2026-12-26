@@ -10,9 +10,7 @@
 
 #include <dlfcn.h>
 #include <stddef.h>
-#ifdef PL_WITH_CURL_MULTI
 #include <string.h>
-#endif
 
 static void *pl_open_library(const char *const *names) {
     for (int i = 0; names[i]; i++) {
@@ -53,11 +51,13 @@ typedef int CURLcode;
 #define CURLOPT_TIMEOUT 13
 #define CURLOPT_POSTFIELDS 10015
 #define CURLOPT_HTTPHEADER 10023
+#define CURLOPT_NOPROGRESS 43
 #define CURLOPT_FOLLOWLOCATION 52
 #define CURLOPT_POSTFIELDSIZE 60
 #define CURLOPT_NOSIGNAL 99
 #define CURLOPT_WRITEFUNCTION 20011
 #define CURLOPT_READFUNCTION 20012
+#define CURLOPT_XFERINFOFUNCTION 20219
 #define CURLOPT_READDATA 10009
 #define CURLOPT_UPLOAD 46
 #define CURLOPT_USE_SSL 119
@@ -78,57 +78,6 @@ static struct {
     void (*slist_free_all)(struct curl_slist *);
 } pl_curl;
 
-#ifdef PL_WITH_CURL_MULTI
-/* Optional poll-based API (7.66+). Resolve against the easy handle's library
- * under net_start's pthread_once. A missing entry leaves init NULL and
- * the ordinary synchronous API usable. */
-typedef void CURLM;
-typedef int CURLMcode;
-struct curl_waitfd;
-struct CURLMsg;
-typedef struct {
-    CURLM *(*init)(void);
-    CURLMcode (*add_handle)(CURLM *, CURL *);
-    CURLMcode (*remove_handle)(CURLM *, CURL *);
-    CURLMcode (*perform)(CURLM *, int *);
-    struct CURLMsg *(*info_read)(CURLM *, int *);
-    CURLMcode (*poll)(CURLM *, struct curl_waitfd *, unsigned int, int, int *);
-    CURLMcode (*cleanup)(CURLM *);
-    int async_dns;
-} PlCurlMulti;
-
-static PlCurlMulti pl_curl_multi;
-
-static PlCurlMulti pl_bind_curl_multi(void *h) {
-    PlCurlMulti api;
-    /* CURLVERSION_FIRST has this stable ABI prefix. Require asynchronous
-     * resolution before an owner may follow stock redirects/proxies. */
-    struct {
-        int age;
-        const char *version;
-        unsigned int version_num;
-        const char *host;
-        int features;
-    } version;
-    const void *(*version_info)(int) = dlsym(h, "curl_version_info");
-    const void *data = version_info ? version_info(0) : NULL;
-    if (!data) return (PlCurlMulti){0};
-    memcpy(&version, data, sizeof version);
-    api.async_dns = !!(version.features & (1 << 7));  /* CURL_VERSION_ASYNCHDNS */
-#define PL_MULTI_BIND(name) \
-    if (!(api.name = dlsym(h, "curl_multi_" #name))) return (PlCurlMulti){0}
-    PL_MULTI_BIND(init);
-    PL_MULTI_BIND(add_handle);
-    PL_MULTI_BIND(remove_handle);
-    PL_MULTI_BIND(perform);
-    PL_MULTI_BIND(info_read);
-    PL_MULTI_BIND(poll);
-    PL_MULTI_BIND(cleanup);
-#undef PL_MULTI_BIND
-    return api;
-}
-#endif
-
 /* 1 when libcurl is there (call it once, before any other curl_ function). */
 static int pl_load_curl(void) {
     static const char *const libraries[] = {"libcurl.so.4", "libcurl-gnutls.so.4", "libcurl.so",
@@ -138,9 +87,6 @@ static int pl_load_curl(void) {
                                         "curl_slist_append", "curl_slist_free_all", NULL};
     void *h = pl_open_library(libraries);
     if (!pl_bind_functions(h, names, (void **)&pl_curl)) return 0;
-#ifdef PL_WITH_CURL_MULTI
-    pl_curl_multi = pl_bind_curl_multi(h);
-#endif
     return 1;
 }
 

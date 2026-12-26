@@ -27,7 +27,6 @@ ROOT = Path(__file__).resolve().parents[1]
 CHECKS = {
     "api_versions_native.py": "{rust}",
     "archive_std_native.py": "--rust {rust}",
-    "channel_preview_native.py": "{rust}",
     "database_indexes_native.py": "--rust {rust}",
     "db_backup_native.py": "{rust}",
     "db_migration_cli.py": "PLAIN_MIGRATION_RUST={rust}",
@@ -43,7 +42,6 @@ CHECKS = {
     "editor_neovim.py": "{nvim} {rust}",
     "editor_tree_sitter.py": "{tree-sitter} --plain {rust}",
     "field_quickfix_neovim.py": "{nvim} {rust} lsp",
-    "http_preview_native.py": "{rust}",
     "keyed_picker_browser.py": "PLAIN_EXPERIMENTAL_KEYED_PICKER=1 PLAIN_TEST_CHROMIUM={chromium} {playwright} "
                                "{py:examples/web/keyed-couriers.eng} {rs:examples/web/keyed-couriers.eng}",
     "live_fragments_browser.py": "CHROMIUM={chromium} {playwright} {rs:examples/apps/live-fragments.eng}",
@@ -52,7 +50,6 @@ CHECKS = {
     "mixed_preview_cache_smoke.py": "{!clang-19} PLAIN_PREVIEW_RUST={rust}",
     "mixed_preview_cli_matrix.py": "{!clang-19} PLAIN_PREVIEW_RUST={rust}",
     "mixed_preview_startup_cleanup.py": "{!clang-19} PLAIN_PREVIEW_RUST={rust}",
-    "nested_cancel_native.py": "{rust}",
     "offline_browser.py": "{playwright} {offline} --chromium {chromium} --native {rust}",
     "offline_worker_*.mjs": "{offline}/offline-assets.js",
     "oidc_loopback.py": "{authlib} PLAIN_EXPERIMENTAL_OIDC=1 {rs:examples/web/oidc-account.eng}",
@@ -68,8 +65,6 @@ CHECKS = {
     "socket_loopback_native.py": "{rust}",
     "status_motion_browser.py": "{playwright} {chromium} {py:examples/status-motion/order.eng} "
                                 "{rs:examples/status-motion/order.eng}",
-    "task_deadline_native.py": "{rust}",
-    "timer_native.py": "{rust}",
     "typed_request_native.py": "{rust}",
     "websocket_room_native.py": "{playwright} {rust}",
     "window_browser.py": "CHROMIUM={chromium} {playwright} {rs:examples/apps/window.eng}",

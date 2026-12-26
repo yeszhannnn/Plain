@@ -449,15 +449,11 @@ say the result of job.
 outside is copied when it starts, so the example says `6`. Like work at the same time, it may only
 work out values, and functions it calls may not read shared names: pass in what it needs.
 
-Use `cancel pending job.` only for work that might still be queued. Catch `cancelled` at the wait,
-not the cancellation. Running or finished work keeps its result, including errors. Repeating the
-request is safe. The eager interpreter has no queue. Keep cancellation outside rollback blocks.
-
-The separate [nested timer cancellation preview](NESTED-CANCEL-PREVIEW.md) is opt-in and native-only. Select propagation explicitly only for the supported private timer child; do not assume ordinary background work can interrupt a running call.
-
-The opt-in [task deadline preview](TASK-DEADLINE-PREVIEW.md) charges queue time and both literal waits against one deadline. It reports timeout distinctly from cancelled and does not interrupt arbitrary blocking code.
-
-The [native background HTTP preview](HTTP-GET-PREVIEW.md) applies only to eligible loopback GET tasks. Foreground fetches and ordinary builds keep their existing behavior.
+Work that waits (in `wait`, for a page, for other work's result) gives its place to the next job, so many requests
+can run in the background together. `wait for job, waiting at most 5 seconds.` raises `timeout` if the work isn't done
+by then; the work goes on. `cancel pending job.` stops work that is queued or waiting at that moment, with the work it
+started; work that is busy or done keeps its result. Reading cancelled work raises `cancelled`: catch it there, not at
+the cancellation. Repeating the request is safe. Keep cancellation outside `do the following as one change`.
 
 `do the following as one change` also writes the app's kept lists when it ends, in one transaction: either every row
 is saved or nothing changed. Keep raw SQL, files and network calls outside it: they can't be undone.
@@ -728,17 +724,15 @@ reuse the final executable. The cache is distinct from compiler runtime objects.
 
 For bounded binary copies use `copy file "source" to new file "target" in blocks of 65536 bytes.` Add `up to 10 bytes` before the period for a prefix. Use fresh paths in trusted local directories supporting hard links. See SPEC §5.8.
 
-For the opt-in native typed Int channel unit and its restrictions, see [CHANNEL-PREVIEW.md](CHANNEL-PREVIEW.md). Keep ordinary 2026 jobs unchanged.
-
-For real bounded-worker task snapshots and source-qualified breakpoints, use the [native parallel debugger preview](PARALLEL-DEBUG-PREVIEW.md); sequential debugging remains the default.
+Use `plain debug FILE --parallel` (Linux console programs) to see background work on its own threads: `tasks`, `where N` and
+breakpoints like `break work.eng:2`. Plain `plain debug` runs it in order.
 
 Incremental compile preview (`check|build FILE --incremental`):
 keep default frontend behavior and ordinary LLVM IR unchanged. Preserve
 the closed zero-argument literal/forwarding checker gate; do not substitute
 cached solved signatures into contextual inference. The acceptance scripts in
 `bench/partition_build_check/` compare both frontends and count checked bodies
-and compiled objects rather than timing. This opt-in cannot be combined with
-the scalar, nested-cancel, channel, task-deadline, HTTP or parallel-debug previews.
+and compiled objects rather than timing.
 
 For the opt-in [Linux mixed fixture preview](docs/mixed-fixture-preview.md), keep each case's port, file, SQLite state, and environment separate. Keep reports in source order and do not change ordinary fixture runs.
 

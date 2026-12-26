@@ -28,10 +28,7 @@ independently. Keys record stable authored signature/location, source
 fingerprint, and resolved imported interface. A body edit invalidates its
 own provider; a return type change additionally invalidates callers.
 Compiler/source-versioned, checksummed, bounded solved-result records contain
-types only (not ASTs or solver closures). Incremental selection is
-incompatible with the scalar, nested-cancel, channel, task-deadline, HTTP and
-parallel-debug previews; combining them is rejected before compiling. Untoggled commands
-for those previews retain their existing paths. The benchmark strips the cache
+types only (not ASTs or solver closures). The benchmark strips the cache
 environment and never adds the incremental option.
 
 Each build links afresh from
