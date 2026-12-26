@@ -1,0 +1,110 @@
+say every match of the pattern "[😀-🙏]+" in "éa😀b".
+say every match of the pattern "^|a" in "éa😀b".
+say every match of the pattern "[😀-🙏]+" in "😀🙏a".
+say every match of the pattern "^a+$" in "a".
+say every match of the pattern "[😀-🙏]+" in "aaaabb".
+say every match of the pattern "[a-c]+" in "éa😀b".
+say every match of the pattern "ab|a" in "ababbba".
+say every match of the pattern "a|ab" in "aaaabb".
+say every match of the pattern "[😀-🙏]+" in "aaaabb".
+say every match of the pattern "a{1,2}a?" in "a".
+say every match of the pattern "ab|a" in "éa😀b".
+say every match of the pattern "(a|b)+?" in "cab".
+say every match of the pattern "a??b" in "a".
+say every match of the pattern "a{0,3}?" in "aaaabb".
+say every match of the pattern "[😀-🙏]+" in "baab".
+say every match of the pattern "a??b" in "cab".
+say every match of the pattern "(?:a|b){0,3}b" in "abc".
+say every match of the pattern "[😀-🙏]+" in "ba".
+say every match of the pattern "a{1,2}a?" in "éa😀b".
+say every match of the pattern "(?:a+){1,3}b" in "ababbba".
+say every match of the pattern "^a+$" in "".
+say every match of the pattern "[\\w-]+" in "bbaaab".
+say every match of the pattern "a$|^b" in "ababbba".
+say every match of the pattern "(ab|ba){1,2}?" in "bbaaab".
+say every match of the pattern "[😀-🙏]+" in "éa😀b".
+say every match of the pattern "a{0,3}?" in "aa".
+say every match of the pattern "[^a]+" in "cab".
+say every match of the pattern "(?:a|b){0,3}b" in "".
+say every match of the pattern "a|ab" in "baab".
+say every match of the pattern "[^a]+" in "aaaabb".
+say every match of the pattern "[^a]+" in "012 _é😀".
+say every match of the pattern "(a|b)+?" in "😀🙏a".
+say every match of the pattern "a$|^b" in "bbaaab".
+say every match of the pattern "(ab){1,3}" in "a".
+say every match of the pattern "a{0,3}?" in "aaaabb".
+say every match of the pattern "a$|^b" in "ba".
+say every match of the pattern "a|ab" in "aa".
+say every match of the pattern "(ab){1,3}" in "aba".
+say every match of the pattern "(?:ab?)+" in "cab".
+say every match of the pattern "(?:a|b){0,3}b" in "ba".
+say every match of the pattern "[\\w-]+" in "012 _é😀".
+say every match of the pattern "a{1,2}a?" in "aba".
+say every match of the pattern "^|a" in "012 _é😀".
+say every match of the pattern "(?:a+){1,3}b" in "éa😀b".
+say every match of the pattern "^a+$" in "cab".
+say every match of the pattern "(?:a|b){0,3}b" in "abc".
+say every match of the pattern "a{0,3}?" in "".
+say every match of the pattern "a$|^b" in "cab".
+say every match of the pattern "(ab){1,3}" in "bbaaab".
+say every match of the pattern "^|a" in "a".
+say every match of the pattern "a??b" in "ababbba".
+say every match of the pattern "a??b" in "012 _é😀".
+say every match of the pattern "ab|a" in "aa".
+say every match of the pattern "a$|^b" in "aaaabb".
+say every match of the pattern "a??b" in "aba".
+say every match of the pattern "^|a" in "cab".
+say every match of the pattern "a$|^b" in "".
+say every match of the pattern "\\D+" in "ba".
+say every match of the pattern "(?:a+){1,3}b" in "aa".
+say every match of the pattern "(?:ab?)+" in "cab".
+say every match of the pattern "^|a" in "baab".
+say every match of the pattern "a??b" in "cab".
+say every match of the pattern "[\\w-]+" in "bbaaab".
+say every match of the pattern "[\\w-]+" in "😀🙏a".
+say every match of the pattern "^a+$" in "ba".
+say every match of the pattern "(?:a|b){0,3}b" in "abc".
+say every match of the pattern "a{1,2}a?" in "012 _é😀".
+say every match of the pattern "[😀-🙏]+" in "bbaaab".
+say every match of the pattern "(ab){1,3}" in "😀🙏a".
+say every match of the pattern "(?:a|b){0,3}b" in "aba".
+if "ababbba" matches the pattern "(ab|ba){1,2}?", say "yes".
+otherwise say "no".
+if "a" matches the pattern "a{1,2}a?", say "yes".
+otherwise say "no".
+if "ababbba" matches the pattern "(?:a|b){0,3}b", say "yes".
+otherwise say "no".
+if "a" matches the pattern "a{0,3}?", say "yes".
+otherwise say "no".
+if "baab" matches the pattern "^a+$", say "yes".
+otherwise say "no".
+if "012 _é😀" matches the pattern "(?:a+){1,3}b", say "yes".
+otherwise say "no".
+if "012 _é😀" matches the pattern "[😀-🙏]+", say "yes".
+otherwise say "no".
+if "a" matches the pattern "[a-c]+", say "yes".
+otherwise say "no".
+if "cab" matches the pattern "(ab){1,3}", say "yes".
+otherwise say "no".
+if "aba" matches the pattern "a{0,3}?", say "yes".
+otherwise say "no".
+if "aba" matches the pattern "a|ab", say "yes".
+otherwise say "no".
+if "baab" matches the pattern "(a|aa)+b", say "yes".
+otherwise say "no".
+if "abc" matches the pattern "(?:a|b){0,3}b", say "yes".
+otherwise say "no".
+if "bbaaab" matches the pattern "(a|b)+?", say "yes".
+otherwise say "no".
+if "a" matches the pattern "(?:ab?)+", say "yes".
+otherwise say "no".
+if "ba" matches the pattern "(ab|ba){1,2}?", say "yes".
+otherwise say "no".
+if "cab" matches the pattern "a|ab", say "yes".
+otherwise say "no".
+if "aaaabb" matches the pattern "[a-c]+", say "yes".
+otherwise say "no".
+if "a" matches the pattern "a$|^b", say "yes".
+otherwise say "no".
+if "aba" matches the pattern "[a-c]+", say "yes".
+otherwise say "no".

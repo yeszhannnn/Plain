@@ -1,0 +1,23 @@
+set sample to "éA😀 3".
+say every match of the pattern "." in sample.
+say every match of the pattern "\\w+" in sample.
+say every match of the pattern "[^A-Z]+" in sample.
+say every match of the pattern "😀|é" in sample.
+say "aab abb" with every match of the pattern "a+b" replaced by "$1\\x".
+say every match of the pattern "a|aa" in "aa".
+say every match of the pattern "aa|a" in "aa".
+say every match of the pattern "a+?" in "aaa".
+say every match of the pattern "a{1,3}" in "aaaa".
+say every match of the pattern "a{1,3}?" in "aaaa".
+say every match of the pattern "^|a" in "aa".
+say every match of the pattern "" in "x".
+say "x" with every match of the pattern "" replaced by "#".
+if "" matches the pattern "^$", say "empty whole".
+if "ab" matches the pattern "a|ab", say "whole backtrack".
+if "x😀" contains a match for the pattern "😀$", say "end".
+set bad pattern to "[a".
+try the following.
+  say every match of the pattern bad pattern in "x".
+if something goes wrong
+  say the error kind and then ":" and then the error.
+that's all.

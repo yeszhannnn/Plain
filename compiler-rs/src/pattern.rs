@@ -228,3 +228,6 @@ pub fn pattern_problem(source: &str, whole: bool) -> Option<&'static str> {
     let r = c.alt().and_then(|_| if is(c.peek(), ")") { Err("a ) has no (") } else { Ok(()) }).and_then(|_| c.emit(if whole { 2 } else { 1 }));
     r.err()
 }
+
+// The browser preview executes a bounded, import-free subset of this grammar.
+pub(crate) mod preview;

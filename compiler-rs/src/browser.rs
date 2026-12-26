@@ -491,7 +491,7 @@ fn show(d:Datum)->Option<String>{
         Record(..)=>return None,
         List(l)=>{
             let l = l.borrow().clone();
-            if l.is_empty(){return None}
+            if l.is_empty(){return Some("nothing".into())}
             let mut s=String::new();
             let n=l.len();
             for(i,item) in l.into_iter().enumerate(){
@@ -718,6 +718,14 @@ fn command_arg(&self, value: Datum, ty: &Ty) -> Option<Datum> {
     }
 }
 
+fn pattern_result<T>(&self, source: &str, r: Result<T, crate::pattern::preview::Failure>) -> Option<T> {
+    match r {
+        Ok(value) => Some(value),
+        Err(crate::pattern::preview::Failure::Invalid(why)) => self.raise("pattern",
+            format!("The pattern \"{source}\" is not understood: {why}.")),
+        Err(crate::pattern::preview::Failure::Limit) => None,
+    }
+}
 fn raise<T>(&self, kind: &str, message: impl Into<String>) -> Option<T> {
     self.pending_fault.replace(Some(Fault {
         line: self.line.get(),
@@ -824,6 +832,18 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
                 }
                 _ => return None,
             }
+        }
+        Ex::Builtin(op, args) if op == "pattern_all" && args.len() == 2 => {
+            let Text(source) = self.eval(&args[0],f)? else { return None; };
+            let Text(text) = self.eval(&args[1],f)? else { return None; };
+            let values=self.pattern_result(&source,crate::pattern::preview::all(&text,&source))?;
+            new_list(values.into_iter().map(Text).collect())
+        }
+        Ex::Builtin(op, args) if op == "pattern_replace" && args.len() == 3 => {
+            let Text(text) = self.eval(&args[0],f)? else { return None; };
+            let Text(source) = self.eval(&args[1],f)? else { return None; };
+            let Text(by) = self.eval(&args[2],f)? else { return None; };
+            Text(self.pattern_result(&source,crate::pattern::preview::replace(&text,&source,&by))?)
         }
         Ex::Builtin(op, args) if op == "sum" && args.len() == 1 => {
             let values = list(self.eval(&args[0], f)?)?;
@@ -1137,6 +1157,12 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
                 },
                 _=>return None
             })
+        }
+        Ex::Cmp{op,left,right,..} if matches!(op.as_str(),"pattern" | "pattern_in") => {
+            let Text(text) = self.eval(left,f)? else {return None;};
+            let Text(source) = self.eval(right,f)? else {return None;};
+            Int(i64::from(self.pattern_result(&source,
+                crate::pattern::preview::matches(&text,&source,op=="pattern"))?))
         }
         Ex::Cmp{op,left,right,..}=>{
             let a=self.eval(left,f)?;
