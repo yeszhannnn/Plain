@@ -2423,6 +2423,55 @@ def platform_ir(ir, target):
 WINDOWS_SOURCES = ["core.c", "text.c", "list.c", "map.c", "files.c", "json.c", "crypto.c", "pattern.c", "time.c", "jsonpath.c"]
 
 
+def ordinary_windows_compiler_directory(path):
+    """Use an ordinary equivalent only when a verbatim directory is short and unambiguous."""
+    prefix = "\\\\?\\"
+    if not path.startswith(prefix):
+        return path
+    rest = path[len(prefix):]
+
+    def valid_components(text, minimum):
+        trimmed = text[:-1] if text.endswith("\\") else text
+        if not trimmed:
+            return minimum == 0 and not text
+        parts = trimmed.split("\\")
+        if len(parts) < minimum:
+            return False
+        for part in parts:
+            if not part or part.startswith(" ") or part.endswith((" ", ".")) or any(
+                ord(c) < 32 or c in '<>:"/|?*' or 0xd800 <= ord(c) <= 0xdfff
+                for c in part
+            ):
+                return False
+            base = part.split(".",1)[0].rstrip(" ").upper()
+            if base in ("CON","PRN","AUX","NUL","CLOCK$","CONIN$","CONOUT$"):
+                return False
+            if base[:3] in ("COM","LPT") and base[3:] in ("0","1","2","3","4","5","6","7","8","9","¹","²","³"):
+                return False
+        return True
+
+    if rest.startswith("UNC\\"):
+        unc = rest[4:]
+        if not valid_components(unc,2):
+            return path
+        ordinary = "\\\\" + unc
+    else:
+        if len(rest)<3 or not rest[0].isascii() or not rest[0].isalpha() or rest[1:3] != ":\\" or not valid_components(rest[3:],0):
+            return path
+        ordinary = rest
+    # Room for the child header/library name, separator and terminating NUL.
+    if len(ordinary.encode("utf-16-le"))//2 + 32 >= 260:
+        return path
+    return ordinary
+
+
+def compiler_gc_directory(gc, child):
+    # Keep original paths for checking the filesystem, only translate the
+    # directory option passed to the C compiler on a native Windows host.
+    path = os.path.join(gc, child)
+    return ordinary_windows_compiler_directory(path) if sys.platform == "win32" else path
+
+
 def windows_flags():
     gc = os.environ.get("PLAIN_WINDOWS_GC", "")
     if not gc or not os.path.exists(os.path.join(gc, "lib", "libgc.a")):
@@ -2432,7 +2481,7 @@ def windows_flags():
     import platform
     native_arm = sys.platform == "win32" and platform.machine().lower() in ("aarch64", "arm64")
     return ["--target=aarch64-w64-mingw32" if native_arm else "--target=x86_64-w64-mingw32", "-femulated-tls", "-D__USE_MINGW_ANSI_STDIO=1", "-I",
-            os.path.join(gc, "include")], gc
+            compiler_gc_directory(gc, "include")], gc
 
 
 def wasi_setjmp():
@@ -2506,7 +2555,7 @@ def build_windows(ir, output):
         ll = os.path.join(d, "out.ll")
         with open(ll, "w", encoding="utf-8") as f:
             f.write(ir)
-        subprocess.run(["clang", *flags, "-O2", "-Wno-override-module", ll, *objs, "-L", os.path.join(gc, "lib"),
+        subprocess.run(["clang", *flags, "-O2", "-Wno-override-module", ll, *objs, "-L", compiler_gc_directory(gc, "lib"),
                         "-static", "-lgc", "-lbcrypt", "-lpthread", "-lm", "-o", output], check=True)
 
 

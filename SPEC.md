@@ -2459,6 +2459,7 @@ On Windows x64, install the native `plain.exe` with `install.ps1` in PowerShell 
 The current Windows runtime supports command-line programs. Sites, network access, databases, Python and C bindings, and launching other programs are outside its current support. Date conversions support UTC and numeric offsets on Windows.
 
 On Linux, `plain build program.eng --target windows` cross-compiles with MinGW-w64 (`apt install mingw-w64`). Set `PLAIN_WINDOWS_GC` to a folder with `include/gc.h` and `lib/libgc.a`. Build bdwgc with `./configure --host=x86_64-w64-mingw32 --enable-threads=posix --disable-shared --with-libatomic-ops=none`. The cross toolchain uses emulated thread-local storage. The native Windows release uses Zig and the Windows C runtime.
+On native Windows, the compiler keeps canonical paths for filesystem checks. For the external C compiler's garbage collector include and library directory arguments, it uses an ordinary drive or UNC spelling only for short verbatim paths with unambiguous Win32 meaning. Long paths, device and other special namespaces, and ambiguous names keep their original spelling. This does not imply that an external tool supports every long or special path.
 
 ### 12.2 Deploy a site
 

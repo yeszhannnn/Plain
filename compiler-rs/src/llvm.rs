@@ -14,6 +14,8 @@ use crate::types::{float, ratio_t, text_t, Ty, Types};
 
 mod cancel_effect;
 mod wasi_regions;
+#[cfg(any(windows, test))]
+mod windows_path;
 
 #[derive(Clone, Copy)]
 enum NestedCancel { ParentOnly, Propagate }
@@ -3327,6 +3329,18 @@ fn hash(parts: &[&str]) -> String {
     format!("{:016x}", h)
 }
 
+// Keep the actual path for all file operations and toolchain discovery.
+// Only translate the directory argument handed to the external C compiler,
+// and only when the ordinary path is provably equivalent and short.
+fn compiler_gc_directory(gc: &Path, child: &str) -> PathBuf {
+    let path = gc.join(child);
+    #[cfg(windows)]
+    if let Some(ordinary) = path.to_str().and_then(windows_path::ordinary_directory) {
+        return PathBuf::from(ordinary);
+    }
+    path
+}
+
 /// The C compiler and the garbage collector a native build uses. A release of plain carries its own next to the
 /// plain command (lib/plain/zig: Zig's C compiler and linker with the C library of each platform; lib/plain/gc: the
 /// Boehm GC built for it), so building programs needs nothing else on the computer. Without them (plain built from
@@ -3366,7 +3380,7 @@ impl Toolchain {
         let mut c = Command::new(&self.cc[0]);
         c.args(&self.cc[1..]);
         if let Some(gc) = &self.gc {
-            c.arg("-I").arg(gc.join("include")).arg("-Wno-unused-command-line-argument");
+            c.arg("-I").arg(compiler_gc_directory(gc, "include")).arg("-Wno-unused-command-line-argument");
         }
         c
     }
@@ -3791,7 +3805,7 @@ fn build_windows(ir: &str, output: &Path, debug: bool) -> Res<()> {
         let obj = cache.join(format!("{}.o", &name[..name.len() - 2]));
         if !obj.exists() {
             let tmp = cache.join(format!("{}.{}.tmp", name, std::process::id()));
-            run(tc.command().args(target).args(flags).arg("-I").arg(gc.join("include"))
+            run(tc.command().args(target).args(flags).arg("-I").arg(compiler_gc_directory(&gc, "include"))
                 .arg("-I").arg(&cache).arg("-c").arg(cache.join(name)).arg("-o").arg(&tmp))?;
             std::fs::rename(&tmp, &obj).map_err(|e| EngError::new(e.to_string(), 0, ""))?;
         }
@@ -3809,7 +3823,7 @@ fn build_windows(ir: &str, output: &Path, debug: bool) -> Res<()> {
         .arg(&ll)
         .args(&objs)
         .arg("-L")
-        .arg(gc.join("lib"))
+        .arg(compiler_gc_directory(&gc, "lib"))
         .args(["-static", "-lgc", "-lbcrypt", "-lpthread", "-lm", "-o"])
         .arg(output));
     let _ = std::fs::remove_dir_all(&dir);
