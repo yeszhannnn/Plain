@@ -54,7 +54,7 @@ def rename(specs, table, old, new, *, apply=False):
     if fold(new) not in active or fold(old) in active:
         raise ValueError("The checked app must declare the new field instead of the old field.")
     path=Path(file)
-    if (not file or file==":memory:" or fold(file).startswith("file:")
+    if (not file or file==":memory:" or fold(file).startswith(("file:", "mysql://"))
             or path.is_symlink() or not path.is_file()):
         raise ValueError("A rename needs an existing regular database, not a symlink.")
     uri=path.resolve(strict=True).as_uri()+("?mode=rw" if apply else "?mode=ro")

@@ -19,6 +19,8 @@ def statements(table, sort, where, direction, after):
     return base + order, ""
 
 def read(db, table, first, later, values):
+    if db[:8].lower() == "mysql://":
+        raise sqlite3.OperationalError("Database pages require ordinary local SQLite")
     if later and type(values[1]) is float and not math.isfinite(values[1]):
         raise sqlite3.OperationalError("A page cursor must be finite")
     with closing(sqlite3.connect(Path(db).resolve().as_uri()+"?mode=ro",uri=True)) as conn:

@@ -4130,7 +4130,7 @@ impl<'a> Parser<'a> {
         let identifier=|s:&str| !s.is_empty() && s.len()<=63 &&
             s.bytes().enumerate().all(|(i,b)| b.is_ascii_alphabetic() || b==b'_' || i>0 && b.is_ascii_digit());
         if [table,sort,field].iter().any(|s|!identifier(s)) || db.is_empty() || db.contains('\0')
-            || db==":memory:" || ["file:","postgres://","postgresql://"].iter().any(|prefix| db.to_ascii_lowercase().starts_with(prefix)) {
+            || db==":memory:" || ["file:","postgres://","postgresql://","mysql://"].iter().any(|prefix| db.to_ascii_lowercase().starts_with(prefix)) {
             return self.err("A page needs simple literal table and column names and a database pathname.");
         }
         let parts=split_top(&toks[11..n-2],&["COMMA"]);

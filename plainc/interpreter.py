@@ -1593,6 +1593,21 @@ class Interpreter:
         """A query with its values bound in place of ?, the rows as JSON text (the same as runtime/db.c)."""
         import sqlite3
         db, sql = args[0], args[1]
+        if db[:8].lower() == "mysql://":
+            from . import mysql_preview
+            from .llvm import is_web
+            from .core import is_bot
+            if is_web(self.prog) or is_bot(self.prog):
+                self.fail_as("database", "MySQL query preview is limited to console programs.")
+            vals = []
+            for x, v in zip(e.args[2:], args[2:]):
+                kind = self.T(x).name
+                digits = CURRENCY[kind[6:]]["digits"] if kind.startswith("Money:") else 0
+                vals.append(mysql_preview.param(v, kind, digits))
+            try:
+                return mysql_preview.query(db, sql, vals)
+            except mysql_preview.Error as err:
+                self.fail_as("database", str(err))
         if db.startswith(("postgresql://", "postgres://")):
             from . import postgres
             values = []
@@ -1648,6 +1663,8 @@ class Interpreter:
             self.fail_as("database", f"The database said: {err}.")
 
     def db_indexes(self, file, table, plan):
+        if file[:8].lower() == "mysql://":
+            self.fail_as("database", "MySQL kept collections are not supported.")
         import sqlite3
         quote = lambda name: '"' + name.replace('"', '""') + '"'
         q = quote(table)
@@ -1678,6 +1695,8 @@ class Interpreter:
 
     def _db_rows(self, file, table):
         """The rows of the table as a JSON list of things in their order; "" when the table is new."""
+        if file[:8].lower() == "mysql://":
+            self.fail_as("database", "MySQL kept collections are not supported.")
         if file.startswith(("postgresql://", "postgres://")):
             from . import postgres
             return self.pg_operation(file, postgres.rows, file, table)
@@ -1723,6 +1742,8 @@ class Interpreter:
 
     def _db_keep(self, file, table, text, *, con=None, staged=None):
         """Write what changed in the list since it was read or written last, in one transaction."""
+        if file[:8].lower() == "mysql://":
+            self.fail_as("database", "MySQL kept collections are not supported.")
         if file.startswith(("postgresql://", "postgres://")):
             from . import postgres
             return self.pg_operation(file, postgres.keep, file, table, text)
@@ -1810,6 +1831,8 @@ class Interpreter:
             return self._db_keep_pair(file, first, first_json, second, second_json)
 
     def _db_keep_pair(self, file, first, first_json, second, second_json):
+        if file[:8].lower() == "mysql://":
+            self.fail_as("database", "MySQL kept collections are not supported.")
         if file.startswith(("postgresql://", "postgres://")):
             self.fail_as("database", "Paired kept writes require SQLite.")
         import sqlite3

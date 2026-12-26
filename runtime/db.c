@@ -65,6 +65,7 @@ static void query_trace_end(const QueryTrace *trace, int failed) {
 }
 
 #include "postgres.h"
+#include "mysql_preview.h"
 
 /* values: one slot per "?" in the query; descs: their type codes, separated by commas */
 static int have_sqlite;
@@ -141,6 +142,11 @@ static char *db_query_at(const char *db, const char *sql, List *values, const ch
     if (pg_selected(nz(db))) {
         char *rows = pg_query(db, nz(sql), values, descs, &trace);
         track_database(db);
+        query_trace_end(&trace, 0);
+        return rows;
+    }
+    if (my_selected(nz(db))) {
+        char *rows = my_query(db, nz(sql), values, descs, &trace);
         query_trace_end(&trace, 0);
         return rows;
     }
@@ -521,6 +527,7 @@ static void add_columns(Writing *w) {
 
 /* The compiler passes quoted SQL and the columns of one checked kept model. No user data enters this plan. */
 int64_t pl_db_indexes(const char *file, const char *table, const char *plan) {
+    if (my_selected(nz(file))) pl_fail_kind("database", "MySQL kept collections are not supported.");
 #ifdef PL_INTERNAL_MIXED_FIXTURES
     (void)file; (void)table; (void)plan;
     pl_fail_kind("database", "Declared indexes are not available in sealed fixtures.");
@@ -653,6 +660,7 @@ static void delete_row(Writing *w, int64_t id) {
 /* The rows of the table, as a JSON list of things in their order; "" when the table is new (the program's own
    first things are kept then). */
 static char *db_rows(const char *file, const char *table) {
+    if (my_selected(nz(file))) pl_fail_kind("database", "MySQL kept collections are not supported.");
     if (pg_app_target && !pg_selected(nz(file)))
         pl_fail_kind("database", "An app with shared memory cannot use SQLite.");
     if (pg_selected(nz(file))) {
@@ -826,6 +834,7 @@ static void writing_publish(Writing *w) {
 
 /* Write what changed in the list since it was read or written last. */
 static int64_t db_keep(const char *file, const char *table, const char *json) {
+    if (my_selected(nz(file))) pl_fail_kind("database", "MySQL kept collections are not supported.");
     if (pg_app_target && !pg_selected(nz(file)))
         pl_fail_kind("database", "An app with shared memory cannot use SQLite.");
     if (pg_selected(nz(file))) {
@@ -873,7 +882,7 @@ static void db_keep_pair(const char *file, const char *first, const char *first_
                      const char *second, const char *second_json) {
     if (pg_app_target) pl_fail_kind("database", "Shared PostgreSQL memory cannot use paired SQLite writes.");
     file=nz(file); first=nz(first); second=nz(second);
-    if (pg_selected(file)) pl_fail_kind("database", "Paired kept writes require SQLite.");
+    if (pg_selected(file) || my_selected(file)) pl_fail_kind("database", "Paired kept writes require SQLite.");
     if (active_cap || !*file || !strcmp(file,":memory:") || same_column(first,second))
         pl_fail_kind("database","One SQLite change needs a persistent database and two distinct kept tables.");
     pthread_mutex_lock(&kept_lock);

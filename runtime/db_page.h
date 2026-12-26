@@ -34,7 +34,7 @@ static int page_branch(sqlite3 *db, sqlite3_stmt **st, const char *sql, List *va
 
 char *pl_db_page(const char *path, const char *table, const char *first, const char *later,
                  List *values, const char *descs) {
-    if (pg_app_target || pg_selected(path) || active_cap)
+    if (pg_app_target || pg_selected(path) || my_selected(path) || active_cap)
         pl_fail_kind("database", "Database pages require ordinary local SQLite, outside scoped storage.");
     if (pl_list_len(values) != (later[0] ? 3 : 1))
         pl_fail_kind("database", "Incorrect database page cursor bindings.");

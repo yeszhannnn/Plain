@@ -2499,7 +2499,7 @@ class Parser:
             self.err(how)
         table,db,sort,where=[toks[i].value for i in (2,4,6,9)]
         if (any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,62}",x) for x in (table,sort,where))
-                or not db or "\0" in db or db==":memory:" or db.lower().startswith(("file:", "postgres://", "postgresql://"))):
+                or not db or "\0" in db or db==":memory:" or db.lower().startswith(("file:", "postgres://", "postgresql://", "mysql://"))):
             self.err("A page needs simple literal table and column names and a database pathname.")
         parts=split_top(toks[11:-2],("COMMA",))
         if len(parts) not in (1,3) or not all(parts):

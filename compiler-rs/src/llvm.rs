@@ -26,7 +26,7 @@ impl NestedCancel {
 
 const DECLS: &str = include_str!("../../runtime/declarations.llvm"); // shared with plainc
 
-pub const RUNTIME: [(&str, &str); 41] = [
+pub const RUNTIME: [(&str, &str); 42] = [
     ("python.c", include_str!("../../runtime/python.c")),
     ("archive_runner.h", include_str!("../../runtime/archive_runner.h")),
     ("crypto.c", include_str!("../../runtime/crypto.c")),
@@ -45,6 +45,7 @@ pub const RUNTIME: [(&str, &str); 41] = [
     ("db.c", include_str!("../../runtime/db.c")),
     ("workspace_cache.h", include_str!("../../runtime/workspace_cache.h")),
     ("postgres.h", include_str!("../../runtime/postgres.h")),
+    ("mysql_preview.h", include_str!("../../runtime/mysql_preview.h")),
     ("postgres_shared.h", include_str!("../../runtime/postgres_shared.h")),
     ("db_migrations.h", include_str!("../../runtime/db_migrations.h")),
     ("db_renames.h", include_str!("../../runtime/db_renames.h")),
@@ -3501,6 +3502,43 @@ fn runtime_mode_sources(mode: NativeRuntime) -> Vec<(&'static str, &'static str)
     runtime
 }
 
+// Use the same explicit flat official MySQL 8 headers as the Python frontend.
+fn mysql_preview_headers(db: bool) -> Res<Vec<(String, String)>> {
+    let mode = std::env::var("PLAIN_MYSQL_PREVIEW").unwrap_or_else(|_| "0".into());
+    if std::env::var_os("PLAIN_MYSQL_PREVIEW").is_some_and(|v| v.to_str().is_none()) || (mode != "0" && mode != "1") {
+        return Err(EngError::new("PLAIN_MYSQL_PREVIEW must be 0 or 1.", 0, ""));
+    }
+    if mode == "0" || !db { return Ok(vec![]); }
+    if !cfg!(target_os = "linux") {
+        return Err(EngError::new("MySQL query preview requires a native Linux build.", 0, ""));
+    }
+    let hint = || EngError::new("PLAIN_MYSQL_INCLUDE must contain the flat MySQL 8 header directory.", 0, "");
+    let root = PathBuf::from(std::env::var_os("PLAIN_MYSQL_INCLUDE")
+        .ok_or_else(|| EngError::new("Set PLAIN_MYSQL_INCLUDE to the parent directory of mysql/mysql.h.", 0, ""))?).join("mysql");
+    let mut headers = Vec::new();
+    let mut total = 0usize;
+    for entry in std::fs::read_dir(root).map_err(|_| hint())? {
+        let entry = entry.map_err(|_| hint())?;
+        let name = entry.file_name().into_string().map_err(|_| hint())?;
+        let stem = name.strip_suffix(".h").ok_or_else(hint)?;
+        if stem.is_empty() || !stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            || !entry.file_type().map_err(|_| hint())?.is_file()
+            || entry.metadata().map_err(|_| hint())?.len() > 2 * 1024 * 1024 {
+            return Err(hint());
+        }
+        let raw = std::fs::read_to_string(entry.path()).map_err(|_| hint())?;
+        if raw.len() > 2 * 1024 * 1024 || raw.contains('\0') { return Err(hint()); }
+        total += raw.len();
+        if headers.len() >= 128 || total > 16*1024*1024 { return Err(hint()); }
+        headers.push((name, raw));
+    }
+    headers.sort_by(|a,b| a.0.cmp(&b.0));
+    if !headers.iter().any(|(n,_)| n=="mysql.h") || !headers.iter().any(|(n,_)| n=="mysql_version.h") {
+        return Err(hint());
+    }
+    Ok(headers)
+}
+
 fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py: bool, debug: bool,
                    profile: Option<&str>, flags: &NativeFlags, mode: NativeRuntime, http_probe: bool, redis: bool) -> Res<Vec<PathBuf>> {
     let mut runtime = runtime_mode_sources(mode);
@@ -3529,7 +3567,15 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
     } else if profile == Some("cpu-physical") {
         runtime.push(("cpu_physical.c", include_str!("../../runtime/cpu_physical.c")));
     }
+    let mysql = mysql_preview_headers(db)?;
+    if !mysql.is_empty() && (web || bot) {
+        return Err(EngError::new("MySQL query preview is limited to native Linux console builds.",0,""));
+    }
     let mut parts: Vec<&str> = runtime.iter().flat_map(|(n, s)| [*n, *s]).collect();
+    if !mysql.is_empty() {
+        parts.push("mysql-preview-v1");
+        parts.extend(mysql.iter().flat_map(|(n,s)| [n.as_str(), s.as_str()]));
+    }
     parts.push(profile.unwrap_or("default"));
     if http_probe { parts.push("private-http-v2"); }
     if mfa { parts.push("private-account-runtime-v1"); }
@@ -3546,6 +3592,17 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
         }
         if !p.exists() {
             std::fs::write(&p, src).map_err(|e| EngError::new(e.to_string(), 0, ""))?;
+        }
+    }
+    let include = cache.join("mysql-include");
+    if !mysql.is_empty() {
+        let target = include.join("mysql");
+        std::fs::create_dir_all(&target).map_err(|e| EngError::new(e.to_string(),0,""))?;
+        for (name, src) in &mysql {
+            let path = target.join(name);
+            let tmp = target.join(format!("{}.{}.tmp",name,std::process::id()));
+            std::fs::write(&tmp, src).map_err(|e| EngError::new(e.to_string(),0,""))?;
+            std::fs::rename(&tmp, path).map_err(|e| EngError::new(e.to_string(),0,""))?;
         }
     }
     let mut sources: Vec<&str> = CORE_SOURCES.to_vec();
@@ -3581,6 +3638,7 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
             let tmp = cache.join(format!("{}.{}.tmp", &name[..name.len() - 2], std::process::id()));
             let mut cmd = tc.command();
             cmd.args(&flags.runtime).args(mode.flags());
+            if !mysql.is_empty() { cmd.arg("-DPLAIN_MYSQL_PREVIEW").arg("-I").arg(&include); }
             if http_probe && matches!(name, "core.c" | "net.c") { cmd.arg("-DPL_HTTP_PRIVATE"); }
             if mfa { cmd.arg("-DPL_ACCOUNT_RUNTIME"); }
             cmd.args(["-c", "-DPLAIN_TELEGRAM"]).arg(cache.join(name)).arg("-o").arg(&tmp);

@@ -1,0 +1,47 @@
+# MySQL query preview preparation (not accepted)
+
+This is an opt-in console query implementation for MySQL 8.0. It is not a
+supported or accepted database driver. SQLite and PostgreSQL remain the default
+backends. MySQL uses a positional-question-mark prepared statement and
+`mysql:///database`, with a simple ASCII database identifier. No kept
+collections, database pages, pooling, migrations or app health integration
+are supported.
+
+Native builds require the official flat MySQL 8.0 client headers and
+libmysqlclient.so.21 on Linux. Set `PLAIN_MYSQL_PREVIEW=1` and
+`PLAIN_MYSQL_INCLUDE` to the parent directory of `mysql/mysql.h`. The
+same native compiler entries support this mode; unset or 0 leaves the stock
+mode. Both frontends fingerprint the opt-in mode and header bytes, snapshot
+them into the runtime cache, and compile the native adapter with that
+snapshot. Missing or incompatible headers fail the build. The Python
+reference interpreter uses optional official MySQL Connector/Python 9.5
+with a prepared cursor in the same opt-in mode.
+
+For future authorized execution, provide the connection configuration
+as environment variables (never as a URI password). Select exactly one
+`PLAIN_MYSQL_HOST` and `PLAIN_MYSQL_CA` for certificate/hostname-verified
+TCP, or `PLAIN_MYSQL_SOCKET` for an explicit local Unix socket. Supply
+`PLAIN_MYSQL_USER`; optionally set `PLAIN_MYSQL_PASSWORD` and, for TCP
+only, `PLAIN_MYSQL_PORT` (default 3306). There is no transport fallback
+and no default option-file credential reading. The connection requests
+utf8mb4, five-second connection/read/write timeouts, no LOCAL INFILE and
+autocommit. Never log the environment. Connection errors use generic text;
+statement errors report the SQLSTATE and code without the query or values.
+
+Native integer and real parameters use the driver's corresponding types.
+Monetary parameters use exact fixed-scale text. Numeric result columns
+are validated JSON number lexemes; reference Decimal rendering keeps exact
+digits and scale without conversion to binary floating point. SQL NULL
+becomes JSON null. Binary columns are represented as null. Other types are
+not covered by acceptance. Queries are not pooled; a failed conversion
+does not roll back a statement that already executed under autocommit.
+
+No database SQL has been run in the development environment. Acceptance
+requires a disposable, authorized MySQL 8 server: use actual Plain queries
+in the reference interpreter and both native compiler paths to insert
+Unicode, integer, exact DECIMAL and NULL values, compare results and exact
+SUM(DECIMAL), verify constraint violations are kind database, and confirm
+data survives reconnect. Verify native and reference encoding parity and
+cleanup on execution/fetch errors, then rerun existing SQLite/PostgreSQL
+acceptance tests. The local contract tests deliberately do not connect to
+a database and do not substitute for those checks. With verified local official MySQL headers, client library and Connector/Python available, set the test-only include and library directories using `PLAIN_MYSQL_TEST_INCLUDE` and `PLAIN_MYSQL_TEST_LIB`; run `python3 -m unittest discover -s tests -p "test_mysql_preview*.py" -v`. The CLI control clears the connection configuration and never attempts a connection.
