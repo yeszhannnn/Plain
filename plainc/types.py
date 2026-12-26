@@ -1372,8 +1372,9 @@ class Checker:
             self.eq(ts[1], MapT(TEXT, self.new()), lambda: f'"{english(e.args[1])}" must be a table from texts to values.')
             return TEXT
         if n in ("db_rows", "db_keep", "db_keep_all", "db_indexes"):          # the app keeps shards in the database "ops.db"
-            for t in ts:
-                self.eq(t, TEXT, "A database file, its table and the rows are text.")
+            for i, t in enumerate(ts):
+                if con(t) is not SECRET or i % 3:       # in the database the setting "DATABASE_URL"
+                    self.eq(t, TEXT, "A database file, its table and the rows are text.")
             return TEXT if n == "db_rows" else INT
         if n in ("redis_get", "redis_set", "redis_delete"):
             number_at = (3, 4) if n == "redis_set" else (2,)
@@ -1392,7 +1393,7 @@ class Checker:
                 self.eq(ts[6], INT, "A page key cursor must be a whole number.")
             return TEXT
         if n == "db_query":
-            for t in ts[:2]:
+            for t in ts[1:2] if con(ts[0]) is SECRET else ts[:2]:
                 self.eq(t, TEXT, "The query and the database file must be text in quotes.")
             for t in ts[2:]:
                 self.when_known(t, lambda c: c.name in ("Int", "Float", "Text", "Bool") or c.name.startswith("Money:")
@@ -2104,10 +2105,12 @@ def required_settings(prog):
                     allowed.update((id(e.left), id(e.right)))
                 if isinstance(e, Builtin) and e.name in ("web_signature", "fetch_header", "post_header"):
                     allowed.add(id(e.args[-1]))
+                if isinstance(e, Builtin) and e.name in ("db_query", "db_rows", "db_keep", "db_keep_all", "db_indexes"):
+                    allowed.update(id(a) for a in (e.args[::3] if e.name == "db_keep_all" else e.args[:1]))
             for e in nodes:
                 if isinstance(e, Builtin) and e.name == "setting":
                     if id(e) not in allowed:
-                        raise EngError("Use a setting directly in a comparison, request header or signature check.",
+                        raise EngError("Use a setting directly in a comparison, request header, signature check or database address.",
                                        st.line, st.file)
                     names.add(e.args[0].value)
     return sorted(names)

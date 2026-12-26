@@ -21,6 +21,8 @@ static struct {
     char *(*value)(const PGresult *, int, int);
     int (*is_null)(const PGresult *, int, int);
     void (*(*notice)(PGconn *, void (*)(void *, const char *), void *))(void *, const char *);
+    int (*transaction)(const PGconn *);
+    int (*socket)(const PGconn *);
 } pg;
 
 static pthread_once_t pg_once = PTHREAD_ONCE_INIT;
@@ -33,12 +35,28 @@ static void pg_release(PGconn *conn) {
     if (conn && conn != pg_app_conn) pg.finish(conn);
 }
 
+static void pg_close(void *conn) { pg.finish(conn); }
+
+/* The connection waits for its next use. After a statement of the program's own, what it left in the session (a transaction,
+ * a lock, a setting) ends first. */
+static void pg_done(const char *db, PGconn *conn, int own) {
+    if (conn == pg_app_conn) return;
+    int idle = pg.transaction(conn) == 0;                       /* PQTRANS_IDLE */
+    if (idle && own) {
+        PGresult *res = pg.exec(conn, "DISCARD ALL", 0, NULL, NULL, NULL, NULL, 0);
+        idle = res && pg.result_status(res) == 1;
+        if (res) pg.clear(res);
+    }
+    if (idle) pool_put(db, conn, pg_close);
+    else pg.finish(conn);
+}
+
 static void pg_load(void) {
     static const char *const libs[] = {"libpq.so.5", "libpq.so", "libpq.5.dylib", "libpq.dylib", NULL};
     static const char *const names[] = {
         "PQconnectdbParams", "PQstatus", "PQfinish", "PQexecParams", "PQresultStatus",
         "PQresultErrorField", "PQclear", "PQntuples", "PQnfields", "PQfname",
-        "PQftype", "PQgetvalue", "PQgetisnull", "PQsetNoticeProcessor", NULL,
+        "PQftype", "PQgetvalue", "PQgetisnull", "PQsetNoticeProcessor", "PQtransactionStatus", "PQsocket", NULL,
     };
     pg_ready = pl_load_functions(libs, names, (void **)&pg);
 }
@@ -85,7 +103,14 @@ static PGconn *pg_open_at(const char *db, const QueryTrace *trace) {
     pthread_once(&pg_once, pg_load);
     if (!pg_ready) pg_error_at(NULL, NULL, "This program reaches PostgreSQL, which needs libpq, and this computer doesn't have it. "
                                       "Install it (on Ubuntu or Debian: sudo apt install libpq5).", trace);
-    PGconn *conn = pg_connect(db);
+    int waited;
+    PGconn *conn;
+    while ((conn = pool_take(db, &waited))) {
+        struct pollfd p = {pg.socket(conn), POLLIN, 0};
+        if (p.fd >= 0 && poll(&p, 1, 0) == 0) return conn;      /* nothing to read: the server didn't close it */
+        pg.finish(conn);
+    }
+    conn = pg_connect(db);
     if (!conn) pg_error_at(NULL, NULL, "Could not connect to PostgreSQL", trace);
     return conn;
 }
@@ -224,7 +249,7 @@ static char *pg_query(const char *db, const char *sql, List *values, const char 
     }
     buf_putc(&b, ']');
     pg.clear(res);
-    pg_release(conn);
+    pg_done(db, conn, 1);
     return buf_take(&b);
 }
 
@@ -250,7 +275,7 @@ static char *pg_rows(const char *db, const char *table) {
     int exists = !pg.is_null(present, 0, 0);
     pg.clear(present);
     if (!exists) {
-        pg_release(conn);
+        pg_done(db, conn, 0);
         return pl_strdup("");
     }
     char sql[256];
@@ -266,7 +291,7 @@ static char *pg_rows(const char *db, const char *table) {
     }
     buf_putc(&b, ']');
     pg.clear(res);
-    pg_release(conn);
+    pg_done(db, conn, 0);
     return buf_take(&b);
 }
 
@@ -285,7 +310,7 @@ static int64_t pg_keep(const char *db, const char *table, const char *json) {
     const PgOid text = 25;
     const char *args[] = {json};
     pg.clear(pg_exec(conn, sql, 1, &text, args));
-    pg_release(conn);
+    pg_done(db, conn, 0);
     return 0;
 }
 #endif

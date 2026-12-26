@@ -1001,11 +1001,20 @@ class Interpreter:
             if a == "typed check":
                 from .typed_request import validate
                 return validate(self.ctx, *args[1], self.csrf())
+            if a == "websocket accounts":
+                self.rooms.accounts(args[1][0])
+                return ""
             if a in ("websocket room", "websocket denied"):
-                self.ctx["status"] = 403 if a == "websocket denied" else 426
-                self.ctx["json_reply"] = True
-                self.ctx["reply"].append('{"error":"Forbidden"}' if a == "websocket denied" else
-                                         '{"error":"WebSocket rooms need a native build"}')
+                from .websocket_room import Refused
+                try:
+                    if a == "websocket denied":
+                        raise Refused(403, "Forbidden")
+                    origin = os.environ.get("PLAIN_PUBLIC_ORIGIN") or ("https://" if getattr(self, "tls", None) else "http://")
+                    self.ctx["websocket"] = self.rooms.open(self.ctx, self.csrf(), origin, args[1][0], *args[1][2:])
+                    self.ctx["status"] = 101
+                except Refused as why:
+                    self.ctx["status"], self.ctx["json_reply"] = why.args[0], True
+                    self.ctx["reply"].append('{"error":"%s"}' % why.args[1])
                 return ""
             if a == "rest resource":
                 from .rest_api import resource
@@ -1055,6 +1064,7 @@ class Interpreter:
             return 0
         if n == "new_visit":                 # the visitor's values move to a new cookie: an old one is worth nothing
             old, new = self.ctx["chat"], secrets.randbits(62) + 1
+            self.rooms.revoke(old)
             if old in self.users:
                 self.users[new] = self.users.pop(old)
             self.ctx["chat"] = self.ctx["cookie"] = new
@@ -1646,29 +1656,14 @@ class Interpreter:
         """A query with its values bound in place of ?, the rows as JSON text (the same as runtime/db.c)."""
         import sqlite3
         db, sql = args[0], args[1]
-        if db[:8].lower() == "mysql://":
-            from . import mysql_preview
-            from .llvm import is_web
-            from .core import is_bot
-            if is_web(self.prog) or is_bot(self.prog):
-                self.fail_as("database", "MySQL query preview is limited to console programs.")
-            vals = []
-            for x, v in zip(e.args[2:], args[2:]):
-                kind = self.T(x).name
-                digits = CURRENCY[kind[6:]]["digits"] if kind.startswith("Money:") else 0
-                vals.append(mysql_preview.param(v, kind, digits))
-            try:
-                return mysql_preview.query(db, sql, vals)
-            except mysql_preview.Error as err:
-                self.fail_as("database", str(err))
-        if db.startswith(("postgresql://", "postgres://")):
-            from . import postgres
+        server = self.server_of(db)
+        if server:
             values = []
             for x, v in zip(e.args[2:], args[2:]):
                 kind = self.T(x).name
                 digits = CURRENCY[kind[6:]]["digits"] if kind.startswith("Money:") else 0
-                values.append(postgres.param(v, kind, digits))
-            return self.pg_operation(db, postgres.query, db, sql, values)
+                values.append(server.param(v, kind, digits))
+            return self.server_operation(db, server.query, db, sql, values)
         values = []
         for x, v in zip(e.args[2:], args[2:]):
             t = self.T(x)
@@ -1697,7 +1692,13 @@ class Interpreter:
         if file not in ("", ":memory:") and file not in self.database_paths and len(self.database_paths) < 64:
             self.database_paths[file] = None
 
-    def pg_operation(self, db, operation, *args):
+    @staticmethod
+    def server_of(db):
+        """The module for a database that is a server: PostgreSQL, or MySQL and MariaDB; None for a SQLite file."""
+        from . import mysql, postgres
+        return next((m for m in (postgres, mysql) if m.selected(db)), None)
+
+    def server_operation(self, db, operation, *args):
         from .postgres import Error
         try:
             result = operation(*args)
@@ -1716,8 +1717,8 @@ class Interpreter:
             self.fail_as("database", f"The database said: {err}.")
 
     def db_indexes(self, file, table, plan):
-        if file[:8].lower() == "mysql://":
-            self.fail_as("database", "MySQL kept collections are not supported.")
+        if self.server_of(file):
+            self.fail_as("database", "Declared indexes require an ordinary kept SQLite database.")
         import sqlite3
         quote = lambda name: '"' + name.replace('"', '""') + '"'
         q = quote(table)
@@ -1760,11 +1761,9 @@ class Interpreter:
 
     def _db_rows(self, file, table):
         """The rows of the table as a JSON list of things in their order; "" when the table is new."""
-        if file[:8].lower() == "mysql://":
-            self.fail_as("database", "MySQL kept collections are not supported.")
-        if file.startswith(("postgresql://", "postgres://")):
-            from . import postgres
-            return self.pg_operation(file, postgres.rows, file, table)
+        server = self.server_of(file)
+        if server:
+            return self.server_operation(file, server.rows, file, table)
         import sqlite3
         q = '"' + table.replace('"', '""') + '"'
         rows = []
@@ -1808,11 +1807,9 @@ class Interpreter:
 
     def _db_keep(self, file, table, text, *, con=None, staged=None):
         """Write what changed in the list since it was read or written last, in one transaction."""
-        if file[:8].lower() == "mysql://":
-            self.fail_as("database", "MySQL kept collections are not supported.")
-        if file.startswith(("postgresql://", "postgres://")):
-            from . import postgres
-            return self.pg_operation(file, postgres.keep, file, table, text)
+        server = self.server_of(file)
+        if server:
+            return self.server_operation(file, server.keep, file, table, text)
         import sqlite3
         q = lambda name: '"' + name.replace('"', '""') + '"'
         key = (file,table)
@@ -1912,12 +1909,11 @@ class Interpreter:
     def db_keep_all(self, lists):
         """Several lists, all in one change of the database: either every row is written or none."""
         import sqlite3
-        remote = lambda file: file[:8].lower() == "mysql://" or file.startswith(("postgresql://", "postgres://"))
         with trace_span("db.keep"):
             opened, staged = {}, {}
             try:
                 for file, table, text in lists:
-                    if remote(file):
+                    if self.server_of(file):
                         self._db_keep(file, table, text)
                         continue
                     if file not in opened:
@@ -1964,6 +1960,8 @@ class Interpreter:
                 self.fail_as("site", "The development session key requires a loopback server and 64 hexadecimal digits.")
             self.csrf_key = bytes.fromhex(dev_key)
         ops = self.operations = Operations(self.out)
+        from .websocket_room import Rooms
+        self.rooms = Rooms()
 
         import json
         rest_paths = {path.strip("/") for path, ops in json.loads(self.types.api_schema)["paths"].items()
@@ -2037,9 +2035,17 @@ class Interpreter:
                     if path:
                         interp.save(path)
                     live = interp.ctx.get("live")
+                    peer = interp.ctx.get("websocket")
                 if live:
                     with changed:
                         changed.notify_all()
+                if peer:
+                    self.close_connection = True
+                    with rules:
+                        answered[0] += 1
+                        if left and answered[0] >= left:
+                            done.set()
+                    return interp.rooms.serve(peer, self.connection, done)
                 data = b"" if status in (204, 304) else text if isinstance(text, bytes) else text.encode("utf-8")
                 self.send_response(status)
                 for k, v in headers:
@@ -2239,7 +2245,7 @@ class Interpreter:
             sid, new = secrets.randbits(62) + 1, True
         form = form_fields(query)
         self.ctx = {"chat": sid, "method": method, "path": path, "query": query, "form": form, "reply": [], "redirect": None,
-                    "body": body, "headers": request_headers, "text": "", "name": "",
+                    "body": body, "headers": request_headers, "text": "", "name": "", "new": new,
                     "nonce": secrets.token_hex(16), "submitted_token": "", "address": address}
         secure = "; Secure" if getattr(self, "tls", None) else ""
         headers = [("Set-Cookie", f"plain_id={sid}; Path=/; HttpOnly; SameSite=Lax{secure}")] if new else []

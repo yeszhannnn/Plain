@@ -123,6 +123,7 @@ static struct {
     int (*error)(const SSL *, int);
     int (*shutdown)(SSL *);
     void (*free)(SSL *);
+    void (*clear_errors)(void);
 } pl_tls;
 
 static int pl_load_tls(void) {
@@ -130,7 +131,8 @@ static int pl_load_tls(void) {
                                             "libssl.1.1.dylib", "libssl.dylib", NULL};
     static const char *const names[] = {"TLS_server_method", "SSL_CTX_new", "SSL_CTX_ctrl",
         "SSL_CTX_use_certificate_chain_file", "SSL_CTX_use_PrivateKey_file", "SSL_CTX_check_private_key",
-        "SSL_new", "SSL_set_fd", "SSL_accept", "SSL_read", "SSL_write", "SSL_get_error", "SSL_shutdown", "SSL_free", NULL};
+        "SSL_new", "SSL_set_fd", "SSL_accept", "SSL_read", "SSL_write", "SSL_get_error", "SSL_shutdown", "SSL_free",
+        "ERR_clear_error", NULL};
     return pl_load_functions(libraries, names, (void **)&pl_tls);
 }
 #endif

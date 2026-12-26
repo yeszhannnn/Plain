@@ -9,6 +9,9 @@
 #include <string.h>
 #include <time.h>
 #include <errno.h>
+#include <ctype.h>
+#include <poll.h>
+#include <strings.h>
 
 #include "json.h"
 /* Independent diagnostics only. The event writer never sees SQL, values,
@@ -64,8 +67,9 @@ static void query_trace_end(const QueryTrace *trace, int failed) {
     errno = prior;
 }
 
+#include "pool.h"
 #include "postgres.h"
-#include "mysql_preview.h"
+#include "mysql.h"
 
 /* values: one slot per "?" in the query; descs: their type codes, separated by commas */
 static int have_sqlite;
@@ -95,6 +99,7 @@ int pl_databases_healthy(void) {
     pthread_mutex_unlock(&database_lock);
     for (int i = 0; i < n; i++) {
         if (pg_selected(paths[i])) { if (!pg_healthy(paths[i])) return 0; continue; }
+        if (my_selected(paths[i])) { if (!my_healthy(paths[i])) return 0; continue; }
         sqlite3 *db = NULL;
         sqlite3_stmt *st = NULL;
         int ok = sqlite3_open_v2(paths[i], &db, 1, NULL) == SQLITE_OK;  /* SQLITE_OPEN_READONLY */
@@ -167,6 +172,7 @@ static char *db_query_at(const char *db, const char *sql, List *values, const ch
     }
     if (my_selected(nz(db))) {
         char *rows = my_query(db, nz(sql), values, descs, &trace);
+        track_database(db);
         query_trace_end(&trace, 0);
         return rows;
     }
@@ -592,12 +598,11 @@ static void add_columns(Writing *w) {
 
 /* The compiler passes quoted SQL and the columns of one checked kept model. No user data enters this plan. */
 int64_t pl_db_indexes(const char *file, const char *table, const char *plan) {
-    if (my_selected(nz(file))) pl_fail_kind("database", "MySQL kept collections are not supported.");
 #ifdef PL_INTERNAL_MIXED_FIXTURES
     (void)file; (void)table; (void)plan;
     pl_fail_kind("database", "Declared indexes are not available in sealed fixtures.");
 #else
-    if (pg_app_target || pg_selected(nz(file)))
+    if (pg_app_target || pg_selected(nz(file)) || my_selected(nz(file)))
         pl_fail_kind("database", "Declared indexes require an ordinary kept SQLite database.");
     pthread_mutex_lock(&kept_lock);
     Writing w = {.k = kept_of(nz(file), nz(table))};
@@ -746,11 +751,10 @@ static void publish_loaded_rows(const char *file, const char *table, Kept *incom
 /* The rows of the table, as a JSON list of things in their order; "" when the table is new (the program's own
    first things are kept then). */
 static char *db_rows(const char *file, const char *table) {
-    if (my_selected(nz(file))) pl_fail_kind("database", "MySQL kept collections are not supported.");
     if (pg_app_target && !pg_selected(nz(file)))
         pl_fail_kind("database", "An app with shared memory cannot use SQLite.");
-    if (pg_selected(nz(file))) {
-        char *rows = pg_rows(file, nz(table));
+    if (pg_selected(nz(file)) || my_selected(nz(file))) {
+        char *rows = pg_selected(file) ? pg_rows(file, nz(table)) : my_rows(file, nz(table));
         track_database(file);
         return rows;
     }
@@ -965,11 +969,10 @@ static void writing_publish(Writing *w) {
 
 /* Write what changed in the list since it was read or written last. */
 static int64_t db_keep(const char *file, const char *table, const char *json) {
-    if (my_selected(nz(file))) pl_fail_kind("database", "MySQL kept collections are not supported.");
     if (pg_app_target && !pg_selected(nz(file)))
         pl_fail_kind("database", "An app with shared memory cannot use SQLite.");
-    if (pg_selected(nz(file))) {
-        int64_t result = pg_keep(file, nz(table), nz(json));
+    if (pg_selected(nz(file)) || my_selected(nz(file))) {
+        int64_t result = (pg_selected(file) ? pg_keep : my_keep)(file, nz(table), nz(json));
         track_database(file);
         return result;
     }

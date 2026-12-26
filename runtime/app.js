@@ -1004,7 +1004,9 @@
         if (styles[i].textContent != sent[i].textContent) styles[i].textContent = sent[i].textContent;
       }
       var savedBox = same && how == "saved" && document.activeElement.closest("[data-save]");
-      var savedNote = savedBox && savedBox.querySelector("output").textContent;
+      var told = same && (how == "saved" || how == "live") ? Array.from(document.querySelectorAll("main [data-save]")).map(function (b) {
+        return {box: b, value: b.querySelector("select").value, note: b.querySelector("output").textContent};
+      }).filter(function (t) { return t.note; }) : [];
       var savedPart = savedBox && document.activeElement.matches("select");
       var focusedCard = same && how == "live" && reorderCard(document.activeElement);
       var oldAnnouncement = focusedCard && reorderBoard.announce.textContent;
@@ -1020,6 +1022,11 @@
       setupReorder();
       mountComponents();
       localize();
+      // What was said under a choice stays while the choice is the same, wherever the focus is.
+      told.forEach(function (t) {
+        var again = Array.from(main.querySelectorAll("[data-save]")).find(function (b) { return sameSave(b, t.box); });
+        if (again && again.querySelector("select").value == t.value) again.querySelector("output").textContent = t.note;
+      });
       var wrong = main.querySelector("[aria-invalid=true]");
       if (wrong) {
         if (!wrong.closest("dialog")) wrong.focus();
@@ -1030,7 +1037,6 @@
       } else if (savedBox) {
         var box = Array.from(main.querySelectorAll("[data-save]")).find(function (b) { return sameSave(b, savedBox); });
         if (box) {
-          box.querySelector("output").textContent = savedNote;
           if (!savedPart && mounted.has(box)) mounted.get(box).focus();
           else box.querySelector("select").focus({preventScroll: true});
         }

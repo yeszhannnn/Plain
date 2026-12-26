@@ -26,6 +26,9 @@
 #include <sys/wait.h>
 
 #include "json.h"
+#ifndef _WIN32
+#include <sys/resource.h>
+#endif
 #define PL_WITH_TLS
 #include "libs.h"
 
@@ -372,6 +375,8 @@ void pl_enable_https(const char *cert, const char *key) {
         !pl_tls.certificate(tls_context, cert) || !pl_tls.private_key(tls_context, key, 1) ||
         !pl_tls.check_key(tls_context))
         pl_fail_kind("https", "I couldn't load the HTTPS certificate and key.");
+    /* an open page's stream writes without waiting: a write may go in parts, and go on from another place in memory */
+    pl_tls.ctx_ctrl(tls_context, 33, 3, NULL);
     const char *origin = public_origin();
     if (origin) redirect_origin = pl_strdup(origin);
 }
@@ -876,6 +881,28 @@ static void close_connection(pl_socket fd, SSL *ssl) {
     __atomic_sub_fetch(&active_connections, 1, __ATOMIC_RELAXED);
 }
 
+/* An open page's stream (/events) or room leaves the count of requests, so open pages never keep others out. */
+enum { STREAMS = 8192 };
+static int open_streams;
+static int take_stream(void) {
+    if (__atomic_add_fetch(&open_streams, 1, __ATOMIC_RELAXED) > STREAMS) {
+        __atomic_sub_fetch(&open_streams, 1, __ATOMIC_RELAXED);
+        return 0;
+    }
+    __atomic_sub_fetch(&active_connections, 1, __ATOMIC_RELAXED);
+    return 1;
+}
+
+static void give_stream_back(void) {
+    __atomic_add_fetch(&active_connections, 1, __ATOMIC_RELAXED);
+    __atomic_sub_fetch(&open_streams, 1, __ATOMIC_RELAXED);
+}
+
+static void close_stream(pl_socket fd, SSL *ssl) {
+    give_stream_back();
+    close_connection(fd, ssl);
+}
+
 static void on_reply(const char *text) {
     if (replies++) buf_putc(&page, '\n');
     buf_puts(&page, text);
@@ -895,6 +922,13 @@ void pl_web_start(int n, const char **names, const char **descs) {
         for (int i = 0; i < 5; i++) if (!strcmp(level, level_names[i])) log_level = i;
     metrics_token = getenv("PLAIN_METRICS_TOKEN");
     read_admission_settings();
+#ifndef _WIN32
+    struct rlimit files;                            /* every open page holds a file */
+    if (!getrlimit(RLIMIT_NOFILE, &files) && files.rlim_cur < 65536) {
+        files.rlim_cur = files.rlim_max < 65536 ? files.rlim_max : 65536;
+        setrlimit(RLIMIT_NOFILE, &files);
+    }
+#endif
     if (pl_socket_startup())
         pl_fail_kind("site", "I couldn't start the site's socket transport.");
     if (pl_accept_stop_setup()) {
@@ -1523,7 +1557,7 @@ static void live_send(const char *msg) {
             i++;
             continue;
         }
-        close_connection(wire.fd, wire.ssl);
+        close_stream(wire.fd, wire.ssl);
         watchers[i] = watchers[--nwatchers];
     }
 }
@@ -1576,7 +1610,7 @@ static void live_watch(void) {
     send_all(client, rq->ssl, head, strlen(head));
     /* Streaming owns the socket exclusively after the initial blocking response.
        Never publish a watcher that could block while live_send holds mu. */
-    if (pl_socket_nonblocking(client, 1) < 0) {
+    if (pl_socket_nonblocking(client, 1) < 0 || !take_stream()) {
         close_connection(client, rq->ssl);
         client = PL_SOCKET_INVALID;
         handled = 1;
@@ -1707,7 +1741,6 @@ void pl_rules_lock(int32_t kind) {
         if (kind == 2) pl_shared_changes++;
     } else pthread_rwlock_rdlock(&rules_lock);
     rq->lock = kind;
-    if (kind == 2) ws_revoke(0,1); /* refresh account authority before any shared write */
 }
 
 /* A change made as one saves what the app keeps when it ends, if it is the outermost one of a rule or a job that may
@@ -1872,7 +1905,6 @@ static void *job_thread(void *arg) {
         pthread_mutex_unlock(&mu);
         if (stop) return NULL;
         pthread_rwlock_wrlock(&rules_lock);       /* a job runs alone, like a rule that changes what is shared */
-        ws_revoke(0,1);
         pthread_mutex_lock(&mu);
         stop = stopped;
         pthread_mutex_unlock(&mu);
@@ -1940,7 +1972,7 @@ void pl_web_serve(void (*the_rules)(void)) {
     ws_shutdown();
     pthread_mutex_lock(&mu);
     while (sending) pthread_cond_wait(&sent_cv, &mu);
-    for (int i = 0; i < nwatchers; i++) close_connection(watchers[i].fd, watchers[i].ssl);
+    for (int i = 0; i < nwatchers; i++) close_stream(watchers[i].fd, watchers[i].ssl);
     nwatchers = 0;
     pthread_mutex_unlock(&mu);
     pl_memory_save();
@@ -2159,7 +2191,7 @@ void pl_redirect(const char *where) { location = pl_strdup(where); status = 303;
 /* start a new visit (after signing in or out): the visitor's values move to a new cookie, so a cookie someone saw
    or set before is worth nothing */
 void pl_new_visit(void) {
-    ws_revoke(rq->visitor,0);
+    ws_revoke(rq->visitor);
     long long id = 0;
     while (id <= 0) {
         pl_random_bytes(&id, sizeof id);
@@ -2805,111 +2837,115 @@ static const char APP_JS[] =
     "y.dataset.live;\nvar styles = document.head.querySelectorAll(\"style\"), sent = page.head.querySelectorAll(\"style"
     "\");\nfor (var i = 0; i < styles.length && i < sent.length; i++) {\nif (styles[i].textContent != sent[i].textCont"
     "ent) styles[i].textContent = sent[i].textContent;\n}\nvar savedBox = same && how == \"saved\" && document.activeEl"
-    "ement.closest(\"[data-save]\");\nvar savedNote = savedBox && savedBox.querySelector(\"output\").textContent;\nvar sa"
-    "vedPart = savedBox && document.activeElement.matches(\"select\");\nvar focusedCard = same && how == \"live\" && reo"
-    "rderCard(document.activeElement);\nvar oldAnnouncement = focusedCard && reorderBoard.announce.textContent;\nunmo"
-    "untComponents();\ndocument.querySelector(\"main\").replaceWith(document.adoptNode(main));\nstoreManifest(received "
-    "&& received.dataset.plainManifest);\ntyped = false;\nvar nav = document.querySelector(\"nav.bar\"), next = page.qu"
-    "erySelector(\"nav.bar\");\nif (nav && next) nav.replaceWith(document.adoptNode(next));\nelse if (nav) nav.remove()"
-    ";\nelse if (next) document.body.insertBefore(document.adoptNode(next), main.nextSibling);\nstart();\nsetupReorder"
-    "();\nmountComponents();\nlocalize();\nvar wrong = main.querySelector(\"[aria-invalid=true]\");\nif (wrong) {\nif (!wr"
-    "ong.closest(\"dialog\")) wrong.focus();\n} else if (!same) {\nvar h = main.querySelector(\"h1\") || main;\nh.tabIndex"
-    " = -1;\nh.focus({preventScroll: true});\n} else if (savedBox) {\nvar box = Array.from(main.querySelectorAll(\"[dat"
-    "a-save]\")).find(function (b) { return sameSave(b, savedBox); });\nif (box) {\nbox.querySelector(\"output\").textCo"
-    "ntent = savedNote;\nif (!savedPart && mounted.has(box)) mounted.get(box).focus();\nelse box.querySelector(\"selec"
-    "t\").focus({preventScroll: true});\n}\n} else if (focusedCard && reorderBoard) {\nvar restored = reorderBoard.card"
-    "s.find(function (card) { return card.key === focusedCard.key; });\nif (restored) restored.handle.focus({prevent"
-    "Scroll: true});\nreorderBoard.announce.textContent = oldAnnouncement;\n} else if (focus) {\nvar again = main.quer"
-    "ySelector('button[formaction=\"' + focus + '\"]');\nif (again) again.focus({preventScroll: true});\n}\nif (after) a"
-    "fter();\nif (how == \"pop\") window.scrollTo(0, (history.state && history.state.y) || 0);\nelse if (!same) window."
-    "scrollTo(0, 0);\n};\nif (document.startViewTransition && !same) document.startViewTransition(change);\nelse chang"
-    "e();\nreturn true;\n};\nvar go = function (url, how, form, button, liveVersion) {\nvar mine = ++turn, ask = {heade"
-    "rs: {\"Accept\": \"text/html\"}, credentials: \"same-origin\"};\nif (form) {\nask.method = \"POST\";\nvar data = new Form"
-    "Data(form);\nvar token = data.get(\"_csrf\");\nif (token) ask.headers[\"X-Plain-CSRF\"] = token;\nif (form.enctype =="
-    " \"multipart/form-data\") ask.body = data;\nelse {\nask.body = new URLSearchParams(data);\nask.headers[\"Content-Typ"
-    "e\"] = \"application/x-www-form-urlencoded\";\n}\n}\nif (how != \"pop\") keep();\nif (how != \"live\" && how != \"saved\") "
-    "loading(true);\ndocument.body.setAttribute(\"aria-busy\", \"true\");\nif (button) button.disabled = true;\nvar done ="
-    " function () {\nif (mine != turn) return false;\nloading(false);\ndocument.body.removeAttribute(\"aria-busy\");\nif "
-    "(button) button.disabled = false;\nreturn true;\n};\nfetch(url, ask).then(function (r) {\nreturn r.text().then(fun"
-    "ction (html) {\nif (!done()) return;\nif (how == \"saved\" && (document.querySelector(\"[data-saving], dialog[open]"
-    "\") || typed || (showLater = inOtherBox()))) return;\nif (how == \"live\" && busy()) {\nbehind = behind || liveVers"
-    "ion;\nfullNeeded = true;\nreturn;\n}\nvar type = r.headers.get(\"Content-Type\") || \"\";\nif (r.ok && type.indexOf(\"te"
-    "xt/html\") == 0 && show(html, r.url, how, button && button.getAttribute(\"formaction\"))) return;\nif (how == \"liv"
-    "e\" || how == \"saved\") return;\nif (!form) return location.assign(r.url);\nunmountComponents();\ndocument.open();\n"
-    "document.write(html);\ndocument.close();\n});\n}).catch(function () {\nif (!done() || how == \"live\" || how == \"sav"
-    "ed\") return;\nif (!form) return location.assign(url);\nform.action = url;\nHTMLFormElement.prototype.submit.call("
-    "form);\n});\n};\ndocument.addEventListener(\"click\", function (e) {\nvar a = e.target.closest && e.target.closest(\""
-    "a[href]\");\nif (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) retur"
-    "n;\nif (a.target || a.hasAttribute(\"download\") || !screen(a.href)) return;\nif (a.pathname == location.pathname "
-    "&& a.search == location.search && a.hash) return;\ne.preventDefault();\ngo(a.href, \"push\");\n});\nvar sameSave = f"
-    "unction (a, b) {\nreturn a.dataset.save == b.dataset.save && a.dataset.place == b.dataset.place && a.dataset.ke"
-    "y == b.dataset.key;\n};\nvar saveChoice = function (box, select) {\nvar out = box.querySelector(\"output\"), token "
-    "= document.querySelector('main input[name=\"_csrf\"]'), sent = select.value;\nbox.setAttribute(\"data-saving\", \"\")"
-    ";\nout.textContent = \"Saving\\u2026\";\nvar refused = function (why) {\nif (select.value == sent) select.value = bo"
-    "x.dataset.kept;\nout.textContent = why;\n};\nfetch(box.dataset.save, {method: \"POST\", credentials: \"same-origin\","
-    " redirect: \"error\",\nheaders: {\"X-Plain-CSRF\": token ? token.value : \"\"},\nbody: new URLSearchParams({place: box"
-    ".dataset.place, key: box.dataset.key, value: sent})\n}).then(function (reply) {\nreturn reply.json().then(functi"
-    "on (answer) {\nif (reply.ok && answer.saved) {\nbox.dataset.kept = sent;\nout.textContent = \"Saved\";\nvar part = m"
-    "ounted.get(box);\nif (part) try { part.update(); } catch (error) { console.error(error); }\n} else refused(answe"
-    "r.why || \"Not saved. Load the page again to see what changed.\");\n});\n}).catch(function () {\nrefused(\"Not saved"
-    ". Check the connection and try again.\");\n}).finally(function () {\nbox.removeAttribute(\"data-saving\");\nif (!box"
-    ".isConnected) return;\nif (select.value != box.dataset.kept) saveChoice(box, select);        // changed again m"
-    "eanwhile\nelse if (out.textContent == \"Saved\") afterSave();\n});\n};\nvar showLater = false;\nvar inOtherBox = func"
-    "tion () {\nvar a = document.activeElement;\nreturn a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.closest"
-    "(\"main\") && !a.closest(\"[data-kept]\");\n};\nvar afterSave = function () {\nif (document.querySelector(\"[data-savi"
-    "ng], dialog[open]\") || typed || document.body.hasAttribute(\"aria-busy\")) return;\nshowLater = inOtherBox();\nif "
-    "(!showLater) go(location.href, \"saved\");\n};\ndocument.addEventListener(\"focusout\", function () {\nif (showLater)"
-    " setTimeout(function () { if (showLater) afterSave(); });\n});\ndocument.addEventListener(\"change\", function (e)"
-    " {\nvar box = e.target.matches(\"[data-save] select\") && e.target.closest(\"[data-save]\");\nif (!box) return;\nif ("
-    "!(\"kept\" in box.dataset)) {\nvar shown = e.target.querySelector(\"option[selected]\") || e.target.options[0];\nbox"
-    ".dataset.kept = shown.value;\n}\nif (!box.hasAttribute(\"data-saving\")) saveChoice(box, e.target);\n});\nvar presse"
-    "d = null;\ndocument.addEventListener(\"click\", function (e) {\npressed = e.target.closest && e.target.closest(\"bu"
-    "tton[type=submit]\");\n}, true);\ndocument.addEventListener(\"submit\", function (e) {\nvar form = e.target, button "
-    "= e.submitter || pressed;\nvar url = (button && button.getAttribute(\"formaction\")) || form.getAttribute(\"action"
-    "\");\nif (e.defaultPrevented || form.method != \"post\" || !url) return;\nif ([\"/tap/sign-in\", \"/tap/sign-out\", \"/t"
-    "ap/create-account\"].includes(url)) {\ntry {\nif (localStorage.getItem(\"plain:offline-enabled:v1\") === \"1\") {\nses"
-    "sionStorage.removeItem(\"plain:offline-notes:v1\");\nlocalStorage.setItem(\"plain:offline-account:v1\", String(Date"
-    ".now()) + \":\" + Math.random());\n}\n} catch (_) {}\n}\ne.preventDefault();\nfor (var box of form.querySelectorAll(\""
-    "input[data-file-limit]\")) {\nvar file = box.files[0], allowed = box.accept.split(\",\");\nbox.setCustomValidity(!f"
-    "ile ? \"\" : file.size > +box.dataset.fileLimit ? \"The uploaded file is too large.\" :\nallowed.some(function (ext"
-    ") { return file.name.toLowerCase().endsWith(ext); }) ? \"\" :\n\"The uploaded file is not one of the allowed kinds"
-    ".\");\nif (!box.reportValidity()) return;\n}\ngo(new URL(url, location.href).href, \"push\", form, button);\n});\ndocu"
-    "ment.addEventListener(\"change\", function (e) {\nif (e.target.matches(\"input[data-file-limit]\")) e.target.setCus"
-    "tomValidity(\"\");\n});\nwindow.addEventListener(\"popstate\", function () {\ngo(location.href, \"pop\");\n});\nif (!wind"
-    "ow.EventSource || !document.body.dataset.live) return;\nvar behind = false, typed = false;\nvar busy = function "
-    "() {\nvar a = document.activeElement;\nreturn reorderDraft || reorderPending || typed || document.body.hasAttrib"
-    "ute(\"aria-busy\") || document.querySelector(\"dialog[open], [data-saving]\") ||\n(a && a.closest && a.closest(\"[da"
-    "ta-save]\")) ||\n(a && a.closest && a.closest(\"main\") && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));\n};\nvar pe"
-    "nding = false, fullNeeded = false;\nvar validateManifest = function (s) {\nreturn typeof s == \"string\" && s.leng"
-    "th <= 800 &&\n/^[a-f0-9]{64}(;[a-z][a-z0-9-]{0,23}=[a-f0-9]{64}){1,8}$/.test(s);\n};\nvar applyFragments = functi"
-    "on (payload, original) {\nif (!payload || !/^\\d{1,31}$/.test(payload.version) || !validateManifest(payload.mani"
-    "fest) ||\n!Array.isArray(payload.changes)) return false;\nvar old = original.split(\";\"), next = payload.manifest"
-    ".split(\";\");\nif (old.length != next.length || old[0] !== next[0]) return false;\nvar commit = [], k = 0;\nfor (v"
-    "ar i = 1; i < old.length; i++) {\nvar entry = next[i].split(\"=\"), id = entry[0];\nif (!old[i].startsWith(id + \"="
-    "\")) return false;\nvar host = document.querySelectorAll('main [data-plain-fragment=\"' + id + '\"]');\nif (host.le"
-    "ngth !== 1) return false;\nif (old[i] === next[i]) continue;\nvar change = payload.changes[k++];\nif (!change || "
-    "change.id !== id || change.hash !== entry[1] ||\ntypeof change.html !== \"string\" || change.html.length > 16384)"
-    " return false;\nvar part = document.createElement(\"template\");\npart.innerHTML = change.html;\nif (part.content.q"
-    "uerySelector(\"script, form, input, select, button, textarea, iframe, a, template, [tabindex]\")) return false;\n"
-    "commit.push([host[0], part.content]);\n}\nif (k !== payload.changes.length) return false;\nvar x = window.scrollX"
-    ", y = window.scrollY;\ncommit.forEach(function (item) { item[0].replaceChildren(item[1]); });\nlocalize();\nif (w"
-    "indow.scrollX !== x || window.scrollY !== y) window.scrollTo(x, y);\nstoreManifest(payload.manifest);\ndocument."
-    "body.dataset.live = payload.version;\nreturn true;\n};\nvar catchUp = function () {\nif (!behind || pending) retur"
-    "n;\nif (behind === document.body.dataset.live) { behind = false; fullNeeded = false; return; }\nvar marker = man"
-    "ifestOn(document), manifest = marker && marker.dataset.plainManifest;\nif (!fullNeeded && validateManifest(mani"
-    "fest) && !document.body.hasAttribute(\"aria-busy\")) {\npending = true;\nvar seen = behind, mine = turn;\nfetch(loc"
-    "ation.href, {credentials: \"same-origin\", headers: {\"X-Plain-Fragments\": manifest}}).then(function (r) {\nif (!r"
-    ".ok || r.redirected || (r.headers.get(\"Content-Type\") || \"\") !== \"application/vnd.plain.fragments+json\")\nretur"
-    "n null;\nreturn r.json();\n}).then(function (data) {\nif (mine !== turn) return;\nif (data && applyFragments(data,"
-    " manifest)) {\nif (behind === seen || behind === data.version) behind = false;\n} else fullNeeded = true;\n}).cat"
-    "ch(function () { if (mine === turn) fullNeeded = true; }).finally(function () {\npending = false;\nif (mine === "
-    "turn) catchUp();\n});\nreturn;\n}\nif (busy()) return;\nvar version = behind;\nbehind = false;\nfullNeeded = false;\ng"
-    "o(location.href, \"live\", null, null, version);\n};\ndocument.addEventListener(\"input\", function (e) {\nif (e.targ"
-    "et.closest && !e.target.closest(\"[data-save]\") &&\ne.target.closest(\"main form\") && e.target.type != \"search\") "
-    "typed = true;\n});\ndocument.addEventListener(\"submit\", function () { typed = false; }, true);\ndocument.addEvent"
-    "Listener(\"focusout\", function () { setTimeout(catchUp, 0); });\ndocument.addEventListener(\"close\", function () "
-    "{ setTimeout(catchUp, 0); }, true);\nnew EventSource(\"/events\").addEventListener(\"message\", function (e) {\nif ("
-    "e.data == document.body.dataset.live) return;\nbehind = e.data;\ncatchUp();\n});\n})();";
+    "ement.closest(\"[data-save]\");\nvar told = same && (how == \"saved\" || how == \"live\") ? Array.from(document.query"
+    "SelectorAll(\"main [data-save]\")).map(function (b) {\nreturn {box: b, value: b.querySelector(\"select\").value, no"
+    "te: b.querySelector(\"output\").textContent};\n}).filter(function (t) { return t.note; }) : [];\nvar savedPart = s"
+    "avedBox && document.activeElement.matches(\"select\");\nvar focusedCard = same && how == \"live\" && reorderCard(do"
+    "cument.activeElement);\nvar oldAnnouncement = focusedCard && reorderBoard.announce.textContent;\nunmountComponen"
+    "ts();\ndocument.querySelector(\"main\").replaceWith(document.adoptNode(main));\nstoreManifest(received && received"
+    ".dataset.plainManifest);\ntyped = false;\nvar nav = document.querySelector(\"nav.bar\"), next = page.querySelector"
+    "(\"nav.bar\");\nif (nav && next) nav.replaceWith(document.adoptNode(next));\nelse if (nav) nav.remove();\nelse if ("
+    "next) document.body.insertBefore(document.adoptNode(next), main.nextSibling);\nstart();\nsetupReorder();\nmountCo"
+    "mponents();\nlocalize();\ntold.forEach(function (t) {\nvar again = Array.from(main.querySelectorAll(\"[data-save]\""
+    ")).find(function (b) { return sameSave(b, t.box); });\nif (again && again.querySelector(\"select\").value == t.va"
+    "lue) again.querySelector(\"output\").textContent = t.note;\n});\nvar wrong = main.querySelector(\"[aria-invalid=tru"
+    "e]\");\nif (wrong) {\nif (!wrong.closest(\"dialog\")) wrong.focus();\n} else if (!same) {\nvar h = main.querySelector"
+    "(\"h1\") || main;\nh.tabIndex = -1;\nh.focus({preventScroll: true});\n} else if (savedBox) {\nvar box = Array.from(m"
+    "ain.querySelectorAll(\"[data-save]\")).find(function (b) { return sameSave(b, savedBox); });\nif (box) {\nif (!sav"
+    "edPart && mounted.has(box)) mounted.get(box).focus();\nelse box.querySelector(\"select\").focus({preventScroll: t"
+    "rue});\n}\n} else if (focusedCard && reorderBoard) {\nvar restored = reorderBoard.cards.find(function (card) { re"
+    "turn card.key === focusedCard.key; });\nif (restored) restored.handle.focus({preventScroll: true});\nreorderBoar"
+    "d.announce.textContent = oldAnnouncement;\n} else if (focus) {\nvar again = main.querySelector('button[formactio"
+    "n=\"' + focus + '\"]');\nif (again) again.focus({preventScroll: true});\n}\nif (after) after();\nif (how == \"pop\") w"
+    "indow.scrollTo(0, (history.state && history.state.y) || 0);\nelse if (!same) window.scrollTo(0, 0);\n};\nif (docu"
+    "ment.startViewTransition && !same) document.startViewTransition(change);\nelse change();\nreturn true;\n};\nvar go"
+    " = function (url, how, form, button, liveVersion) {\nvar mine = ++turn, ask = {headers: {\"Accept\": \"text/html\"}"
+    ", credentials: \"same-origin\"};\nif (form) {\nask.method = \"POST\";\nvar data = new FormData(form);\nvar token = dat"
+    "a.get(\"_csrf\");\nif (token) ask.headers[\"X-Plain-CSRF\"] = token;\nif (form.enctype == \"multipart/form-data\") ask"
+    ".body = data;\nelse {\nask.body = new URLSearchParams(data);\nask.headers[\"Content-Type\"] = \"application/x-www-fo"
+    "rm-urlencoded\";\n}\n}\nif (how != \"pop\") keep();\nif (how != \"live\" && how != \"saved\") loading(true);\ndocument.bod"
+    "y.setAttribute(\"aria-busy\", \"true\");\nif (button) button.disabled = true;\nvar done = function () {\nif (mine != "
+    "turn) return false;\nloading(false);\ndocument.body.removeAttribute(\"aria-busy\");\nif (button) button.disabled = "
+    "false;\nreturn true;\n};\nfetch(url, ask).then(function (r) {\nreturn r.text().then(function (html) {\nif (!done())"
+    " return;\nif (how == \"saved\" && (document.querySelector(\"[data-saving], dialog[open]\") || typed || (showLater ="
+    " inOtherBox()))) return;\nif (how == \"live\" && busy()) {\nbehind = behind || liveVersion;\nfullNeeded = true;\nret"
+    "urn;\n}\nvar type = r.headers.get(\"Content-Type\") || \"\";\nif (r.ok && type.indexOf(\"text/html\") == 0 && show(html"
+    ", r.url, how, button && button.getAttribute(\"formaction\"))) return;\nif (how == \"live\" || how == \"saved\") retur"
+    "n;\nif (!form) return location.assign(r.url);\nunmountComponents();\ndocument.open();\ndocument.write(html);\ndocum"
+    "ent.close();\n});\n}).catch(function () {\nif (!done() || how == \"live\" || how == \"saved\") return;\nif (!form) ret"
+    "urn location.assign(url);\nform.action = url;\nHTMLFormElement.prototype.submit.call(form);\n});\n};\ndocument.addE"
+    "ventListener(\"click\", function (e) {\nvar a = e.target.closest && e.target.closest(\"a[href]\");\nif (!a || e.defa"
+    "ultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;\nif (a.target || a.hasAtt"
+    "ribute(\"download\") || !screen(a.href)) return;\nif (a.pathname == location.pathname && a.search == location.sea"
+    "rch && a.hash) return;\ne.preventDefault();\ngo(a.href, \"push\");\n});\nvar sameSave = function (a, b) {\nreturn a.d"
+    "ataset.save == b.dataset.save && a.dataset.place == b.dataset.place && a.dataset.key == b.dataset.key;\n};\nvar "
+    "saveChoice = function (box, select) {\nvar out = box.querySelector(\"output\"), token = document.querySelector('m"
+    "ain input[name=\"_csrf\"]'), sent = select.value;\nbox.setAttribute(\"data-saving\", \"\");\nout.textContent = \"Saving"
+    "\\u2026\";\nvar refused = function (why) {\nif (select.value == sent) select.value = box.dataset.kept;\nout.textCon"
+    "tent = why;\n};\nfetch(box.dataset.save, {method: \"POST\", credentials: \"same-origin\", redirect: \"error\",\nheaders"
+    ": {\"X-Plain-CSRF\": token ? token.value : \"\"},\nbody: new URLSearchParams({place: box.dataset.place, key: box.da"
+    "taset.key, value: sent})\n}).then(function (reply) {\nreturn reply.json().then(function (answer) {\nif (reply.ok "
+    "&& answer.saved) {\nbox.dataset.kept = sent;\nout.textContent = \"Saved\";\nvar part = mounted.get(box);\nif (part) "
+    "try { part.update(); } catch (error) { console.error(error); }\n} else refused(answer.why || \"Not saved. Load t"
+    "he page again to see what changed.\");\n});\n}).catch(function () {\nrefused(\"Not saved. Check the connection and "
+    "try again.\");\n}).finally(function () {\nbox.removeAttribute(\"data-saving\");\nif (!box.isConnected) return;\nif (s"
+    "elect.value != box.dataset.kept) saveChoice(box, select);        // changed again meanwhile\nelse if (out.textC"
+    "ontent == \"Saved\") afterSave();\n});\n};\nvar showLater = false;\nvar inOtherBox = function () {\nvar a = document."
+    "activeElement;\nreturn a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.closest(\"main\") && !a.closest(\"[da"
+    "ta-kept]\");\n};\nvar afterSave = function () {\nif (document.querySelector(\"[data-saving], dialog[open]\") || type"
+    "d || document.body.hasAttribute(\"aria-busy\")) return;\nshowLater = inOtherBox();\nif (!showLater) go(location.hr"
+    "ef, \"saved\");\n};\ndocument.addEventListener(\"focusout\", function () {\nif (showLater) setTimeout(function () { i"
+    "f (showLater) afterSave(); });\n});\ndocument.addEventListener(\"change\", function (e) {\nvar box = e.target.match"
+    "es(\"[data-save] select\") && e.target.closest(\"[data-save]\");\nif (!box) return;\nif (!(\"kept\" in box.dataset)) {"
+    "\nvar shown = e.target.querySelector(\"option[selected]\") || e.target.options[0];\nbox.dataset.kept = shown.value"
+    ";\n}\nif (!box.hasAttribute(\"data-saving\")) saveChoice(box, e.target);\n});\nvar pressed = null;\ndocument.addEvent"
+    "Listener(\"click\", function (e) {\npressed = e.target.closest && e.target.closest(\"button[type=submit]\");\n}, tru"
+    "e);\ndocument.addEventListener(\"submit\", function (e) {\nvar form = e.target, button = e.submitter || pressed;\nv"
+    "ar url = (button && button.getAttribute(\"formaction\")) || form.getAttribute(\"action\");\nif (e.defaultPrevented "
+    "|| form.method != \"post\" || !url) return;\nif ([\"/tap/sign-in\", \"/tap/sign-out\", \"/tap/create-account\"].include"
+    "s(url)) {\ntry {\nif (localStorage.getItem(\"plain:offline-enabled:v1\") === \"1\") {\nsessionStorage.removeItem(\"pla"
+    "in:offline-notes:v1\");\nlocalStorage.setItem(\"plain:offline-account:v1\", String(Date.now()) + \":\" + Math.random"
+    "());\n}\n} catch (_) {}\n}\ne.preventDefault();\nfor (var box of form.querySelectorAll(\"input[data-file-limit]\")) {"
+    "\nvar file = box.files[0], allowed = box.accept.split(\",\");\nbox.setCustomValidity(!file ? \"\" : file.size > +box"
+    ".dataset.fileLimit ? \"The uploaded file is too large.\" :\nallowed.some(function (ext) { return file.name.toLowe"
+    "rCase().endsWith(ext); }) ? \"\" :\n\"The uploaded file is not one of the allowed kinds.\");\nif (!box.reportValidit"
+    "y()) return;\n}\ngo(new URL(url, location.href).href, \"push\", form, button);\n});\ndocument.addEventListener(\"chan"
+    "ge\", function (e) {\nif (e.target.matches(\"input[data-file-limit]\")) e.target.setCustomValidity(\"\");\n});\nwindow"
+    ".addEventListener(\"popstate\", function () {\ngo(location.href, \"pop\");\n});\nif (!window.EventSource || !document"
+    ".body.dataset.live) return;\nvar behind = false, typed = false;\nvar busy = function () {\nvar a = document.activ"
+    "eElement;\nreturn reorderDraft || reorderPending || typed || document.body.hasAttribute(\"aria-busy\") || documen"
+    "t.querySelector(\"dialog[open], [data-saving]\") ||\n(a && a.closest && a.closest(\"[data-save]\")) ||\n(a && a.clos"
+    "est && a.closest(\"main\") && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));\n};\nvar pending = false, fullNeeded ="
+    " false;\nvar validateManifest = function (s) {\nreturn typeof s == \"string\" && s.length <= 800 &&\n/^[a-f0-9]{64}"
+    "(;[a-z][a-z0-9-]{0,23}=[a-f0-9]{64}){1,8}$/.test(s);\n};\nvar applyFragments = function (payload, original) {\nif"
+    " (!payload || !/^\\d{1,31}$/.test(payload.version) || !validateManifest(payload.manifest) ||\n!Array.isArray(pay"
+    "load.changes)) return false;\nvar old = original.split(\";\"), next = payload.manifest.split(\";\");\nif (old.length"
+    " != next.length || old[0] !== next[0]) return false;\nvar commit = [], k = 0;\nfor (var i = 1; i < old.length; i"
+    "++) {\nvar entry = next[i].split(\"=\"), id = entry[0];\nif (!old[i].startsWith(id + \"=\")) return false;\nvar host "
+    "= document.querySelectorAll('main [data-plain-fragment=\"' + id + '\"]');\nif (host.length !== 1) return false;\ni"
+    "f (old[i] === next[i]) continue;\nvar change = payload.changes[k++];\nif (!change || change.id !== id || change."
+    "hash !== entry[1] ||\ntypeof change.html !== \"string\" || change.html.length > 16384) return false;\nvar part = d"
+    "ocument.createElement(\"template\");\npart.innerHTML = change.html;\nif (part.content.querySelector(\"script, form,"
+    " input, select, button, textarea, iframe, a, template, [tabindex]\")) return false;\ncommit.push([host[0], part."
+    "content]);\n}\nif (k !== payload.changes.length) return false;\nvar x = window.scrollX, y = window.scrollY;\ncommi"
+    "t.forEach(function (item) { item[0].replaceChildren(item[1]); });\nlocalize();\nif (window.scrollX !== x || wind"
+    "ow.scrollY !== y) window.scrollTo(x, y);\nstoreManifest(payload.manifest);\ndocument.body.dataset.live = payload"
+    ".version;\nreturn true;\n};\nvar catchUp = function () {\nif (!behind || pending) return;\nif (behind === document."
+    "body.dataset.live) { behind = false; fullNeeded = false; return; }\nvar marker = manifestOn(document), manifest"
+    " = marker && marker.dataset.plainManifest;\nif (!fullNeeded && validateManifest(manifest) && !document.body.has"
+    "Attribute(\"aria-busy\")) {\npending = true;\nvar seen = behind, mine = turn;\nfetch(location.href, {credentials: \""
+    "same-origin\", headers: {\"X-Plain-Fragments\": manifest}}).then(function (r) {\nif (!r.ok || r.redirected || (r.h"
+    "eaders.get(\"Content-Type\") || \"\") !== \"application/vnd.plain.fragments+json\")\nreturn null;\nreturn r.json();\n})"
+    ".then(function (data) {\nif (mine !== turn) return;\nif (data && applyFragments(data, manifest)) {\nif (behind =="
+    "= seen || behind === data.version) behind = false;\n} else fullNeeded = true;\n}).catch(function () { if (mine ="
+    "== turn) fullNeeded = true; }).finally(function () {\npending = false;\nif (mine === turn) catchUp();\n});\nreturn"
+    ";\n}\nif (busy()) return;\nvar version = behind;\nbehind = false;\nfullNeeded = false;\ngo(location.href, \"live\", nu"
+    "ll, null, version);\n};\ndocument.addEventListener(\"input\", function (e) {\nif (e.target.closest && !e.target.clo"
+    "sest(\"[data-save]\") &&\ne.target.closest(\"main form\") && e.target.type != \"search\") typed = true;\n});\ndocument."
+    "addEventListener(\"submit\", function () { typed = false; }, true);\ndocument.addEventListener(\"focusout\", functi"
+    "on () { setTimeout(catchUp, 0); });\ndocument.addEventListener(\"close\", function () { setTimeout(catchUp, 0); }"
+    ", true);\nnew EventSource(\"/events\").addEventListener(\"message\", function (e) {\nif (e.data == document.body.dat"
+    "aset.live) return;\nbehind = e.data;\ncatchUp();\n});\n})();";
 
 static const char ICONS[] =
     "activity\t<path d=\"M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l"
@@ -3364,7 +3400,12 @@ char *pl_app_piece(const char *kind, List *l) {
     kind = nz(kind);
     if (!strcmp(kind, "typed check")) return typed_check(part(l, 0), part(l, 1));
     if (!strcmp(kind, "websocket room")) {
-        return ws_open(part(l, 0), !strcmp(part(l, 1), "account"));
+        int account = !strcmp(part(l, 1), "account");
+        return ws_open(part(l, 0), account ? part(l, 2) : NULL, account ? part(l, 3) : NULL);
+    }
+    if (!strcmp(kind, "websocket accounts")) {
+        ws_accounts(part(l, 0));
+        return pl_strdup("");
     }
     if (!strcmp(kind, "websocket denied")) return ws_error(403,"{\"error\":\"Forbidden\"}");
     if (!strcmp(kind, "rest resource")) return rest_resource((char*)part(l, 0), part(l, 1));

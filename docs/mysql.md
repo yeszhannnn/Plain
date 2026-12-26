@@ -1,100 +1,85 @@
-# MySQL query preview preparation (not accepted)
+# MySQL and MariaDB
 
-This is an opt-in console query implementation for MySQL 8.0. It is not a
-supported or accepted database driver. SQLite and PostgreSQL remain the default
-backends. MySQL uses a positional-question-mark prepared statement and
-`mysql:///database`, with a simple ASCII database identifier. No kept
-collections, database pages, pooling, migrations or app health integration
-are supported.
+A database address that begins with `mysql://` or `mariadb://` selects MySQL or MariaDB instead of a SQLite file. Everything
+that takes a database takes such an address: queries, the lists an app keeps, and its accounts.
 
-Native builds require the official flat MySQL 8.0 client headers and
-libmysqlclient.so.21 on Linux. Set `PLAIN_MYSQL_PREVIEW=1` and
-`PLAIN_MYSQL_INCLUDE` to the parent directory of `mysql/mysql.h`. The
-same native compiler entries support this mode; unset or 0 leaves the stock
-mode. Both frontends fingerprint the opt-in mode and header bytes, snapshot
-them into the runtime cache, and compile the native adapter with that
-snapshot. Missing or incompatible headers fail the build. The Python
-reference interpreter uses optional official MySQL Connector/Python 9.5
-with a prepared cursor in the same opt-in mode. An omitted required binding
-is a database error, not a successful non-result statement. The reference
-checks the fresh prepared cursor for the Connector/Python early-return
-case (no columns, unknown affected-row count and an empty binding tuple).
-A completed statement affecting zero rows and a result set with an
-initial unknown row count are not rejected by this check.
+```plain
+the app keeps notes in the database the setting "DATABASE_URL".
+```
 
-For future authorized execution, provide the connection configuration
-as environment variables (never as a URI password). Select exactly one
-`PLAIN_MYSQL_HOST` and `PLAIN_MYSQL_CA` for certificate/hostname-verified
-TCP, or `PLAIN_MYSQL_SOCKET` for an explicit local Unix socket. Supply
-`PLAIN_MYSQL_USER`; optionally set `PLAIN_MYSQL_PASSWORD` and, for TCP
-only, `PLAIN_MYSQL_PORT` (default 3306). There is no transport fallback
-and no default option-file credential reading. The connection requests
-utf8mb4, five-second connection/read/write timeouts, no LOCAL INFILE and
-autocommit. Never log the environment. Connection errors use generic text;
-statement errors report the SQLSTATE and code without the query or values.
+```plain
+run the query "select id, body from notes where place > ?" on the setting "DATABASE_URL" with 3 and remember the rows as rows.
+```
 
-Native integer and real parameters use the driver's corresponding types.
-Monetary parameters use exact fixed-scale text. Numeric result columns
-are validated JSON number lexemes; reference Decimal rendering keeps exact
-digits and scale without conversion to binary floating point. SQL NULL
-becomes JSON null. Binary columns are represented as null. For valid
-DATETIME and TIMESTAMP text, the native preview uses the reference
-datetime spelling: omit an all-zero fractional part or write six digits
-when it is nonzero. The MySQL 8.0 client string conversion otherwise uses
-the column's declared precision, which Connector/Python's decoded value
-does not expose in its column description. This is a representation-only
-normalization of valid values, not full temporal acceptance. TIME (including
-negative values), zero/invalid dates and other types are not covered by
-acceptance.
+`the setting "DATABASE_URL"` reads the address from the environment when the program starts, so the password is never in the
+program. An address without a password may be written in quotes.
 
-Signed TIME results have a specific unresolved reference-driver limitation.
-The pinned Connector/Python 9.5 pure prepared-result decoder applies the
-negative flag to the day count but not to the hours, minutes, seconds and
-microseconds. Raw binary decoder controls show a negative subday value
-becoming positive and a negative 25-hour value becoming negative 23 hours.
-After conversion to a Python timedelta the original sign is no longer
-recoverable in the general case. The public prepared cursor does not offer a
-raw-prepared mode and the binary decoder does not use the custom text
-converter for TIME. Do not depend on the reference preview for signed TIME
-when correctness matters. An application requiring it should stop until the
-driver is validated; selecting an explicit textual representation in the
-authored SQL is a separate, server-verified workaround, not an automatic
-driver rewrite.
+The program loads the client library when it first needs it: `libmysqlclient` 8.0 or newer (`apt install libmysqlclient21`) or
+MariaDB's (`apt install libmariadb3`, `brew install mariadb-connector-c`). Building needs neither the library nor its headers.
+Checked with MySQL 8.0 and MariaDB 10.11, each through both libraries.
 
-Read-only inspection of the official 9.5 C-extension source and local
-conversion controls on its verified wheel show correct negation for both
-examples, with positive and zero controls unchanged. That C helper is not
-a public Python decoding API. It does not justify switching the reference
-backend globally: connected prepared-query, error, TLS, binding and row
-conversion parity must be established before such a change. The existing
-pure backend and positive TIME behavior have not been changed. No TIME
-query or server-result acceptance has been performed. These observations
-are from Connector/Python 9.5.0 (
-https://github.com/mysql/mysql-connector-python/tree/9.5.0/mysql-connector-python
-) and isolated local conversion controls, not a live MySQL result.
+## The address
 
-The pinned pure Connector/Python 9.5.0 binary prepared-result decoder also
-omits YEAR from its fixed-width integer types. MySQL 8.0's client source
-handles YEAR as a two-byte integer. In isolated decoder controls, the
-pure decoder misreads YEAR as length-coded bytes; YEAR 0 followed by an
-integer 7 can be decoded as bytes and integer 1792. The reference preview
-now rejects a YEAR result column using the public cursor description
-before row iteration, including an empty result or a nullable YEAR column.
-The restriction applies to the pure reference preview until a supported
-decoder is validated, and does not affect ordinary integer or NULL results.
-The native preview's numeric YEAR handling is unchanged; live SQL parity
-is unverified. Selecting an explicit verified SQL cast is not performed
-implicitly by the driver.
+```
+mysql://user:password@host:port/database?option=value&option=value
+```
 
-Queries are not pooled; a failed conversion
-does not roll back a statement that already executed under autocommit.
+A character with a meaning of its own in an address is written with `%`: `@` is `%40`, `/` is `%2F`, `:` is `%3A`, `%` is `%25`.
+The password can stay out of the address: the environment variable `MYSQL_PWD` is used when it has none. Options:
 
-No database SQL has been run in the development environment. Acceptance
-requires a disposable, authorized MySQL 8 server: use actual Plain queries
-in the reference interpreter and both native compiler paths to insert
-Unicode, integer, exact DECIMAL and NULL values, compare results and exact
-SUM(DECIMAL), verify constraint violations are kind database, and confirm
-data survives reconnect. Verify native and reference encoding parity and
-cleanup on execution/fetch errors, then rerun existing SQLite/PostgreSQL
-acceptance tests. The local contract tests deliberately do not connect to
-a database and do not substitute for those checks. With verified local official MySQL headers, client library and Connector/Python available, set the test-only include and library directories using `PLAIN_MYSQL_TEST_INCLUDE` and `PLAIN_MYSQL_TEST_LIB`; run `python3 -m unittest discover -s tests -p "test_mysql_preview*.py" -v`. The CLI control clears the connection configuration and never attempts a connection.
+| Option | What it does |
+|---|---|
+| `ssl-mode=required` | never goes on without TLS; this is how every host but this computer works |
+| `ssl-mode=verify_identity` | also checks the server's certificate and its name |
+| `ssl-mode=disabled` | no TLS, for a private network you trust |
+| `ssl-ca=/path/ca.pem` | the authority that signed the server's certificate, for `verify_identity` |
+| `socket=/run/mysqld/mysqld.sock` | connects through a Unix socket |
+
+TLS without `verify_identity` keeps others from reading the traffic, but doesn't prove whose server it is. Use
+`verify_identity` for a server reached over the internet.
+
+## Queries
+
+Placeholders are `?`, as in SQLite, and values are always sent apart from the SQL. A query is one statement. Rows come back as
+JSON:
+
+| In the database | In JSON |
+|---|---|
+| whole numbers, `year`, `bit` | a number, all digits kept |
+| `decimal` | a number with its digits as they are (`1234.5000`) |
+| `float`, `double` | a number |
+| text, `enum`, `set` | text |
+| `date`, `datetime`, `timestamp`, `time` | text: `2026-12-26`, `2026-12-26 10:11:12`, `-25:00:01.500000` |
+| `json` | the value itself in MySQL; text in MariaDB, which keeps JSON as text |
+| `NULL`, `binary`, `varbinary`, `blob` | null |
+
+An error is of the kind `database`, and says what the server said.
+
+## An app's lists
+
+Each list is one table named after it, with a row for each thing: its place (`_order`) and the thing as JSON (`_plain_row`). When
+a screen or a tap ends, only the places that changed are written, in one statement. A field added to a kind needs no
+migration. The tables are made by themselves; the user needs the right to create them. Read them with SQL:
+
+```sql
+select _plain_row->>'$.body' from notes order by _order;                   -- MySQL
+select json_value(_plain_row, '$.body') from notes order by _order;        -- MariaDB
+```
+
+The app holds the list in memory and is its only writer: run one copy of it for one database. `the app declares a unique
+index`, [pages of a big table](database-pages.md) and `plain migrate` are for SQLite.
+
+## Connections
+
+A program keeps the connections it opened and uses them again: up to 16 idle ones, for five minutes. Before a connection is
+used again its session is reset, so a variable, a temporary table or an open transaction of one query never reaches another.
+For the same reason a transaction can't span several queries. A connection the server has dropped is replaced by a new one.
+
+## Checking it
+
+```sh
+python3 tests/mysql_native.py --rust compiler-rs/target/release/plain
+```
+
+starts a MySQL server of its own on a Unix socket and removes it afterwards. With `--server
+"mysql://root@localhost/mysql?socket=/path"` it uses a throwaway server you name, and makes and removes its own databases there.

@@ -100,6 +100,9 @@ def check(command, label, width):
                 page.goto(origin + "/look")
                 page.get_by_label("Show").select_option("Waiting")
                 expect(page.locator("output")).to_have_text("Saved")
+                page.wait_for_load_state("networkidle")
+                page.wait_for_timeout(150)      # the screen came again: the word is still there, without the focus in the choice
+                expect(page.locator("output")).to_have_text("Saved")
                 page.goto(origin + "/home")
                 expect(page.locator("[data-save]")).to_have_count(1)
                 expect(other.locator("[data-save]")).to_have_count(3)

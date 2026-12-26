@@ -51,7 +51,7 @@ def apply_columns(con, table, columns):
 def preview(specs):
     plans = []
     for file, table, declared in specs:
-        if file.startswith(("postgresql://", "postgres://")) or file[:8].lower() == "mysql://":
+        if file.startswith(("postgresql://", "postgres://", "mysql://", "mariadb://")):
             raise ValueError("Migration preview requires SQLite")
         path = Path(file)
         if not file or file == ":memory:" or file.startswith("file:"):

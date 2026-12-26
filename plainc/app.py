@@ -222,9 +222,12 @@ def app_sentence(p, toks):
         at = next((i for i in range(len(rest) - 1, 0, -1) if is_word(rest[i], "in")), None)
         if at is not None and is_word(rest[at + 1] if at + 1 < len(rest) else None, "database"):      # the app keeps shards in the database "ops.db"
             where = rest[at + 2:]
-            if len(where) > 1 or (where and where[0].kind != "STR"):
+            if len(where) == 2 and is_word(where[0], "setting") and where[1].kind == "STR":       # an address with a password in it
+                file = p.one_expr(where, "the database")
+            elif len(where) > 1 or (where and where[0].kind != "STR"):
                 p.err('Write it like: the app keeps shards in the database "ops.db" (or: in a database).')
-            file = where[0].value if where else "app.db"
+            else:
+                file = Text(where[0].value if where else "app.db")
             rest = rest[:at - 1] if rest[at - 1].kind == "COMMA" else rest[:at]
         if accounts:                       # the app has accounts with the roles "admin" and "member"
             how = 'Write it like: the app has accounts, or: the app has accounts with the roles "admin" and "member".'
@@ -1157,9 +1160,6 @@ def lower(root, p):
         LINK_STATE = {USER + name for name in ("authversion", "stagedconfirmation", "stagedreset")}
         if owned_declarations:
             fail("Email links cannot be combined with owned or workspace records.",owned_declarations[0])
-        room = next((s for s in root if isinstance(s, Eval) and is_app_marker(s.expr, "app_socket")), None)
-        if room is not None:
-            fail("Email links cannot be combined with WebSocket rooms.", room)
         for st in walk_stmts(root):
             if getattr(st, "file", "") == "accounts.eng":
                 continue
@@ -1263,6 +1263,7 @@ def lower(root, p):
             fail(f'The indexed list "{name}" must be kept in a database by the app.', node)
         protect_unique |= bool(unique)
         _, filename, kind, _ = stored[name]
+        filename = filename.value if isinstance(filename, Text) else ""
         if (filename in ("", ":memory:") or "\0" in filename or "://" in filename
                 or filename.lower().startswith("file:")):
             fail("A model index needs an ordinary SQLite database filename, not a URI or temporary database.", node)
@@ -1284,7 +1285,7 @@ def lower(root, p):
             return out
         loads, keeps = [], []
         for name, (v, file, kind, s) in stored.items():
-            where = [Text(file), Text(name.replace(" ", "_"))]
+            where = [file, Text(name.replace(" ", "_"))]
             p.globals.setdefault("__rows " + name, f"the rows of {v.display}")
             rows = p.make_var("__rows " + name)
             keep = lambda: Eval(Builtin("db_keep", where + [Builtin("to_json", [v])]))
@@ -2282,14 +2283,19 @@ def lower(root, p):
                 fail(f'The WebSocket address "{address.value}" already has a GET rule.', src)
             paths.append(address.value)
             accounts = app["accounts"]
+            now = Builtin("to_json", [p.make_var("accounts")]) if accounts is not None else None
             roles = [role_name.value] if role_name.value else []
             if roles and (accounts is None or roles[0] not in accounts):
                 fail(f'The WebSocket role "{roles[0]}" is not declared by the app.', src)
-            body = [at(Eval(piece("websocket room", [address, Text("account" if accounts is not None else "session")])), src)]
+            body = [at(Eval(piece("websocket room", [address, Text("account"), now, email()] if now else [address, Text("session")])), src)]
             if accounts is not None:
                 body = refresh(src) + [at(If(allowed(roles), body,
                                      [at(Eval(piece("websocket denied", [])), src)]), src)]
             out.append(at(Handler(Builtin("web_is", [Text("GET"), address]), body), src))
+        if app["accounts"] is not None:        # a page in a room asks again who it is once its account changed
+            for s in out:
+                if isinstance(s, Handler) and not (is_app_marker(s.cond, "web_is") and s.cond.args[0].value == "GET"):
+                    s.body = s.body + [at(Eval(piece("websocket accounts", [Builtin("to_json", [p.make_var("accounts")])])), sockets[0])]
     if not apis:
         return out
 

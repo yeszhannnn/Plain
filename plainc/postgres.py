@@ -8,7 +8,8 @@ import re
 
 
 class Error(Exception):
-    pass
+    def __str__(self):
+        return self.args[0]                 # MySQL's errors carry their number too
 
 
 MISSING = ("This program reaches PostgreSQL, which needs libpq, and this computer doesn't have it. "

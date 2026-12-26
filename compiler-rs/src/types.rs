@@ -2506,8 +2506,11 @@ impl Checker {
                 Ok(text_t())
             }
             "db_rows" | "db_keep" | "db_keep_all" | "db_indexes" => {
-                for t in &ts {
-                    self.eq(t, &text_t(), m("A database file, its table and the rows are text."))?;
+                for (i, t) in ts.iter().enumerate() {
+                    if i % 3 > 0 || !self.con(t).is_some_and(|t| t.name == "Secret") {
+                        // in the database the setting "DATABASE_URL"
+                        self.eq(t, &text_t(), m("A database file, its table and the rows are text."))?;
+                    }
                 }
                 Ok(if n == "db_rows" { text_t() } else { int() })
             }
@@ -2535,7 +2538,8 @@ impl Checker {
                 Ok(text_t())
             }
             "db_query" => {
-                for t in &ts[..2] {
+                let secret = self.con(&ts[0]).is_some_and(|t| t.name == "Secret");
+                for t in &ts[usize::from(secret)..2] {
                     self.eq(t, &text_t(), m("The query and the database file must be text in quotes."))?;
                 }
                 for t in ts[2..].to_vec() {
@@ -3829,6 +3833,10 @@ fn required_settings(prog: &[S]) -> Res<Vec<String>> {
                     Ex::Builtin(name, args) if matches!(name.as_str(), "web_signature" | "fetch_header" | "post_header") => {
                         allowed.insert(args.last().unwrap().id);
                     }
+                    Ex::Builtin(name, args) if matches!(name.as_str(), "db_query" | "db_rows" | "db_keep" | "db_indexes") => {
+                        allowed.insert(args[0].id);
+                    }
+                    Ex::Builtin(name, args) if name == "db_keep_all" => allowed.extend(args.iter().step_by(3).map(|a| a.id)),
                     _ => {}
                 }
             }
@@ -3838,7 +3846,7 @@ fn required_settings(prog: &[S]) -> Res<Vec<String>> {
                         continue;
                     }
                     if !allowed.contains(&e.id) {
-                        return Err(EngError::new("Use a setting directly in a comparison, request header or signature check.",
+                        return Err(EngError::new("Use a setting directly in a comparison, request header, signature check or database address.",
                                                  st.line, &st.file));
                     }
                     let Ex::Text(name) = &args[0].k else { unreachable!() };

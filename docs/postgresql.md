@@ -42,8 +42,11 @@ FROM deliveries ORDER BY _order;
 
 The role must have permission to create and read/write the collection table
 in its configured schema. Use libpq's normal local configuration or password
-file; do not put passwords in source. A connection is opened for each call.
-This does not introduce connection pooling, cross-list transactions, relational
+file; do not put passwords in source. An address with a password in it is read
+from the environment with `the setting "DATABASE_URL"` in place of the quotes.
+A program keeps up to 16 idle connections for five minutes and uses them again;
+after a query of yours the session is reset, so nothing of it reaches the next one.
+This does not introduce cross-list transactions, relational
 migration support for PostgreSQL, or by itself protection against concurrent
 whole-list writes. The separate [shared app memory preview](shared-postgresql.md)
 can serialize an opt-in app's PostgreSQL writes. Existing SQLite behavior is unchanged.

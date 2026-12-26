@@ -11,28 +11,33 @@ const mark = (kind, value) => {
     messages.append(item);
     if (messages.children.length > 64) messages.firstElementChild.remove();
 };
-(async () => {
+let room = null, wait = 500;
+const connect = async () => {
     const response = await fetch("/home", {cache: "no-store"});
     const csrf = response.headers.get("X-Plain-CSRF");
     if (!response.ok || !csrf) throw new Error("No visitor session");
-    const endpoint = new URL("/ws/updates", location.href);
-    endpoint.protocol = "ws:";
-    const ws = new WebSocket(endpoint, ["plain.live", "plain.csrf." + csrf]);
-    ws.addEventListener("open", () => {
+    const address = location.origin.replace(/^http/, "ws") + "/ws/updates";
+    room = new WebSocket(address, ["plain.live", "plain.csrf." + csrf]);
+    room.addEventListener("open", () => {
         statusLine.textContent = "Connected";
         button.disabled = false;
+        wait = 500;
     });
-    ws.addEventListener("message", event => mark("received", event.data));
-    ws.addEventListener("close", () => {
-        statusLine.textContent = "Disconnected";
-        button.disabled = true;
-    });
-    form.addEventListener("submit", event => {
-        event.preventDefault();
-        if (ws.readyState !== WebSocket.OPEN) return;
-        if (new TextEncoder().encode(message.value).length > 1024 || ws.bufferedAmount > 8192) return;
-        ws.send(message.value);
-        mark("sent", message.value);
-        message.value = "";
-    });
-})().catch(() => { statusLine.textContent = "Connection unavailable"; });
+    room.addEventListener("message", event => mark("received", event.data));
+    room.addEventListener("close", again);
+};
+// The connection may end (a lost network, a new version of the app): ask again, more and more seldom.
+const again = () => {
+    statusLine.textContent = "Disconnected";
+    button.disabled = true;
+    setTimeout(() => connect().catch(again), wait);
+    wait = Math.min(2 * wait, 30000);
+};
+form.addEventListener("submit", event => {
+    event.preventDefault();
+    if (!room || room.readyState !== WebSocket.OPEN || !message.value) return;
+    room.send(message.value);
+    mark("sent", message.value);
+    message.value = "";
+});
+connect().catch(again);

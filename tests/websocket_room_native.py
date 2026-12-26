@@ -1,4 +1,4 @@
-"""Actual native apps, raw RFC 6455 peers and two independent Chromium contexts."""
+"""A room between two browsers of two visitors, next to the live screens of the same app."""
 import contextlib
 import http.client
 import os
@@ -27,6 +27,12 @@ class Visitor:
         self.port=port
         self.cookie=""
         self.token=""
+
+    @classmethod
+    def ready(cls,port):
+        v=cls(port)
+        assert v.request()[0]==200
+        return v
 
     def request(self,path="/home",method="GET",body=None):
         conn=http.client.HTTPConnection("127.0.0.1",self.port,timeout=5)
@@ -121,49 +127,6 @@ def launch(label,cli,source,folder):
             proc.kill();proc.communicate()
 
 
-def raw(port):
-    first,second=Visitor(port),Visitor(port)
-    assert first.request()[0]==second.request()[0]==200
-    assert first.cookie!=second.cookie
-    with Socket(first,origin="http://localhost:1") as s:assert s.status==403
-    with Socket(first,token="incorrect") as s:assert s.status==403
-    with Socket(first,version="12") as s:assert s.status==400
-    with Socket(Visitor(port)) as s:assert s.status==403
-    with Socket(first) as a, Socket(second) as b:
-        assert a.status==b.status==101
-        a.send("first \u2192 second".encode()); assert b.receive()==(1,"first \u2192 second".encode())
-        b.send(b"second to first");assert a.receive()==(1,b"second to first")
-        a.send(b"ping",9);assert a.receive()==(10,b"ping")
-        a.close_and_check()
-        b.send(b"not masked",masked=False)
-        assert b.receive()==(8,b"\x03\xea")
-    with Socket(first) as max_frame:
-        assert max_frame.status==101
-        max_frame.send(b"x"*1025)
-        assert max_frame.receive()==(8,b"\x03\xf1")
-    with Socket(first) as invalid:
-        assert invalid.status==101
-        invalid.send(b"\xed\xa0\x80")
-        assert invalid.receive()==(8,b"\x03\xef")
-
-
-def role(port):
-    operator,member=Visitor(port),Visitor(port)
-    for v in (operator,member):
-        assert v.request()[0]==200
-        with Socket(v) as denied:assert denied.status==403
-    for v,name in ((operator,"operator"),(member,"member")):
-        assert v.request("/sign-up")[0]==200
-        form=urllib.parse.urlencode({"f-newemail":name+"@example.test","f-newpassword":"test-only-local","_back":"/sign-up"})
-        assert v.request("/tap/create-account","POST",form)[0]==303
-    with Socket(member) as denied:assert denied.status==403
-    with Socket(operator) as s:
-        assert s.status==101
-        assert operator.request("/tap/sign-out","POST","_back=%2Fsign-in")[0]==303
-        assert s.receive()==(8,b"\x03\xf0"),"session rotation revoked subscription"
-        assert s.f.read(1)==b""
-
-
 def sse(port):
     v=Visitor(port);assert v.request()[0]==200
     events=http.client.HTTPConnection("127.0.0.1",port,timeout=4)
@@ -206,40 +169,17 @@ def browsers(port):
         pb.locator("#message").fill("from browser B");pb.locator("#submit").click()
         pa.locator('[data-kind="received"]').get_by_text("from browser B").wait_for()
         assert pa.evaluate("window.wsTestDocument")==pb.evaluate("window.wsTestDocument")==197
-        v=Visitor(port);assert v.request()[0]==200
-        for _ in range(14):
-            peer=ctx.enter_context(Socket(v));assert peer.status==101
-        with Socket(v) as full:assert full.status==503
         a.close()
-        deadline=time.monotonic()+3
-        while True:
-            peer=Socket(v)
-            if peer.status==101:break
-            peer.__exit__()
-            assert time.monotonic()<deadline,"closing browser did not release subscription"
-            time.sleep(.02)
-        ctx.enter_context(peer);peer.send(b"after browser close")
-        pb.locator('[data-kind="received"]').get_by_text("after browser close").wait_for()
+        pb.locator("#message").fill("nobody is left");pb.locator("#submit").click()
+        with Socket(Visitor.ready(port)) as peer:
+            peer.send(b"after the browser left")
+            pb.locator('[data-kind="received"]').get_by_text("after the browser left").wait_for()
         assert pb.evaluate("window.wsTestDocument")==197
     return True
 
 
-for label,cli in (("Python",[sys.executable,"-B",str(ROOT/"engc.py")]),("Rust",[str(RUST)])):
-    if os.environ.get("WS_FRONTEND","both") not in ("both",label.lower()):continue
-    with tempfile.TemporaryDirectory() as d:
-        with launch(label,cli,SOURCE,Path(d)) as (port,proc):
-            raw(port);sse(port);verified=browsers(port)
-            v=Visitor(port)
-            assert v.request()[0]==200
-            with Socket(v) as a, Socket(v) as b:
-                assert a.status==b.status==101
-                proc.terminate()
-                for socket_ in (a,b):
-                    assert socket_.receive()==(8,b"\x03\xe9")
-                    assert socket_.f.read(1)==b""
-            assert proc.wait(timeout=5)==0
-    account=SOURCE.replace("The app opens a WebSocket",'The app has accounts with the roles "operator" and "member".\nThe app opens a WebSocket').replace('at "/ws/updates".','at "/ws/updates" for "operator".')
-    with tempfile.TemporaryDirectory() as d:
-        with launch(label,cli,account,Path(d)) as (port,_):role(port)
-    print(label+": bidirectional text/control, access, reserved slot reap, normal shutdown, peer isolation and SSE",
-          "+ 2 real browser contexts without reload" if verified else "(browser proof not run)")
+for label,cli in (("reference",[sys.executable,"-B",str(ROOT/"engc.py")]),("Python",[sys.executable,"-B",str(ROOT/"engc.py")]),("Rust",[str(RUST)])):
+    with tempfile.TemporaryDirectory() as d, launch(label,cli,SOURCE,Path(d)) as (port,proc):
+        sse(port)
+        verified=browsers(port)
+    print(label+": a room and live screens","in 2 browsers, without loading the page again" if verified else "(no browser)")

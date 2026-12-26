@@ -1324,8 +1324,9 @@ Screens and taps:
   numbers are kept as SQLite values; yes/no, lists and things inside things as JSON. Two columns are the table's own:
   `_id` and `_order` (the shard's place in the list). Other programs can read the table with SQL; `remember everything`
   leaves these lists to the database. The same declaration with a
-  [PostgreSQL URI](docs/postgresql.md) stores an ordered JSONB row per collection
-  entry instead of SQLite field columns.
+  [PostgreSQL URI](docs/postgresql.md), or a [MySQL or MariaDB address](docs/mysql.md), stores an ordered JSON row per
+  collection entry instead of SQLite field columns. `in the database the setting "DATABASE_URL"` reads the address from the
+  environment when the program starts; accounts and queries take it too.
 - `the app has accounts.` (or `the app has accounts with the roles "admin" and "member".`, and `in the database
   "app.db"` at the end to keep them there) gives the app accounts: people sign up with an email and a password and sign
   in and out. It adds what `runtime/accounts.eng` says, which is Plain too: a kind `account` (an email, a password hash
@@ -1382,7 +1383,7 @@ Screens and taps:
     kept only as digests. Protect the database file and its copies as you would the passwords.
   - What the app does itself can't change `their email` or `their role` then.
   `their email`, `their role` and `the accounts` can be read as usual, and an account's role changed; who is signed in is
-  set by signing in only. Email links can't be combined with owned or workspace records or with WebSocket rooms.
+  set by signing in only. Email links can't be combined with owned or workspace records.
   - **Send confirmation** issues a confirmation link for an unconfirmed address (valid 24 hours).
     **Send reset** issues a reset link for a confirmed address (valid 15 minutes). Both use the same generic
     response, and repeat requests for one purpose are limited to one per minute per account. The response text
@@ -1738,12 +1739,14 @@ them, including when using the native upload adapter. Leave it unset for the ori
 signature-only behavior. Strict decoding uses the optional `plain_image` Python module
 described in 9.9 and refuses uploads if the decoder is unavailable.
 
-#### Native loopback WebSocket rooms
+#### WebSocket rooms
 
-A native app may declare a fixed same-origin text room with
-the app opens a WebSocket room at "/ws/updates". Existing pages and SSE
-stay unchanged. See docs/websocket-rooms.md for session proof, account role,
-queue limits, browser example and native-only scope.
+`the app opens a WebSocket room at "/ws/updates".` lets the app's own scripts pass text messages between open pages: what one
+page sends, the others in the room hear, and nothing is kept. The address begins with `/ws/` and is written out. In an app with
+accounts only someone signed in can join, and `… at "/ws/desk" for "operator".` lets in only that role; a page whose visitor
+signs in or out, or whose account changes, has to join again. Rooms work over HTTPS and behind a proxy
+(`PLAIN_PUBLIC_ORIGIN`). They can't be in an app with owned or workspace records. Screens that show what the app keeps are
+live without a room. See [WebSocket rooms](docs/websocket-rooms.md) for the script, the limits and the reasons a connection ends.
 
 #### An app's JSON API
 
@@ -2024,8 +2027,10 @@ set found to rows as a list of notes.
 - Ordinary filenames use SQLite; the database file is made by the first query.
   A `postgresql://` or `postgres://` URI instead selects PostgreSQL via libpq.
   Use numbered `$1`, `$2`, ... parameters for PostgreSQL. See
-  [PostgreSQL queries and collections](docs/postgresql.md) for value mappings and storage.
-- Pass data through `with a, b and c`, never by gluing text into SQL. SQLite placeholders are `?`; PostgreSQL placeholders are numbered. Values can be numbers, text, yes/no and money (money is written as a decimal number).
+  [PostgreSQL queries and collections](docs/postgresql.md) for value mappings and storage. A `mysql://` or `mariadb://`
+  address selects [MySQL or MariaDB](docs/mysql.md), with `?` placeholders. `on the setting "DATABASE_URL"` reads the address
+  from the environment, so its password stays out of the program.
+- Pass data through `with a, b and c`, never by gluing text into SQL. SQLite and MySQL placeholders are `?`; PostgreSQL placeholders are numbered. Values can be numbers, text, yes/no and money (money is written as a decimal number).
 - The answer is JSON text: a list of rows, each row an object `{"column": value}`. It reads straight into your kinds: `rows as a list of notes`.
 - A database error is a runtime error of kind `database`: `The database said: no such table: x.`
 
@@ -2433,7 +2438,7 @@ every named setting. It exits with all the missing or empty names on one line. `
 required names without reading their values.
 
 A setting is a separate type. It can be used directly with `is` or `is not` against another setting or text,
-in an outgoing request header, or as a webhook signing key. Assigning, formatting, writing or replying
+in an outgoing request header, as a webhook signing key, or as the address of a database. Assigning, formatting, writing or replying
 with a setting is a compile error. Supply values through the process environment.
 
 ## 12. Tools

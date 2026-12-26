@@ -2058,41 +2058,6 @@ def native_flags(profile=None):
     return ["-O3", *LTO[:1]], ["-O2", *LTO[:1]], LTO[1:]
 
 
-def mysql_preview_headers(db):
-    """Snapshot the explicitly selected flat MySQL 8 include directory for the runtime cache."""
-    mode = os.environ.get("PLAIN_MYSQL_PREVIEW", "0")
-    if mode not in ("0", "1"):
-        raise EngError("PLAIN_MYSQL_PREVIEW must be 0 or 1.")
-    if mode == "0" or not db:
-        return []
-    if not sys.platform.startswith("linux"):
-        raise EngError("MySQL query preview requires a native Linux build.")
-    root = os.environ.get("PLAIN_MYSQL_INCLUDE")
-    if not root:
-        raise EngError("Set PLAIN_MYSQL_INCLUDE to the parent directory of mysql/mysql.h.")
-    try:
-        root = os.path.join(root, "mysql")
-        names = sorted(os.listdir(root))
-        if len(names)>128 or "mysql.h" not in names or "mysql_version.h" not in names or not all(
-            re.fullmatch(r"[A-Za-z0-9_]+\.h", n) and os.path.isfile(os.path.join(root, n))
-            and not os.path.islink(os.path.join(root, n)) for n in names
-        ):
-            raise ValueError()
-        result = []
-        for name in names:
-            with open(os.path.join(root, name), "rb") as f:
-                raw = f.read(2 * 1024 * 1024 + 1)
-            if len(raw) > 2 * 1024 * 1024 or b"\0" in raw:
-                raise ValueError()
-            raw.decode("utf-8")  # same source contract as the Rust snapshot
-            result.append((name, raw))
-        if sum(len(raw) for _,raw in result)>16*1024*1024:
-            raise ValueError()
-        return result
-    except (OSError, ValueError, UnicodeError):
-        raise EngError("PLAIN_MYSQL_INCLUDE must contain the flat MySQL 8 header directory.") from None
-
-
 def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None, *, redis=False):
     """Compiled runtime, cached by the hash of its sources."""
     sources = CORE_SOURCES + (NET_SOURCES if net or bot or web else []) + (WEB_SOURCES if web else
@@ -2102,14 +2067,7 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None,
         sources.append("cpu_profile.c")
     if profile == "cpu-physical":
         sources.append("cpu_physical.c")
-    mysql = mysql_preview_headers(db)
-    if mysql and (web or bot):
-        raise EngError("MySQL query preview is limited to native Linux console builds.")
     h = hashlib.sha256()
-    if mysql:
-        h.update(b"mysql-preview-v1\0")
-        for name, raw in mysql:
-            h.update(name.encode() + b"\0" + raw + b"\0")
     for name in sorted(os.listdir(RUNTIME_DIR)):
         if name == "redis.c" and not redis:
             continue
@@ -2129,17 +2087,6 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None,
     h.update((profile or "default").encode() + b"\0" + " ".join(runtime_flags).encode())
     cache = os.path.join(tempfile.gettempdir(), f"plain-runtime-{h.hexdigest()[:16]}")
     os.makedirs(cache, exist_ok=True)
-    if mysql:
-        include = os.path.join(cache, "mysql-include")
-        target = os.path.join(include, "mysql")
-        os.makedirs(target, exist_ok=True)
-        for name, raw in mysql:
-            path = os.path.join(target, name)
-            tmp = path + f".{os.getpid()}.tmp"
-            with open(tmp, "wb") as f:
-                f.write(raw)
-            os.replace(tmp, path)
-        runtime_flags += ["-DPLAIN_MYSQL_PREVIEW", "-I", include]
     objs = []
     for name in sources:
         obj = os.path.join(cache, name[:-2] + ".o")

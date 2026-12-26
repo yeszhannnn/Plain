@@ -409,7 +409,7 @@ Write `an order has an address (required text).` to require an explicit address 
 Either can end with `, waiting at most 5 seconds, trying 3 times`.
 Send a credential with `, with the header "Authorization" set to the setting "API_KEY"`. Set the variable in
 the process environment before running the program. The compiler allows a setting directly in a header,
-an equality comparison or a webhook signature check.
+an equality comparison, a webhook signature check or the address of a database.
 Send a notification by email with `send an email to recipient with the subject "Update" saying "It's ready".`
 Set `SMTP_URL` and `SMTP_FROM` in the process environment. During development with no `SMTP_URL`, the
 message goes to the local `.plain-outbox` folder.
@@ -670,7 +670,8 @@ before using them.
 |---|---|
 | let people sign in with Google, GitHub, GitLab or an OpenID Connect service | [sign-in](docs/sign-in.md) |
 | confirm emails and reset passwords by a link: `the app has accounts with email links.` | SPEC, "email links" |
-| keep an app's data in PostgreSQL, or run several copies of one app on it | [PostgreSQL](docs/postgresql.md), [shared apps](docs/shared-postgresql.md) |
+| keep an app's data in PostgreSQL, or run several copies of one app on it: `in the database the setting "DATABASE_URL"` | [PostgreSQL](docs/postgresql.md), [shared apps](docs/shared-postgresql.md) |
+| use MySQL or MariaDB | [MySQL](docs/mysql.md) |
 | show a page of rows from a big existing table | [database pages](docs/database-pages.md) |
 | rename or change columns of an app that has data | [database migrations](docs/database-migrations.md) |
 | copy a database that is in use | [SQLite backup](docs/sqlite-backup.md) |
@@ -680,6 +681,7 @@ before using them.
 | keep uploads in S3 or a service like it | [S3 uploads](docs/s3-uploads.md) |
 | show long lists: only the visible rows are drawn | [tables and rosters](docs/window-tables.md) |
 | update one small part of a screen live | [live fragments](docs/live-fragments.md) |
+| pass messages between open pages from your own script (cursors, typing, a game) | [WebSocket rooms](docs/websocket-rooms.md) |
 | use Redis | SPEC, "Redis" |
 | read and write XML, YAML or TOML; Excel; PDF; images; archives; folders | [formats](standard-formats/README.md), [Excel](stdlib/EXCEL.md), [PDF](extras/pdf/README.md), SPEC "Images", [archives](docs/archives.md), [files and folders](filesystem-tools/README.md) |
 | call a C library that takes a struct or bytes; keep a Python worker running | [C packets](examples/c_packet/README.md), [Python worker](docs/python-worker.md) |

@@ -55,11 +55,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install clang, the GC, PostgreSQL, Redis and what the browser playground is built with
+      - name: Install clang, the GC, PostgreSQL, MySQL, Redis and what the browser playground is built with
         run: |
           sudo apt-get update
           sudo apt-get install -y clang clang-19 lld lld-19 libgc-dev libcurl4-openssl-dev libsqlite3-dev libssl-dev tzdata \
-            postgresql redis-server python3-pip
+            postgresql mysql-server libmysqlclient21 redis-server python3-pip
           rustup target add wasm32-unknown-unknown
           # For the system Python, not the user: the workers start it with -I.
           sudo pip install --break-system-packages playwright openpyxl xlsxwriter

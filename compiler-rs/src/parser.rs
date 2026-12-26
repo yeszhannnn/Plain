@@ -4133,7 +4133,7 @@ impl<'a> Parser<'a> {
         let identifier=|s:&str| !s.is_empty() && s.len()<=63 &&
             s.bytes().enumerate().all(|(i,b)| b.is_ascii_alphabetic() || b==b'_' || i>0 && b.is_ascii_digit());
         if [table,sort,field].iter().any(|s|!identifier(s)) || db.is_empty() || db.contains('\0')
-            || db==":memory:" || ["file:","postgres://","postgresql://","mysql://"].iter().any(|prefix| db.to_ascii_lowercase().starts_with(prefix)) {
+            || db==":memory:" || ["file:","postgres://","postgresql://","mysql://","mariadb://"].iter().any(|prefix| db.to_ascii_lowercase().starts_with(prefix)) {
             return self.err("A page needs simple literal table and column names and a database pathname.");
         }
         let parts=split_top(&toks[11..n-2],&["COMMA"]);
@@ -5566,7 +5566,7 @@ pub struct AppInfo {
     font: String,
     nav_icons: HashMap<String, String>,
     keeps: IndexMap<String, String>, // the app keeps shards: the name, and as it is written
-    stored: IndexMap<String, String>, // the app keeps shards in the database "ops.db": the name, and the file
+    stored: IndexMap<String, E>, // the app keeps shards in the database "ops.db": the name, and the file
     email_links: bool,
     two_steps: bool,
     providers: Vec<String>,           // who else signs people in: "Google", "GitHub"
@@ -6164,15 +6164,19 @@ impl<'a> Parser<'a> {
             let bad = "Write it like: the app keeps shards (a list every visitor shares), or: the app keeps shards and alerts.";
             let mut kept = Vec::new();
             let mut rest = &toks[2..];
-            let mut file: Option<String> = None;
+            let mut file: Option<E> = None;
             if let Some(at) = (1..rest.len().saturating_sub(1)).rev().find(|&i| rest[i].is_word(&["in"])) {
                 if rest[at + 1].is_word(&["database"]) {
                     // the app keeps shards in the database "ops.db"
                     let place = &rest[at + 2..];
-                    if place.len() > 1 || (place.len() == 1 && place[0].kind != "STR") {
+                    if place.len() == 2 && place[0].is_word(&["setting"]) && place[1].kind == "STR" {
+                        // an address with a password in it
+                        file = Some(self.one_expr(place, "the database")?);
+                    } else if place.len() > 1 || (place.len() == 1 && place[0].kind != "STR") {
                         return self.err("Write it like: the app keeps shards in the database \"ops.db\" (or: in a database).");
+                    } else {
+                        file = Some(text(place.first().map_or("app.db", |t| &t.value)));
                     }
-                    file = Some(place.first().map(|t| t.value.clone()).unwrap_or_else(|| "app.db".into()));
                     rest = if rest[at - 1].kind == "COMMA" { &rest[..at - 1] } else { &rest[..at] };
                 }
             }
@@ -7266,9 +7270,6 @@ impl<'a> Parser<'a> {
             if let Some((s,_))=owned.first() {
                 return Err(fail("Email links cannot be combined with owned or workspace records.".into(), s));
             }
-            if let Some(room) = root.iter().find(|s| matches!(&s.k, St::Eval(e) if app_marker(e, "app_socket").is_some())) {
-                return Err(fail("Email links cannot be combined with WebSocket rooms.".into(), room));
-            }
             for s in walk(&root) {
                 if &*s.file == "accounts.eng" { continue; }
                 let mut taken = matches!(&s.k, St::Assign { target, .. } if target.var().is_some_and(|v| matches!(v.name.strip_prefix(USER), Some("email" | "role"))));
@@ -7376,7 +7377,7 @@ impl<'a> Parser<'a> {
         }
         // the app keeps shards: one list every visitor shares, empty at first
         let mut kept_root: Vec<S> = Vec::new();
-        let mut stored: Vec<(E, String, Kind, S)> = Vec::new();
+        let mut stored: Vec<(E, E, Kind, S)> = Vec::new();
         let mut onlys: Vec<S> = Vec::new();
         let mut apis = Vec::new();
         let mut versions: Vec<(String, S)> = Vec::new();
@@ -7442,6 +7443,7 @@ impl<'a> Parser<'a> {
                 matches!(&v.k, Ex::Var(r) if r.name == *name)) else {
                 return Err(fail(format!("The indexed list \"{}\" must be kept in a database by the app.", name), &node));
             };
+            let filename = match &filename.k { Ex::Text(t) => t.as_str(), _ => "" };
             if filename.is_empty() || filename == ":memory:" || filename.contains('\0')
                 || filename.contains("://") || filename.to_ascii_lowercase().starts_with("file:") {
                 return Err(fail("A model index needs an ordinary SQLite database filename, not a URI or temporary database.".into(), &node));
@@ -9174,7 +9176,9 @@ impl<'a> Parser<'a> {
                     return Err(fail(format!("The WebSocket role \"{role}\" is not declared by the app."),src));
                 }
                 let restricted=accounts.is_some();
-                let action=at(St::Eval(piece("websocket room",vec![text(&path),text(if restricted {"account"} else {"session"})])),src);
+                let action=at(St::Eval(piece("websocket room",if restricted {
+                    vec![text(&path),text("account"),builtin("to_json",vec![self.make_var("accounts")]),self.app_var("email", "their email")]
+                } else { vec![text(&path),text("session")] })),src);
                 let mut ops=vec![action];
                 if restricted {
                     let roles=if role.is_empty(){vec![]}else{vec![role]};
@@ -9184,6 +9188,15 @@ impl<'a> Parser<'a> {
                     ops=checked;
                 }
                 out.push(at(St::Handler{cond:builtin("web_is",vec![text("GET"),text(&path)]),body:RefCell::new(ops)},src));
+            }
+            if self.app.as_ref().unwrap().accounts.is_some() {
+                // a page in a room asks again who it is once its account changed
+                for st in &out {
+                    let St::Handler { cond, body } = &st.k else { continue };
+                    if app_marker(cond,"web_is").is_some_and(|args|text_value(&args[0])=="GET") { continue; }
+                    let now=builtin("to_json",vec![self.make_var("accounts")]);
+                    body.borrow_mut().push(at(St::Eval(piece("websocket accounts",vec![now])),&sockets[0]));
+                }
             }
         }
         if apis.is_empty() {
@@ -9461,7 +9474,7 @@ impl<'a> Parser<'a> {
     /// The lists kept in a database: read back once the program's own first sentences have run, and written (only
     /// the rows that changed) when each rule ends.
     // Match the Python app lowering, stitching the SQL commit into the existing memory snapshot.
-    fn keep_stored(&mut self, out: Vec<S>, stored: &[(E, String, Kind, S)],
+    fn keep_stored(&mut self, out: Vec<S>, stored: &[(E, E, Kind, S)],
                    indexes: &IndexMap<String, IndexMap<(bool, Vec<String>), S>>,
                    refused: &HashMap<*const Stmt, Vec<S>>) -> Res<Vec<S>> {
         if stored.is_empty() {
@@ -9480,7 +9493,7 @@ impl<'a> Parser<'a> {
                 Ex::Var(r) => r.display.clone(),
                 _ => unreachable!(),
             };
-            let place = vec![text(file), text(&name.replace(' ', "_"))];
+            let place = vec![file.clone(), text(&name.replace(' ', "_"))];
             let rows_name = format!("__rows {}", name);
             self.globals.entry(rows_name.clone()).or_insert_with(|| format!("the rows of {}", display));
             let rows = self.make_var(&rows_name);

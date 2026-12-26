@@ -236,6 +236,47 @@ static inline int pl_socket_wait(pl_socket fd, int write_ready, int timeout_ms,
     *events = pollfd.revents;
     return result;
 }
+/* Nothing more goes out; the other side sees the end once it has read what did. */
+static inline void pl_socket_end_sending(pl_socket fd) {
+#ifdef _WIN32
+    shutdown(fd, SD_SEND);
+#else
+    shutdown(fd, SHUT_WR);
+#endif
+}
+
+/* Many sockets at once, for one thread that serves them all; another thread wakes it. Windows can't poll a pipe, so there
+ * it looks again after a moment. */
+#ifdef _WIN32
+typedef WSAPOLLFD pl_pollfd;
+static inline int pl_wake_setup(void) { return 0; }
+static inline void pl_wake(void) {}
+static inline void pl_wait_or_wake(pl_pollfd *fds, unsigned n, int timeout_ms) {
+    if (timeout_ms > 25) timeout_ms = 25;
+    if (!n) Sleep((DWORD)timeout_ms);
+    else WSAPoll(fds, n, timeout_ms);
+}
+#else
+typedef struct pollfd pl_pollfd;
+static int pl_wake_pipe[2];
+static inline int pl_wake_setup(void) {
+    if (pipe(pl_wake_pipe)) return -1;
+    for (int i = 0; i < 2; i++)
+        if (fcntl(pl_wake_pipe[i], F_SETFL, O_NONBLOCK) < 0 || fcntl(pl_wake_pipe[i], F_SETFD, FD_CLOEXEC) < 0) return -1;
+    return 0;
+}
+static inline void pl_wake(void) {
+    ssize_t ignored = write(pl_wake_pipe[1], "x", 1);
+    (void)ignored;
+}
+/* room for one more after the n: the pipe */
+static inline void pl_wait_or_wake(pl_pollfd *fds, unsigned n, int timeout_ms) {
+    char seen[64];
+    fds[n] = (pl_pollfd){pl_wake_pipe[0], POLLIN, 0};
+    if (poll(fds, n + 1, timeout_ms) < 0) for (unsigned i = 0; i <= n; i++) fds[i].revents = 0;
+    while (read(pl_wake_pipe[0], seen, sizeof seen) == sizeof seen) {}
+}
+#endif
 /* Process-lifetime accept wakeup. On POSIX a signal handler writes only to a
  * nonblocking pipe; Windows console control handlers set a flag instead.
  * The latter intentionally handles only Ctrl+C and Ctrl+Break: Windows may

@@ -47,6 +47,7 @@ CHECKS = {
     "offline_browser.py": "{playwright} {offline} --chromium {chromium} --native {rust}",
     "offline_worker_*.mjs": "{offline}/offline-assets.js",
     "parallel_debug_native.py": "{rust}",
+    "mysql_native.py": "{mysql} --rust {rust}",
     "postgresql_backup_native.py": "{postgres} --rust {rust}",
     "postgresql_multi_instance.py": "{postgres} --rust {rust}",
     "postgresql_native.py": "{postgres} --rust {rust}",
@@ -101,6 +102,10 @@ def fill(word, rust, folder, env):
         subprocess.run([sys.executable, str(ROOT / "tools/build_offline_playground.py"), str(folder / "offline")], check=True,
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         return [str(folder / "offline") + after]
+    if what == "mysql":
+        if not (shutil.which("mysqld") or os.path.exists("/usr/sbin/mysqld")):
+            raise Missing("MySQL (or run tests/mysql_native.py --server with the address of a throwaway one)")
+        return []
     if what == "postgres":
         found = sorted(glob.glob("/usr/lib/postgresql/*/bin"), key=lambda p: int(p.split("/")[4]))
         if not found:

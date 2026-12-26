@@ -154,9 +154,10 @@ class Operations:
 
 def databases_healthy(paths):
     for path in paths:
-        if str(path).startswith(("postgresql://", "postgres://")):
-            from .postgres import healthy
-            if not healthy(str(path)):
+        from . import mysql, postgres
+        server = next((m for m in (postgres, mysql) if m.selected(str(path))), None)
+        if server:
+            if not server.healthy(str(path)):
                 return False
             continue
         try:
