@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 #include "../../runtime/web_socket_port.h"
 #include <stdio.h>
 #include <string.h>

@@ -71,7 +71,6 @@ int pl_valid_visitor_zone(const char *name);
 
 static pl_socket server = PL_SOCKET_INVALID;
 static int left, stopped;
-static int stop_pipe[2];
 static int active_connections;
 static unsigned char csrf_key[32];
 static SSL_CTX *tls_context;
@@ -875,14 +874,6 @@ static void on_reply(const char *text) {
     buf_puts(&page, text);
 }
 
-static void stop_accepting(int signum) {
-    (void)signum;
-    int saved = errno;
-    ssize_t ignored = write(stop_pipe[1], "x", 1);
-    (void)ignored;
-    errno = saved;
-}
-
 void pl_web_start(int n, const char **names, const char **descs) {
     pl_users_setup(n, names, descs);
     pl_reply_hook = on_reply;
@@ -894,15 +885,12 @@ void pl_web_start(int n, const char **names, const char **descs) {
     if (level)
         for (int i = 0; i < 5; i++) if (!strcmp(level, level_names[i])) log_level = i;
     metrics_token = getenv("PLAIN_METRICS_TOKEN");
-    if (pipe(stop_pipe) || fcntl(stop_pipe[1], F_SETFL, O_NONBLOCK) < 0)
+    if (pl_socket_startup())
+        pl_fail_kind("site", "I couldn't start the site's socket transport.");
+    if (pl_accept_stop_setup()) {
+        pl_socket_cleanup();
         pl_fail_kind("site", "I couldn't set up the site's shutdown signal.");
-    fcntl(stop_pipe[0], F_SETFD, FD_CLOEXEC);
-    fcntl(stop_pipe[1], F_SETFD, FD_CLOEXEC);
-    struct sigaction stop = {0};
-    stop.sa_handler = stop_accepting;
-    sigemptyset(&stop.sa_mask);
-    sigaction(SIGTERM, &stop, NULL);
-    sigaction(SIGINT, &stop, NULL);
+    }
     const char *p = getenv("PORT"), *e = getenv("PLAIN_WEB_EXIT_AFTER");
     left = e ? atoi(e) : 0;
     loopback_only = left > 0;
@@ -1114,11 +1102,7 @@ static void *receive_request(void *arg) {
 }
 
 static void accept_loop(void) {
-    struct pollfd ready[] = {{stop_pipe[0], POLLIN, 0}, {server, POLLIN, 0}};
-    for (;;) {
-        int n = poll(ready, 2, -1);
-        if (n < 0 && errno == EINTR) continue;
-        if (n < 0 || ready[0].revents || !(ready[1].revents & POLLIN)) break;
+    while (pl_accept_wait(server) > 0) {
         struct sockaddr_in addr;
         pl_socket fd = pl_socket_accept(server, &addr);
         if (fd == PL_SOCKET_INVALID) continue;
@@ -2145,7 +2129,7 @@ static void *rule_thread(void *file) {
         respond();
         pthread_mutex_unlock(&visitor_locks[rq->stripe]);
         pthread_mutex_lock(&mu);
-        if (left > 0 && --left == 0) stop_accepting(0);
+        if (left > 0 && --left == 0) pl_accept_request_stop();
         pthread_mutex_unlock(&mu);
     }
     GC_FREE(rq);

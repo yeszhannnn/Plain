@@ -1,4 +1,4 @@
-/* TCP transport for the web runtime. No TLS or process/signal handling. */
+/* TCP transport for the web runtime. No TLS or subprocess handling. */
 #ifndef PLAIN_WEB_SOCKET_PORT_H
 #define PLAIN_WEB_SOCKET_PORT_H
 #include <stddef.h>
@@ -14,6 +14,7 @@ typedef SOCKET pl_socket;
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -124,6 +125,10 @@ static inline pl_socket pl_socket_listener(unsigned short port, int loopback,
     addr.sin_port = htons(port);
     addr.sin_addr.s_addr = htonl(loopback ? INADDR_LOOPBACK : INADDR_ANY);
     if (bind(fd, (struct sockaddr *)&addr, sizeof addr) || listen(fd, 64)) goto fail;
+#ifdef _WIN32
+    /* An abort between readiness and accept must not block shutdown. */
+    if (pl_socket_nonblocking(fd, 1)) goto fail;
+#endif
     socklen_t len = sizeof addr;
     if (getsockname(fd, (struct sockaddr *)&addr, &len)) goto fail;
     *actual_port = ntohs(addr.sin_port);
@@ -138,6 +143,13 @@ static inline pl_socket pl_socket_accept(pl_socket server, struct sockaddr_in *a
     pl_socket fd = accept(server, (struct sockaddr *)addr, &len);
     if (fd == PL_SOCKET_INVALID) return fd;
 #ifdef _WIN32
+    /* Windows accept inherits listener mode, HTTP requests expect blocking. */
+    if (pl_socket_nonblocking(fd, 0)) {
+        int saved = WSAGetLastError();
+        pl_socket_close(fd);
+        WSASetLastError(saved);
+        return PL_SOCKET_INVALID;
+    }
     if (!SetHandleInformation((HANDLE)fd, HANDLE_FLAG_INHERIT, 0)) {
         pl_socket_close(fd);
         WSASetLastError(WSAEACCES);
@@ -201,4 +213,81 @@ static inline int pl_socket_wait(pl_socket fd, int write_ready, int timeout_ms,
     *events = pollfd.revents;
     return result;
 }
+/* Process-lifetime accept wakeup. On POSIX a signal handler writes only to a
+ * nonblocking pipe; Windows console control handlers set a flag instead.
+ * The latter intentionally handles only Ctrl+C and Ctrl+Break: Windows may
+ * terminate a process during console close/logoff without allowing a drain. */
+#ifdef _WIN32
+static volatile LONG pl_accept_stopping;
+static inline void pl_accept_request_stop(void) {
+    InterlockedExchange(&pl_accept_stopping, 1);
+}
+static BOOL WINAPI pl_accept_console_stop(DWORD event) {
+    if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT) return FALSE;
+    pl_accept_request_stop();
+    return TRUE;
+}
+static inline int pl_accept_stop_setup(void) {
+    return SetConsoleCtrlHandler(pl_accept_console_stop, TRUE) ? 0 : -1;
+}
+static inline int pl_accept_wait(pl_socket listener) {
+    for (;;) {
+        if (InterlockedCompareExchange(&pl_accept_stopping, 0, 0)) return 0;
+        short events;
+        int n = pl_socket_wait(listener, 0, 50, &events);
+        if (InterlockedCompareExchange(&pl_accept_stopping, 0, 0)) return 0;
+        if (n < 0 && pl_socket_last_error() == PL_SOCKET_INTERRUPTED) continue;
+        if (n == 0) continue;
+        return n > 0 && (events & POLLIN) ? 1 : -1;
+    }
+}
+#else
+static int pl_accept_stop_pipe[2];
+static inline void pl_accept_request_stop(void) {
+    int saved = errno;
+    ssize_t ignored = write(pl_accept_stop_pipe[1], "x", 1);
+    (void)ignored;
+    errno = saved;
+}
+static void pl_accept_signal_stop(int signum) {
+    (void)signum;
+    pl_accept_request_stop();
+}
+static inline int pl_accept_stop_setup(void) {
+    if (pipe(pl_accept_stop_pipe)) return -1;
+    if (fcntl(pl_accept_stop_pipe[1], F_SETFL, O_NONBLOCK) < 0 ||
+        fcntl(pl_accept_stop_pipe[0], F_SETFD, FD_CLOEXEC) < 0 ||
+        fcntl(pl_accept_stop_pipe[1], F_SETFD, FD_CLOEXEC) < 0) {
+        int saved = errno;
+        close(pl_accept_stop_pipe[0]);
+        close(pl_accept_stop_pipe[1]);
+        errno = saved;
+        return -1;
+    }
+    struct sigaction stop = {0};
+    stop.sa_handler = pl_accept_signal_stop;
+    sigemptyset(&stop.sa_mask);
+    if (sigaction(SIGTERM, &stop, NULL)) {
+        int saved = errno;
+        close(pl_accept_stop_pipe[0]);
+        close(pl_accept_stop_pipe[1]);
+        errno = saved;
+        return -1;
+    }
+    /* Once a handler is installed the pipe must remain valid for the life
+       of the process, even on fatal failure to install the second handler. */
+    if (sigaction(SIGINT, &stop, NULL)) return -1;
+    return 0;
+}
+static inline int pl_accept_wait(pl_socket listener) {
+    struct pollfd ready[] = {{pl_accept_stop_pipe[0], POLLIN, 0}, {listener, POLLIN, 0}};
+    for (;;) {
+        int n = poll(ready, 2, -1);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return -1;
+        if (ready[0].revents) return 0;
+        return ready[1].revents & POLLIN ? 1 : -1;
+    }
+}
+#endif
 #endif
