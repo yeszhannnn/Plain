@@ -1551,11 +1551,11 @@ static void start_pings(void) {
 /* GET /events: the connection stays open and hears the changes */
 static void live_watch(void) {
     char head[320];
+    int64_t told = __atomic_load_n(&live_version, __ATOMIC_SEQ_CST);
     snprintf(head, sizeof head,
              "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nX-Accel-Buffering: no\r\n"
              "%s\r\nretry: 2000\n\ndata: %lld\n\n",
-             rq->ssl ? "Strict-Transport-Security: max-age=31536000\r\n" : "",
-             (long long)__atomic_load_n(&live_version, __ATOMIC_SEQ_CST));
+             rq->ssl ? "Strict-Transport-Security: max-age=31536000\r\n" : "", (long long)told);
     send_all(client, rq->ssl, head, strlen(head));
     /* Streaming owns the socket exclusively after the initial blocking response.
        Never publish a watcher that could block while live_send holds mu. */
@@ -1573,6 +1573,12 @@ static void live_watch(void) {
         watchers = realloc(watchers, (size_t)watchers_room * sizeof *watchers);
     }
     watchers[nwatchers++] = (Watcher){client, rq->ssl};
+    int64_t now = __atomic_load_n(&live_version, __ATOMIC_SEQ_CST);
+    if (now != told) {          /* a change since the answer began was told before this page was among the watchers */
+        int n = snprintf(head, sizeof head, "data: %lld\n\n", (long long)now);
+        if (rq->ssl) pl_tls.write(rq->ssl, head, n);
+        else pl_socket_send(client, head, (size_t)n);
+    }
     pthread_mutex_unlock(&mu);
     client = PL_SOCKET_INVALID;
     handled = 1;
