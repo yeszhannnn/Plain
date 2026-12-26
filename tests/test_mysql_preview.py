@@ -55,6 +55,61 @@ class MySQLPreviewControls(unittest.TestCase):
         self.assertEqual(mysql_preview.cell(Decimal("1234567890123456.1234567890")),
                          "1234567890123456.1234567890")
 
+    def test_prepared_cursor_does_not_report_missing_bindings_as_success(self):
+        # Exercise the real pinned Connector/Python prepared cursor. The
+        # prepare/reset/execute calls below are deterministic metadata-only
+        # fixtures, never a server or actual SQL execution.
+        try:
+            import mysql.connector as connector
+            from mysql.connector.connection import MySQLConnection
+            from mysql.connector.cursor import MySQLCursorPrepared
+        except ImportError:
+            self.skipTest("Official Connector/Python unavailable")
+        def run(required, parameters, *, result_set=False):
+            conn=MySQLConnection()
+            cursor=MySQLCursorPrepared(conn)
+            metadata={"statement_id":1,"num_params":required,
+                      "parameters":[("parameter",3,None,None,None,None,1,0,63)]*required,"columns":[]}
+            ok={"affected_rows":0,"insert_id":0,"warning_count":0,"status_flag":2}
+            eof={"warning_count":0,"status_flag":2}
+            columns=[("note",253,None,None,None,None,1,0,255)]
+            result=(1,columns,eof) if result_set else ok
+            with patch.dict(os.environ,{"PLAIN_MYSQL_PREVIEW":"1"},clear=True), \
+                 patch.object(mysql_preview,"configuration",return_value={}), \
+                 patch.object(connector,"connect",return_value=conn), \
+                 patch.object(conn,"cursor",return_value=cursor), \
+                 patch.object(conn,"cmd_stmt_prepare",return_value=metadata), \
+                 patch.object(conn,"cmd_stmt_reset"), \
+                 patch.object(conn,"cmd_stmt_close") as close, \
+                 patch.object(conn,"get_row",side_effect=[(("Delivery café 📦",),None),(None,eof)]) as fetch, \
+                 patch.object(conn,"cmd_stmt_execute",return_value=result) as execute:
+                sql="select note from example" if result_set else ("insert into example values (?)" if required else "delete from example")
+                try:
+                    if required and not parameters:
+                        with self.assertRaisesRegex(mysql_preview.Error,"Incorrect number of MySQL parameters"):
+                            mysql_preview.query("mysql:///example",sql,parameters)
+                        execute.assert_not_called()
+                        fetch.assert_not_called()
+                    else:
+                        expected='[{"note": "Delivery café 📦"}]' if result_set else "[]"
+                        self.assertEqual(mysql_preview.query("mysql:///example",sql,parameters),expected)
+                        execute.assert_called_once()
+                        if result_set:
+                            self.assertEqual(fetch.call_count,2)
+                        else:
+                            fetch.assert_not_called()
+                finally:
+                    self.assertEqual(close.call_count,1)
+        # Required bind omitted: Connector/Python returns before executing.
+        run(1,())
+        # Legitimate completed no-result statements (including zero affected
+        # rows) must still return [].
+        run(0,())
+        run(1,(7,))
+        # A valid result set initially has rowcount -1, but columns are
+        # present; it must still be fetched normally.
+        run(0,(),result_set=True)
+
     def test_configuration_does_not_permit_transport_fallback(self):
         with patch.dict(os.environ,{},clear=True):
             with self.assertRaisesRegex(mysql_preview.Error,"Configure one MySQL host"):

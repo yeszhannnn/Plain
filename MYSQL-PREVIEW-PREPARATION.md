@@ -15,7 +15,12 @@ mode. Both frontends fingerprint the opt-in mode and header bytes, snapshot
 them into the runtime cache, and compile the native adapter with that
 snapshot. Missing or incompatible headers fail the build. The Python
 reference interpreter uses optional official MySQL Connector/Python 9.5
-with a prepared cursor in the same opt-in mode.
+with a prepared cursor in the same opt-in mode. An omitted required binding
+is a database error, not a successful non-result statement. The reference
+checks the fresh prepared cursor for the Connector/Python early-return
+case (no columns, unknown affected-row count and an empty binding tuple).
+A completed statement affecting zero rows and a result set with an
+initial unknown row count are not rejected by this check.
 
 For future authorized execution, provide the connection configuration
 as environment variables (never as a URI password). Select exactly one

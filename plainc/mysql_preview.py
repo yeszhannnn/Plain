@@ -106,8 +106,16 @@ def query(db, sql, parameters):
             raise failure("Could not connect to MySQL") from None
         try:
             cursor = conn.cursor(prepared=True)
-            cursor.execute(sql, tuple(parameters))
+            bound = tuple(parameters)
+            cursor.execute(sql, bound)
             if not cursor.with_rows:
+                # Connector/Python's prepared cursor returns early (without
+                # executing) when the server requires bindings but the tuple
+                # is empty. On a fresh cursor that boundary is rowcount -1
+                # with no result columns. A completed non-result statement
+                # has a nonnegative affected-row count, including zero.
+                if not bound and cursor.rowcount == -1:
+                    raise failure("Incorrect number of MySQL parameters")
                 return "[]"
             cols = tuple(c[0] for c in cursor.description)
             out = []
