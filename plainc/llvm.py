@@ -16,7 +16,7 @@ from .core import (AddTo, Ask, Assign, Bin, Break, Builtin, Call, CallStmt, Cmp,
                    RemoveValue, Repeat, Reply, Return, Reverse, Slice, Sort, Text, BoolLit, Truth, Var, While, WriteFile,
                    english, is_bot, walk_stmts, New, Field, Nothing, Try, Fail, ErrorText, Comprehension, BestBy,
                    FromJson, Eval, Lambda, Apply, lambdas_in, IsKind, Parallel, walk_expr, stmt_exprs, ToMoney,
-                   Foreign, foreign_in, spec_phrase, Background, Await, english, stored_lists, is_as_one, as_one_names, rule_temporaries, rule_kinds, is_job, job_timing)
+                   Foreign, foreign_in, spec_phrase, Background, Await, english, stored_lists, is_as_one, as_one_names, rule_temporaries, rule_kinds, rule_body, is_job, job_timing)
 from fractions import Fraction
 from decimal import Decimal
 from .errors import EngError
@@ -860,6 +860,16 @@ class Gen:
         f = self.f
         n = e.name
         ts = [self.T(a) for a in e.args]
+        if n == "db_keep" and not self._test_notes:
+            where = ", ".join(f"ptr {self.expr(a, True)}" for a in e.args[:2])
+            due = self.truthy("pl_db_due", where)
+            changed, same = f.label("keep"), f.label("kept")
+            f.term(f"br i1 {due}, label %{changed}, label %{same}")
+            f.start(changed)
+            self.call("i64", "pl_db_keep", f"{where}, ptr {self.expr(e.args[2], True)}")
+            f.term(f"br label %{same}")
+            f.start(same)
+            return "0"
         vs = [self.expr(a, n != "length") for a in e.args]
         a, at = (vs[0], ts[0]) if vs else (None, None)
         if n in ("link_nonce", "link_digest", "link_stage", "account_link_origin"):
@@ -1067,6 +1077,10 @@ class Gen:
             return self.call("i64", "pl_raise_record", f"ptr {a}, ptr {vs[1]}")
         if n == "catch_record":
             return self.call("ptr", "pl_catch_record", f"i32 {self.types.kinds.by_name[e.args[0].value].id}")
+        if n == "fail_on":
+            self.cdecls["pl_fail_on"] = "declare void @pl_fail_on()"
+            self.call("void", "pl_fail_on")
+            return "0"
         if n == "error_kind":
             return self.call("ptr", "pl_error_kind")
         if n == "mfa_refresh":
@@ -1150,11 +1164,9 @@ class Gen:
                 return self.call("ptr", "pl_test_notes_rows", "")
             return self.call("ptr", "pl_db_rows", f"ptr {vs[0]}, ptr {vs[1]}")
         if n == "db_keep":
-            if self._test_notes:
-                if not all(type(a) is Text for a in e.args[:2]) or [a.value for a in e.args[:2]] != ["notes.db", "notes"]:
-                    raise ValueError("unattested notes fixture")
-                return self.call("i64", "pl_test_notes_keep", f"ptr {vs[2]}")
-            return self.call("i64", "pl_db_keep", f"ptr {vs[0]}, ptr {vs[1]}, ptr {vs[2]}")
+            if not all(type(a) is Text for a in e.args[:2]) or [a.value for a in e.args[:2]] != ["notes.db", "notes"]:
+                raise ValueError("unattested notes fixture")
+            return self.call("i64", "pl_test_notes_keep", f"ptr {vs[2]}")
         if n == "db_keep_pair":
             self.cdecls["pl_db_keep_pair"] = "declare void @pl_db_keep_pair(ptr, ptr, ptr, ptr, ptr)"
             return self.call("void", "pl_db_keep_pair", ", ".join(f"ptr {v}" for v in vs))
@@ -1989,7 +2001,7 @@ class Gen:
             f.term(f"br i1 {c}, label %{body}, label %{nxt}")
             f.start(body)
             self.call("void", "pl_rules_lock", f"i32 {kind}")
-            self.block(h.body)
+            self.block(rule_body(h, kind))
             f.term("ret void")
             f.start(nxt)
         f.term("ret void")

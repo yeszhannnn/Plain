@@ -700,6 +700,7 @@ const BUILTIN_FORMS: &[(&str, &str)] = &[
     ("web_signature", "the signature in {0} is valid with {1}"),
     ("arguments", "the arguments"),
     ("error_kind", "the error kind"),
+    ("fail_on", "the error goes on"),
     ("file_text", "the file {0}"),
     ("file_exists", "the file {0} exists"),
     ("is_number", "{0} is a number"),
@@ -1236,6 +1237,19 @@ pub fn stmt_exprs(s: &Stmt) -> Vec<E> {
     }
 }
 
+/// A rule's sentences without the undoing around them (a unique index of a kept list), when the rule changes
+/// nothing that visitors share.
+pub fn rule_body(body: Vec<S>, kind: i32) -> Vec<S> {
+    if let [only] = &body[..] {
+        if let St::Try { body: inner, handler } = &only.k {
+            let indexed = handler.borrow().as_ref().is_some_and(|h| matches!(&h[..], [undo]
+                if matches!(&undo.k, St::Eval(e) if matches!(&e.k, Ex::Builtin(n, _) if n == "indexed_undo"))));
+            if kind < 2 && indexed { return inner.borrow().clone(); }
+        }
+    }
+    body
+}
+
 /// do the following as one change: a Try whose handler undoes what its body changed and fails again.
 pub fn is_as_one(s: &Stmt) -> bool {
     if let St::Try { handler, .. } = &s.k {
@@ -1571,7 +1585,7 @@ pub fn rule_kinds(prog: &[S], temps: &[String]) -> Vec<i32> {
                     }
                     Ex::Apply { .. } => k = k.max(self.func_kind(None)),
                     Ex::Foreign { .. } => k = 2,
-                    Ex::Builtin(n, _) if n == "run" || n == "run_output" || n == "indexed_undo" => k = 2,
+                    Ex::Builtin(n, _) if n == "run" || n == "run_output" => k = 2,
                     Ex::Builtin(n, _) if n == "new_visit" => k = k.max(1),
                     _ => {}
                 }

@@ -661,6 +661,7 @@ BUILTIN_FORMS = {
     "web_signature": "the signature in {0} is valid with {1}",
     "arguments": "the arguments",
     "error_kind": "the error kind",
+    "fail_on": "the error goes on",
     "file_text": "the file {0}",
     "file_exists": "the file {0} exists",
     "is_number": "{0} is a number",
@@ -1184,7 +1185,7 @@ def rule_kinds(prog, temps):
                     k = max(k, func_kind(None))
                 elif isinstance(x, Foreign):
                     k = 2
-                elif isinstance(x, Builtin) and x.name in ("run", "run_output", "indexed_undo"):
+                elif isinstance(x, Builtin) and x.name in ("run", "run_output"):
                     k = 2
                 elif isinstance(x, Builtin) and x.name == "new_visit":
                     k = max(k, 1)
@@ -1238,6 +1239,15 @@ def rule_kinds(prog, temps):
         own = lambda v: v.scope == "global" and v.name in temps
         kinds.append(body_kind(h.body, own, fresh(h.body, temps)))
     return kinds
+
+
+def rule_body(rule, kind):
+    """A rule's sentences without the undoing around them (a unique index of a kept list: app.keep_stored), when the
+    rule changes nothing that visitors share."""
+    body = rule.body
+    if kind < 2 and len(body) == 1 and is_as_one(body[0]) and body[0].handler[0].expr.name == "indexed_undo":
+        return body[0].body
+    return body
 
 
 def foreign_in(prog):

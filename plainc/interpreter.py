@@ -24,7 +24,7 @@ from .core import (AddTo, Ask, Assign, Bin, Break, Builtin, Call, CallStmt, Cmp,
                    english, New, Field, Nothing, Try, Fail, ErrorText, Comprehension, BestBy, FromJson, Eval,
                    Lambda, Apply, IsKind, Parallel, ToMoney, Foreign, PY_RUNNER, spec_phrase, Background,
                    Await, stored_lists, is_as_one, as_one_names, rule_temporaries, is_job, job_timing, job_first_run,
-                   rule_kinds)
+                   rule_kinds, rule_body)
 from .local_trace import current_trace, trace_span
 from .errors import EngError
 from . import values
@@ -243,6 +243,7 @@ class Interpreter:
         self.line, self.file = 0, ""
         self.globals = {name: zero(t) for name, _, t in types.variables("global")}
         self.kept = {}
+        self.kept_unique = {}
         self.stored = stored_lists(prog)
         if any(isinstance(s, Handler) and isinstance(s.cond, Builtin) and s.cond.name == "web_is" for s in prog):
             self.stored = set(self.stored) | set(rule_temporaries(prog))     # each request's own: not kept between runs
@@ -861,6 +862,8 @@ class Interpreter:
             if not self.is_a(err.payload, a):
                 raise
             return err.payload
+        if n == "fail_on":
+            raise self.caught
         if n == "error_kind":
             return self.error_kind
         if n == "web_is":
@@ -1461,7 +1464,7 @@ class Interpreter:
             try:
                 self.run_block(s.body)
             except EngError as err:
-                self.error, self.error_kind = err.message, err.kind
+                self.error, self.error_kind, self.caught = err.message, err.kind, err
                 self.run_block(s.handler or [])
         elif isinstance(s, Eval):
             self.ev(s.expr)
@@ -1688,11 +1691,23 @@ class Interpreter:
                 elif existing[0] != sql:
                     raise sqlite3.OperationalError("A declared index name is already used by a different schema")
             con.execute("COMMIT")
+            if any(name.startswith("plain_u_") for name, _ in indexes):
+                self.kept_unique[file, table] = columns
             return 0
         except sqlite3.Error as err:
             self.fail_as("database", f"The database said: {err}.")
         finally:
             con.close()
+
+    def kept_refused(self, err):
+        """A row that repeats a value of a unique index is a visitor's mistake, not the database's: say which fields."""
+        start = "UNIQUE constraint failed: "
+        text = str(err)
+        if text.startswith(start) and not text.startswith(start + "index "):
+            names = [column.partition(".")[2].replace("_", " ") for column in text[len(start):].split(", ")]
+            said = " and ".join([", ".join(names[:-1])] * (len(names) > 1) + names[-1:])
+            self.fail_as("unique", f"This {said} " + ("are already in use together." if len(names) > 1 else "is already in use."))
+        self.fail_as("database", f"The database said: {err}.")
 
     def db_rows(self, file, table):
         with trace_span("db.load"):
@@ -1808,6 +1823,18 @@ class Interpreter:
             from .db_migrations import apply_columns
             apply_columns(con, table, additions)
             out = rows[:pre]
+            unique = self.kept_unique.get((file, table))
+            if unique:
+                # Rows change one after another, but the list changed at once: two things may have exchanged their
+                # codes. Values of a unique index that change are taken away first.
+                for i in range(both, olds):
+                    write_row(f"DELETE FROM {q(table)} WHERE _id = ?", (rows[pre + i][0],))
+                fold = {name.translate(lower_ascii) for name in unique}
+                part = lambda x: [(k, v) for k, v in values(x) if k.translate(lower_ascii) in fold]
+                for i in range(both if olds > 1 else 0):
+                    if part(rows[pre + i][2]) != part(items[pre + i]):
+                        write_row(f"UPDATE {q(table)} SET " + ", ".join(f"{q(k)} = NULL" for k in unique) + " WHERE _id = ?",
+                                  (rows[pre + i][0],))
             for i in range(both):                    # changed in place
                 r = rows[pre + i]
                 vs = values(items[pre + i])
@@ -1815,7 +1842,7 @@ class Interpreter:
                     write_row(f"UPDATE {q(table)} SET " + ", ".join(f"{q(k)} = ?" for k, _ in vs) + " WHERE _id = ?",
                                 [v for _, v in vs] + [r[0]])
                 out.append([r[0], r[1], items[pre + i]])
-            for i in range(both, olds):              # taken out
+            for i in range(both, both if unique else olds):    # taken out
                 write_row(f"DELETE FROM {q(table)} WHERE _id = ?", (rows[pre + i][0],))
             before = out[-1][1] if out else 0
             after = rows[n - post][1] if post else None
@@ -1830,7 +1857,7 @@ class Interpreter:
             if owns_connection:
                 con.execute("COMMIT")
         except sqlite3.Error as err:
-            self.fail_as("database", f"The database said: {err}.")
+            self.kept_refused(err)
         finally:
             if owns_connection:
                 con.close()
@@ -2204,7 +2231,7 @@ class Interpreter:
                 if self.ev(h.cond):
                     self.ctx["rule_line"] = h.line
                     self.ctx["shared_post"] = kind == 2 and method == "POST"
-                    self.run_block(h.body)
+                    self.run_block(rule_body(h, kind))
                     break
             else:
                 app = getattr(self, "app_name", "") or \
@@ -2218,8 +2245,9 @@ class Interpreter:
                     return 200, headers + [("Content-Type", "image/svg+xml")], app_icon(app)
                 return 404, headers + [("Content-Type", "text/plain; charset=utf-8")], "Not found"
         except EngError as err:
-            if err.kind in ("form", "upload"):
-                return 400, headers + [("Content-Type", "text/plain; charset=utf-8")], err.message
+            if err.kind in ("form", "upload", "unique"):
+                return 409 if err.kind == "unique" else 400, headers + [("Content-Type", "text/plain; charset=utf-8")], \
+                    err.message
             print(err.report(), file=sys.stderr, flush=True)
             return 500, headers + [("Content-Type", "text/plain; charset=utf-8")], \
                 f"Something went wrong: {err.message}"

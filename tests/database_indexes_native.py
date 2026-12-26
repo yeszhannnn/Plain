@@ -61,12 +61,8 @@ def serve(exe, cwd):
 def tap(port, organization):
     v = Visitor(port)
     v.open("/orders")
-    try:
-        v.open("/tap/add-" + organization.lower(), {"_back": "/orders"})
-        return "accepted"
-    except ValueError as e:
-        assert "HTTP 500" in str(e), e
-        return "rejected"
+    page = v.open("/tap/add-" + organization.lower(), {"_back": "/orders"})
+    return "rejected" if "This organization and number are already in use together." in page else "accepted"
 
 
 def read(port):
@@ -243,7 +239,7 @@ def exercise(exe, work):
         assert read(port) == '[{"organization":"A","number":7}]\n'
         assert tap(port, "B") == "accepted"
         assert read(port) == EXPECTED
-    assert any("UNIQUE constraint failed: orders.organization, orders.number" in line for line in lines), lines
+    assert not any("UNIQUE" in line for line in lines), lines
     want = [(False, [("number",)]), (True, [("organization",), ("number",)])], [("A", 7), ("B", 7)]
     assert schema(fresh) == want
     indexed_query_plan(fresh)

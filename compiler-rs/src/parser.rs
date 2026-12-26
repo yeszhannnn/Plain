@@ -7268,7 +7268,7 @@ impl<'a> Parser<'a> {
             if let Some(node) = taps.iter().chain(starts.iter()).next() {
                 return Err(fail("An app needs at least one screen: on the \"Home\" screen ... that's all.".into(), node));
             }
-            return self.keep_stored(root, &stored, &indexes);
+            return self.keep_stored(root, &stored, &indexes, &HashMap::new());
         }
         if starts.len() > 1 {
             return Err(fail("\"When someone opens the app\" is written twice: keep one.".into(), &starts[1]));
@@ -8396,6 +8396,16 @@ impl<'a> Parser<'a> {
             }
             at(St::Assign { target: v.clone(), expr: got() }, s)
         };
+        // After a change that a unique index refused: the boxes as they were typed, and why it was refused.
+        let refill = |p: &mut Parser, boxes: &[Input], s: &S| -> Vec<S> {
+            let mut kept: Vec<S> = boxes.iter().filter(|b| b.0 != "file box" && b.0 != "password box")
+                .map(|(kind, v, field, rules, _)| fill(kind, v, field, rules, s)).collect();
+            let popup = p.app_var("__popup", "their popup");
+            kept.push(at(St::Assign { target: popup, expr: ex(Ex::ErrorText) }, s));
+            kept
+        };
+        let protect_unique = unique_indexes(&indexes);
+        let mut refused: HashMap<*const Stmt, Vec<S>> = HashMap::new();
         let home_path = names[&home_name].clone();
         let mut all_taps: Vec<(S, Option<String>)> = Vec::new();
         for name in live_choices.keys() {
@@ -8581,6 +8591,14 @@ impl<'a> Parser<'a> {
                 let route = if stage.is_some() { format!("/repeat-choice/{}/{{__row}}", app_slug(sc)) }
                     else { format!("/tap/{}{}", app_slug(&label), if parent.is_some() { "/{__row}" } else { "" }) };
                 made.push(at(St::Handler { cond: builtin("web_is", vec![text("POST"), text(&route)]), body: RefCell::new(all) }, s));
+                if protect_unique && stage.is_none() && !strict && parent.is_none() && !live_choices.contains_key(sc) {
+                    let back = || builtin("form_value", vec![text("_back")]); // the rule found the thing by this address
+                    let editing = self.app_var(&format!("__editing {}", app_slug(sc)), &format!("their changes on {sc}"));
+                    let mut again = vec![at(St::Eval(builtin("redirect", vec![back()])), s),
+                                         at(St::Assign { target: editing, expr: back() }, s)];
+                    again.extend(refill(self, &inputs.get(sc).cloned().unwrap_or_default(), s));
+                    refused.insert(Rc::as_ptr(made.last().unwrap()), again);
+                }
                 continue;
             }
             let mut first: Vec<S> = Vec::new();
@@ -8639,6 +8657,19 @@ impl<'a> Parser<'a> {
             let mut all = first;
             all.extend(b);
             made.push(at(St::Handler { cond: builtin("web_is", vec![text("POST"), text(&format!("/tap/{}", app_slug(&label)))]), body: RefCell::new(all) }, s));
+            if protect_unique {
+                let mut again: Vec<S> = Vec::new();
+                for sc in &wher {
+                    let go = at(St::Eval(builtin("redirect", vec![text(&names[sc])])), s);
+                    let mut stmts = vec![go.clone()];
+                    stmts.extend(refill(self, &inputs.get(sc).cloned().unwrap_or_default(), s));
+                    if wher.len() == 1 { again = stmts; break; }
+                    if again.is_empty() { again.push(go); }
+                    again.push(at(St::If { cond: cmp("==", builtin("form_value", vec![text("_back")]), text(&names[sc])),
+                        then: body(stmts), else_: RefCell::new(None) }, s));
+                }
+                refused.insert(Rc::as_ptr(made.last().unwrap()), again);
+            }
         }
         if account_roles.is_some() {
             // A screen or tap of an app with accounts: the visitor's account first, then whether they may open or tap
@@ -8712,7 +8743,7 @@ impl<'a> Parser<'a> {
         }
         out.extend(made);
         out.push(home);
-        let mut out = self.keep_stored(out, &stored, &indexes)?;
+        let mut out = self.keep_stored(out, &stored, &indexes, &refused)?;
         for (version, source) in &versions {
             let prefix = format!("/api/{version}");
             let child = format!("{prefix}/");
@@ -9084,14 +9115,15 @@ impl<'a> Parser<'a> {
     }
 
     fn keep_stored(&mut self, out: Vec<S>, stored: &[(E, String, Kind, S)],
-                   indexes: &IndexMap<String, IndexMap<(bool, Vec<String>), S>>) -> Res<Vec<S>> {
+                   indexes: &IndexMap<String, IndexMap<(bool, Vec<String>), S>>,
+                   refused: &HashMap<*const Stmt, Vec<S>>) -> Res<Vec<S>> {
         if stored.is_empty() {
             return Ok(out);
         }
         Self::lower_atomic_kept(&out,stored)?;
         let mut loads = Vec::new();
         let mut keeps = Vec::new();
-        let protect_unique = indexes.values().any(|defs| defs.keys().any(|(unique, _)| *unique));
+        let protect_unique = unique_indexes(indexes);
         for (v, file, kind, s) in stored {
             let at = |k: St| -> S { Rc::new(Stmt { line: s.line, file: s.file.clone(), authored_if: None, k }) };
             let name = match &v.k {
@@ -9168,11 +9200,25 @@ impl<'a> Parser<'a> {
                         body: RefCell::new(stmts),
                         handler: RefCell::new(Some(vec![undo])),
                     })];
+                    if let Some(again) = refused.get(&Rc::as_ptr(s)) {
+                        // A value someone else already has: the visitor's screen again, with what was typed.
+                        let other = at(St::Eval(builtin("fail_on", vec![])));
+                        let choice = at(St::If { cond: cmp("==", builtin("error_kind", vec![]), text("unique")),
+                            then: RefCell::new(again.clone()), else_: RefCell::new(Some(vec![other])) });
+                        let kept = std::mem::take(&mut *body.borrow_mut());
+                        *body.borrow_mut() = vec![at(St::Try {
+                            body: RefCell::new(kept), handler: RefCell::new(Some(vec![choice])),
+                        })];
+                    }
                 }
             }
         }
         Ok(res)
     }
+}
+
+fn unique_indexes(indexes: &IndexMap<String, IndexMap<(bool, Vec<String>), S>>) -> bool {
+    indexes.values().any(|defs| defs.keys().any(|(unique, _)| *unique))
 }
 
 /// Typed fields of the visible receiver, with physical UTF-16 replacement coordinates.

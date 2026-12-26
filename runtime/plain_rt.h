@@ -51,6 +51,7 @@ const char *pl_trace_context(void);
 void pl_trace_end(PlTrace *span, int error);
 
 extern _Thread_local int pl_line;
+extern long long pl_shared_changes;   /* how many times something began to change what visitors share */
 extern _Thread_local const char *pl_file;
 extern void (*pl_debug_finished)(void), (*pl_debug_failed)(void), (*pl_debug_unwind)(int);
 extern int (*pl_debug_depth)(void);

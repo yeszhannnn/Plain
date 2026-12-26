@@ -253,6 +253,9 @@ typedef struct {
     char *file, *table;
     Row *rows;
     int n, cap;
+    char **unique;          /* the columns of its declared indexes, when one of them is unique */
+    int nunique;
+    long long checked;      /* pl_shared_changes when the rows were last compared with the list, or -1 */
 } Kept;
 
 static Kept *kept;
@@ -267,6 +270,7 @@ static Kept *kept_of(const char *file, const char *table) {
     memset(k, 0, sizeof *k);
     k->file = strdup(file);
     k->table = strdup(table);
+    k->checked = -1;
     return k;
 }
 
@@ -459,15 +463,38 @@ static void writing_discard(Writing *w) {
     }
 }
 
+/* A row that repeats a value of a unique index is a visitor's mistake, not the database's: say which fields.
+ * "UNIQUE constraint failed: parcels.code" becomes "This code is already in use." */
+static int refused_unique(const char *message, char *text, size_t size) {
+    static const char start[] = "UNIQUE constraint failed: ";
+    if (strncmp(message, start, sizeof start - 1)) return 0;
+    const char *p = message + sizeof start - 1;
+    if (!strncmp(p, "index ", 6)) return 0;
+    Buf b = {0};
+    buf_puts(&b, "This ");
+    int n = 0;
+    while (*p) {
+        const char *stop = strstr(p, ", "), *end = stop ? stop : p + strlen(p), *dot = strchr(p, '.');
+        if (n++) buf_puts(&b, stop ? ", " : " and ");
+        for (p = dot && dot < end ? dot + 1 : p; p < end; p++) buf_putc(&b, *p == '_' ? ' ' : *p);
+        if (stop) p += 2;
+    }
+    buf_puts(&b, n > 1 ? " are already in use together." : " is already in use.");
+    snprintf(text, size, "%s", buf_take(&b));
+    return 1;
+}
+
 static _Noreturn void writing_error(Writing *w, const char *message) {
-    char err[1024];
+    char err[1024], refusal[1100];
     snprintf(err, sizeof err, "%s", message);
+    int refused = w->rows && refused_unique(err, refusal, sizeof refusal);
     if (w->st) sqlite3_finalize(w->st);
     if (w->group) {
         WriteGroup *g = w->group;
         if (g->h) sqlite3_close(g->h);
         for (int i=0;i<g->n;i++) writing_discard(&g->writes[i]);
         pthread_mutex_unlock(&kept_lock);
+        if (refused) pl_fail_kind("unique", "%s", refusal);
         pl_fail_kind("database", "The database said: %s.", err);
     }
     cap_rollback(w->h); /* rolls back an uncommitted kept-table write */
@@ -476,6 +503,7 @@ static _Noreturn void writing_error(Writing *w, const char *message) {
 #endif
     writing_discard(w);
     pthread_mutex_unlock(&kept_lock);
+    if (refused) pl_fail_kind("unique", "%s", refusal);
     pl_fail_kind("database", "The database said: %s.", err);
 }
 
@@ -582,12 +610,14 @@ int64_t pl_db_indexes(const char *file, const char *table, const char *plan) {
     w.st = NULL;
     add_columns(&w);
     J *entries = w.index_plan->items[1];
+    int unique = 0;
     for (int i = 0; i < entries->len; i++) {
         J *entry = entries->items[i];
         if (entry->type != J_ARR || entry->len != 2 ||
             entry->items[0]->type != J_STR || entry->items[1]->type != J_STR)
             writing_error(&w, "Invalid declared index plan");
         const char *name = entry->items[0]->s, *ddl = entry->items[1]->s;
+        unique |= !strncmp(name, "plain_u_", 8);
         if (sqlite3_prepare_v2(w.h, "SELECT sql FROM sqlite_master WHERE name = ? COLLATE NOCASE",
                                -1, &w.st, NULL) != SQLITE_OK ||
             sqlite3_bind_text(w.st, 1, name, -1, SQLITE_TRANSIENT) != SQLITE_OK) writing_fail(&w);
@@ -603,6 +633,10 @@ int64_t pl_db_indexes(const char *file, const char *table, const char *plan) {
     }
     writing_run(&w, "COMMIT");
     cap_close(w.h);
+    if (unique && !w.k->unique) {
+        w.k->unique = malloc((size_t)columns->len * sizeof *w.k->unique);
+        for (int i = 0; i < columns->len; i++) w.k->unique[w.k->nunique++] = strdup(columns->items[i]->s);
+    }
     writing_discard(&w);
     pthread_mutex_unlock(&kept_lock);
     return 0;
@@ -818,6 +852,41 @@ static void writing_plan(Writing *w) {
     w->new_middle = m-w->pre-w->post;
 }
 
+static void unique_value(void *ctx, const char *key, J *v, const char *raw, size_t n) {
+    (void)v;
+    Writing *w = ctx;
+    for (int i = 0; i < w->k->nunique; i++)
+        if (same_column(w->k->unique[i], key)) {
+            buf_puts(w->sql, key);
+            buf_putc(w->sql, '=');
+            buf_put(w->sql, raw, n);
+            buf_putc(w->sql, ';');
+        }
+}
+
+/* Rows change one after another, but the list changed at once: two things may have exchanged their codes. Values of
+ * a unique index that change are taken away first, so only the final rows are compared. */
+static void free_unique_values(Writing *w, const Row *row, const char *json) {
+    Buf old = {0}, new = {0}, sql = {0};
+    w->sql = &old;
+    members(row->json, unique_value, w);
+    w->sql = &new;
+    members(json, unique_value, w);
+    if (!strcmp(old.p ? old.p : "", new.p ? new.p : "")) return;
+    buf_puts(&sql, "UPDATE ");
+    quoted(&sql, w->k->table);
+    buf_puts(&sql, " SET ");
+    for (int i = 0; i < w->k->nunique; i++) {
+        if (i) buf_puts(&sql, ", ");
+        quoted(&sql, w->k->unique[i]);
+        buf_puts(&sql, " = NULL");
+    }
+    buf_puts(&sql, " WHERE _id = ?");
+    if (sqlite3_prepare_v2(w->h, buf_take(&sql), -1, &w->st, NULL) != SQLITE_OK ||
+        sqlite3_bind_int64(w->st, 1, row->id) != SQLITE_OK) writing_fail(w);
+    kept_step(w);
+}
+
 static void writing_stage(Writing *w) {
     Kept *k=w->k;
     int n=k->n, m=w->nitems, pre=w->pre, post=w->post;
@@ -845,14 +914,18 @@ static void writing_stage(Writing *w) {
     add_columns(w);
     Row *rows = w->rows = malloc((size_t)(m ? m : 1) * sizeof *rows);
     for (int i = 0; i < pre; i++) rows[i] = k->rows[i];
+    if (k->nunique) {
+        for (int i = both; i < olds; i++) delete_row(w, k->rows[pre + i].id);
+        if (olds > 1)
+            for (int i = 0; i < both; i++) free_unique_values(w, &k->rows[pre + i], items[pre + i]);
+    }
     for (int i = 0; i < both; i++) { /* changed in place */
         Row *r = &k->rows[pre + i];
         update_row(w, r->id, items[pre + i]);
         rows[pre + i] = (Row){r->id, r->order, items[pre + i]};
     }
-    for (int i = both; i < olds; i++) { /* taken out */
-        delete_row(w, k->rows[pre + i].id);
-    }
+    if (!k->nunique)
+        for (int i = both; i < olds; i++) delete_row(w, k->rows[pre + i].id); /* taken out */
     double before = pre + both > 0 ? rows[pre + both - 1].order : 0;
     int has_after = post > 0;
     double after = has_after ? k->rows[n - post].order : 0;
@@ -897,6 +970,7 @@ static int64_t db_keep(const char *file, const char *table, const char *json) {
     if (fresh && k->n == m) { /* just read back: these are the same things */
         for (int i = 0; i < m; i++) k->rows[i].json = items[i];
         free(items);
+        k->checked = pl_shared_changes;
         pthread_mutex_unlock(&kept_lock);
         return 0;
     }
@@ -906,6 +980,7 @@ static int64_t db_keep(const char *file, const char *table, const char *json) {
     if (pre == n && pre == m) {
         for (int i = 0; i < m; i++) free(items[i]);
         free(items);
+        k->checked = pl_shared_changes;
         pthread_mutex_unlock(&kept_lock);
         return 0;
     }
@@ -918,8 +993,19 @@ static int64_t db_keep(const char *file, const char *table, const char *json) {
     cap_close(w.h);
 
     writing_publish(&w);
+    k->checked = pl_shared_changes;
     pthread_mutex_unlock(&kept_lock);
     return 0;
+}
+
+/* Whether the list may differ from its rows: something that may change what visitors share has begun since they were
+ * compared. Pages that only show things don't look through every row. A rule that failed halfway leaves the list due. */
+int32_t pl_db_due(const char *file, const char *table) {
+    if (pg_app_target || pg_selected(nz(file)) || my_selected(nz(file))) return 1;
+    pthread_mutex_lock(&kept_lock);
+    int due = kept_of(nz(file), nz(table))->checked != pl_shared_changes;
+    pthread_mutex_unlock(&kept_lock);
+    return due;
 }
 
 /* Explicit authored pair: one database path, two already-initialized kept tables.

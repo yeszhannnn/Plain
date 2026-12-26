@@ -1212,6 +1212,18 @@ impl<'a> Gen<'a> {
             _ => unreachable!(),
         };
         let ts: Vec<Ty> = args.iter().map(|a| self.ty(a)).collect();
+        if n == "db_keep" && !self.private_fixture {
+            let place = format!("ptr {}, ptr {}", self.expr_s(&args[0], true)?, self.expr_s(&args[1], true)?);
+            let due = self.truthy("pl_db_due", &place);
+            let (changed, same) = (self.label("keep"), self.label("kept"));
+            self.term(format!("br i1 {due}, label %{changed}, label %{same}"));
+            self.start(&changed);
+            let json = self.expr_s(&args[2], true)?;
+            self.call("i64", "pl_db_keep", &format!("{place}, ptr {json}"));
+            self.term(format!("br label %{same}"));
+            self.start(&same);
+            return Ok("0".to_string());
+        }
         let mut vs = Vec::new();
         for a in args {
             vs.push(self.expr_s(a, n != "length")?);
@@ -1475,6 +1487,11 @@ impl<'a> Gen<'a> {
                 let id = self.types.kinds()[name].id.get();
                 self.call("ptr", "pl_catch_record", &format!("i32 {}", id))
             }
+            "fail_on" => {
+                self.cdecls.insert("pl_fail_on".into(), "declare void @pl_fail_on()".into());
+                self.call("void", "pl_fail_on", "");
+                "0".to_string()
+            }
             "error_kind" => self.call("ptr", "pl_error_kind", ""),
             "mfa_refresh" => {
                 self.cdecls.insert("pl_mfa_refresh".into(), "declare i64 @pl_mfa_refresh(i32, i32)".into());
@@ -1568,7 +1585,6 @@ impl<'a> Gen<'a> {
                 self.cdecls.insert("pl_db_keep_pair".into(),"declare void @pl_db_keep_pair(ptr, ptr, ptr, ptr, ptr)".into());
                 self.call("void","pl_db_keep_pair",&vs.iter().map(|v|format!("ptr {v}")).collect::<Vec<_>>().join(", "))
             }
-            "db_keep" => self.call("i64", "pl_db_keep", &format!("ptr {}, ptr {}, ptr {}", vs[0], vs[1], vs[2])),
             "redis_get" | "redis_set" | "redis_delete" => {
                 let symbol = format!("pl_{n}");
                 let sig = ts.iter().map(llt).collect::<Vec<_>>().join(", ");
@@ -2895,7 +2911,7 @@ impl<'a> Gen<'a> {
             self.term(format!("br i1 {}, label %{}, label %{}", c, b, nxt));
             self.start(&b);
             self.call("void", "pl_rules_lock", &format!("i32 {}", kind));
-            self.block(&body)?;
+            self.block(&rule_body(body, kind))?;
             self.term("ret void");
             self.start(&nxt);
         }

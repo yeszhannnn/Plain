@@ -21,7 +21,7 @@ import os
 import re
 
 from .core import (Assign, Bin, Break, Builtin, Call, CallStmt, Cmp, Comprehension, Concat, Dec, Eval, Field, ForEach, FromJson,
-                   ForRange, FuncDef, Handler, If, RemoveKey, RemoveValue, ListLit, Lookup, Logic, Num, Print, Repeat, Reply, Text, Try, Var, While, stmt_exprs, walk_expr,
+                   ErrorText, ForRange, FuncDef, Handler, If, RemoveKey, RemoveValue, ListLit, Lookup, Logic, Num, Print, Repeat, Reply, Text, Try, Var, While, stmt_exprs, walk_expr,
                    walk_stmts)
 from .errors import EngError
 
@@ -1258,6 +1258,15 @@ def lower(root, p):
                     undo.line, undo.file = st.line, st.file
                     wrapped.line, wrapped.file = st.line, st.file
                     st.body = [wrapped]
+                    refused = getattr(st, "refused", None)
+                    if refused:
+                        # A value someone else already has: the visitor's screen again, with what was typed.
+                        other = Eval(Builtin("fail_on", []))
+                        choice = If(Cmp("==", Builtin("error_kind", []), Text("unique")), refused, [other])
+                        shown = Try(st.body, [choice])
+                        for part in (other, choice, shown):
+                            part.line, part.file = st.line, st.file
+                        st.body = [shown]
         return out
 
     for st in walk_stmts(root):
@@ -1947,6 +1956,11 @@ def lower(root, p):
             return at(If(Builtin("is_number", [got]), [at(Assign(v, Builtin(conv, [got])), s)], [at(Assign(v, zero), s)]), s)
         return at(Assign(v, got), s)
 
+    def refill(s, boxes):
+        """After a change that a unique index refused: the boxes as they were typed, and why it was refused."""
+        kept = [fill(kind, v, field, rules, s) for kind, v, field, rules, _ in boxes if kind not in ("file box", "password box")]
+        return kept + [at(Assign(popup(), ErrorText()), s)]
+
     def record_tap(s, label, sc, stage_only=False):
         """A tap on the screen for one thing: find the thing by the address the tap was sent from, keep what was
         typed, check it, change the thing's fields and then do the tap's own work. A tap that removes the thing
@@ -2048,6 +2062,10 @@ def lower(root, p):
         if own:
             made.append(at(Handler(Builtin("web_is", [Text("POST"), Text("/tap/" + slug(label) + ("/{__row}" if own[0] in inline_parent else ""))]),
                                    record_tap(s, label, own[0])), s))
+            if protect_unique and own[0] not in keyed and own[0] not in inline_parent and own[0] not in live_choices:
+                back = lambda: Builtin("form_value", [Text("_back")])        # the rule found the thing by this address
+                made[-1].refused = ([at(Eval(Builtin("redirect", [back()])), s), at(Assign(editing(own[0]), back()), s)]
+                                    + refill(s, inputs.get(own[0], [])))
             continue
         first = [at(Eval(Builtin("redirect", [Text(names[where[0]])])), s)] if len(where) > 1 else []
         checks = False
@@ -2077,6 +2095,11 @@ def lower(root, p):
             first.insert(0, at(Assign(wrong(), Num(0)), s))
             body = [at(If(Cmp("==", wrong(), Num(0)), body), s)]
         made.append(at(Handler(Builtin("web_is", [Text("POST"), Text("/tap/" + slug(label))]), first + body), s))
+        if protect_unique:
+            again = [[at(Eval(Builtin("redirect", [Text(names[sc])])), s)] + refill(s, inputs.get(sc, [])) for sc in where]
+            made[-1].refused = again[0] if len(where) == 1 else again[0][:1] + [
+                at(If(Cmp("==", Builtin("form_value", [Text("_back")]), Text(names[sc])), stmts), s)
+                for sc, stmts in zip(where, again)]
     if app["accounts"] is not None:
         made = [guard(h) for h in made]
     start = Text(names[home_name])

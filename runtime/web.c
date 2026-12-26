@@ -1682,6 +1682,7 @@ void pl_rules_lock(int32_t kind) {
     if (shared_mode()) return; /* the shared request already holds the write lock */
     if (kind == 2 || pl_debug_depth) {
         pthread_rwlock_wrlock(&rules_lock);
+        if (kind == 2) pl_shared_changes++;
     } else pthread_rwlock_rdlock(&rules_lock);
     rq->lock = kind;
     if (kind == 2) ws_revoke(0,1); /* refresh account authority before any shared write */
@@ -2326,6 +2327,7 @@ static void *job_thread(void *arg) {
             rq = NULL;
             return NULL;
         }
+        pl_shared_changes++;
         __atomic_add_fetch(&live_version, 1, __ATOMIC_SEQ_CST);
         jmp_buf *jb = (jmp_buf *)pl_try_push();
         if (setjmp(*jb) == 0) {
@@ -2635,9 +2637,14 @@ void pl_web_error(void) {
         buf_puts(&page, pl_error_text());
         return;
     }
+    page.n = 0;
+    if (!strcmp(pl_error_kind(), "unique")) {
+        status = 409;
+        buf_puts(&page, pl_error_text());
+        return;
+    }
     status = 500;
     fprintf(stderr, "%s, line %d:\n%s\n", pl_file, pl_line, pl_error_text());
-    page.n = 0;
     buf_puts(&page, "Something went wrong: ");
     buf_puts(&page, pl_error_text());
 }

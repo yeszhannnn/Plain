@@ -41,6 +41,7 @@ _Thread_local int pl_line;
 _Thread_local const char *pl_file = "";
 void (*pl_debug_finished)(void), (*pl_debug_failed)(void), (*pl_debug_unwind)(int);
 int (*pl_debug_depth)(void);
+long long pl_shared_changes;
 
 static int g_argc;
 static char **g_argv;
@@ -160,6 +161,13 @@ static void propagate(int64_t *payload, const char *kind, const char *fmt, ...) 
 }
 
 void pl_fail_again(void) { propagate(caught.payload, error_kind, "%s", last_error); }
+
+/* The same, from a sentence of the handler: the error stays where it happened. */
+void pl_fail_on(void) {
+    pl_line = caught.line;
+    pl_file = caught.file;
+    pl_fail_again();
+}
 
 /* "f applied to x" where f was never given a function */
 void pl_no_function(const char *what) { pl_fail_kind("function", "\"%s\" holds no function yet.", what); }
