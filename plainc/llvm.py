@@ -311,6 +311,9 @@ class Gen:
         self.prog = prog
         self.funcs = funcs
         self.types = types
+        self.local_types_by_function = {}
+        for name, func, t in types.variables("local"):
+            self.local_types_by_function.setdefault(func, {})[name] = t
         self.file = file
         self.strings = {}
         self.lbl = 0
@@ -1761,7 +1764,7 @@ class Gen:
         f = self.f = Fn(self, header)
         f.volatile = any(isinstance(x, Try) for x in walk_stmts(sig.body))
         self.sig = sig
-        local_types = {name: t for name, func, t in self.types.variables("local") if func == sig.name}
+        local_types = self.local_types_by_function.get(sig.name, {})
         for name, t in local_types.items():
             f.alloca(f"%l.{san(name)}", llt(t))
         for name, t in zip(sig.params, params):
@@ -1788,7 +1791,7 @@ class Gen:
                   "".join(f", {llt(t)} %p.{san(n)}" for n, t in zip(lam.params, params)) + ")")
         f = self.f = Fn(self, header)
         self.sig = None
-        local_types = {name: t for name, func, t in self.types.variables("local") if func == lam.name}
+        local_types = self.local_types_by_function.get(lam.name, {})
         for name, t in local_types.items():
             f.alloca(f"%l.{san(name)}", llt(t))
         for name, t in zip(lam.params, params):
