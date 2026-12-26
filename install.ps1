@@ -1,5 +1,13 @@
 # Install the native Windows release. Uses the current user's PATH and needs no admin rights.
 $ErrorActionPreference = 'Stop'
+function Get-PlainWindowsArchitecture([string]$ProcessArchitecture, [string]$NativeArchitecture) {
+    $machine = if ($NativeArchitecture) { $NativeArchitecture } else { $ProcessArchitecture }
+    switch ($machine) {
+        'AMD64' { 'x86_64' }
+        'ARM64' { 'aarch64' }
+        default { throw "Unsupported Windows architecture: $machine" }
+    }
+}
 & {
     if ($env:OS -ne 'Windows_NT' -or -not [Environment]::Is64BitOperatingSystem) {
         throw 'This installer needs 64-bit Windows.'
@@ -21,7 +29,8 @@ $ErrorActionPreference = 'Stop'
     $install = [IO.Path]::GetFullPath($install).TrimEnd('\', '/')
     $parent = Split-Path -Parent $install
     if (-not $parent) { throw 'PLAIN_HOME needs to name an installation directory.' }
-    $name = "plain-$version-x86_64-windows"
+    $arch = Get-PlainWindowsArchitecture $env:PROCESSOR_ARCHITECTURE $env:PROCESSOR_ARCHITEW6432
+    $name = "plain-$version-$arch-windows"
     $base = if ($env:PLAIN_DOWNLOAD) { $env:PLAIN_DOWNLOAD.TrimEnd('/') } else { "https://github.com/$repo/releases/download" }
     $url = "$base/$version/$name.tar.gz"
 
@@ -34,9 +43,9 @@ $ErrorActionPreference = 'Stop'
         New-Item -ItemType Directory -Path $work | Out-Null
         $archive = Join-Path $work "$name.tar.gz"
         $checksum = "$archive.sha256"
-        Write-Host "Downloading Plain $version for Windows x64"
+        Write-Host "Downloading Plain $version for Windows $arch"
         & curl.exe -fsSL --proto '=https,file' --proto-redir '=https' --connect-timeout 10 --max-time 180 $url -o $archive
-        if ($LASTEXITCODE -ne 0) { throw "Release $version has no Windows x64 archive available." }
+        if ($LASTEXITCODE -ne 0) { throw "Release $version has no Windows $arch archive available." }
         & curl.exe -fsSL --proto '=https,file' --proto-redir '=https' --connect-timeout 10 --max-time 30 --max-filesize 4096 "$url.sha256" -o $checksum
         if ($LASTEXITCODE -ne 0) { throw 'I could not download the Plain release checksum.' }
         $digest = ((Get-Content -LiteralPath $checksum -TotalCount 1) -split '\s+')[0]

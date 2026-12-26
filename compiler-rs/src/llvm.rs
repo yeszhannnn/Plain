@@ -3661,6 +3661,40 @@ fn platform_ir(ir: &str, target: &str) -> Res<String> {
 
 const WINDOWS_SOURCES: [&str; 10] = ["core.c", "text.c", "list.c", "map.c", "files.c", "json.c", "crypto.c", "pattern.c", "time.c", "jsonpath.c"];
 
+// Cross builds retain the existing x64 default; native Windows ARM64 builds use ARM64.
+fn windows_target_args(windows: bool, host_arch: &str, bundled: bool) -> &'static [&'static str] {
+    match (windows && host_arch == "aarch64", bundled) {
+        (true, true) => &["-target", "aarch64-windows-gnu"],
+        (true, false) => &["--target=aarch64-w64-mingw32"],
+        (false, true) => &["-target", "x86_64-windows-gnu"],
+        (false, false) => &["--target=x86_64-w64-mingw32"],
+    }
+}
+
+fn windows_runtime_key(target: &[&str], gc_path: &str, toolchain: &str, tls: &str) -> String {
+    let parts: Vec<&str> = RUNTIME.iter().flat_map(|(n, s)| [*n, *s])
+        .chain(target.iter().copied()).chain([gc_path, toolchain, tls]).collect();
+    hash(&parts)
+}
+
+#[test]
+fn windows_targets_and_cache_are_architecture_specific() {
+    for arch in ["x86_64", "aarch64"] {
+        for windows in [false, true] {
+            let arm = windows && arch == "aarch64";
+            assert_eq!(windows_target_args(windows, arch, true),
+                if arm { &["-target", "aarch64-windows-gnu"] } else { &["-target", "x86_64-windows-gnu"] });
+            assert_eq!(windows_target_args(windows, arch, false),
+                if arm { &["--target=aarch64-w64-mingw32"] } else { &["--target=x86_64-w64-mingw32"] });
+        }
+    }
+    for bundled in [false, true] {
+        let x64 = windows_target_args(true, "x86_64", bundled);
+        let arm64 = windows_target_args(true, "aarch64", bundled);
+        assert_ne!(windows_runtime_key(x64, "gc", "cc", "tls"), windows_runtime_key(arm64, "gc", "cc", "tls"));
+    }
+}
+
 /// Use the bundled Zig and GC on Windows, or the existing MinGW cross toolchain.
 fn build_windows(ir: &str, output: &Path, debug: bool) -> Res<()> {
     let tc = if cfg!(windows) { Toolchain::find() } else {
@@ -3679,9 +3713,9 @@ fn build_windows(ir: &str, output: &Path, debug: bool) -> Res<()> {
     let toolchain = tc.key();
     let gc_path = gc.to_string_lossy();
     let tls = if bundled { "-fno-emulated-tls" } else { "-femulated-tls" };
-    let parts: Vec<&str> = RUNTIME.iter().flat_map(|(n, s)| [*n, *s])
-        .chain([gc_path.as_ref(), &toolchain, tls]).collect();
-    let cache = std::env::temp_dir().join(format!("plain-runtime-rs-windows-{}", hash(&parts)));
+    let target = windows_target_args(cfg!(windows), std::env::consts::ARCH, bundled);
+    let cache = std::env::temp_dir().join(format!("plain-runtime-rs-windows-{}",
+        windows_runtime_key(target, gc_path.as_ref(), &toolchain, tls)));
     for (name, src) in RUNTIME {
         let p = cache.join(name);
         if let Some(dir) = p.parent() {
@@ -3692,7 +3726,6 @@ fn build_windows(ir: &str, output: &Path, debug: bool) -> Res<()> {
         }
     }
     // The cross toolchain uses emulated TLS with GNU ld. Zig supplies native TLS and UCRT's setjmp.
-    let target = if bundled { ["-target", "x86_64-windows-gnu"].as_slice() } else { ["--target=x86_64-w64-mingw32"].as_slice() };
     let flags = [tls, "-D__USE_MINGW_ANSI_STDIO=1", "-DGC_WIN32_PTHREADS", "-O2"];
     let mut objs = Vec::new();
     for name in WINDOWS_SOURCES.into_iter().chain(debug.then_some("debug.c")) {

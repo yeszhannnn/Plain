@@ -11,7 +11,7 @@ import subprocess
 import tarfile
 import tempfile
 
-TARGETS = ("x86_64-linux", "aarch64-linux", "x86_64-macos", "aarch64-macos", "x86_64-windows")
+TARGETS = ("x86_64-linux", "aarch64-linux", "x86_64-macos", "aarch64-macos", "x86_64-windows", "aarch64-windows")
 VERSION = r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
 MAX_COMPONENT = (1 << 64) - 1  # same as rustc's release lookup implementation
 
@@ -85,8 +85,8 @@ def stamp(tag, target, folder):
 
 def native_target():
     os_name = {"Linux": "linux", "Darwin": "macos", "Windows": "windows"}.get(platform.system())
-    arch = {"AMD64": "x86_64", "x86_64": "x86_64", "arm64": "aarch64",
-            "aarch64": "aarch64"}.get(platform.machine())
+    arch = {"amd64": "x86_64", "x86_64": "x86_64", "arm64": "aarch64",
+            "aarch64": "aarch64"}.get(platform.machine().lower())
     return f"{arch}-{os_name}"
 
 

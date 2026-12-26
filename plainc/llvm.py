@@ -2376,7 +2376,9 @@ def windows_flags():
         raise EngError("To build for Windows I need the Boehm GC built for MinGW-w64: set PLAIN_WINDOWS_GC to the folder "
                        "that has include/gc.h and lib/libgc.a (see SPEC section 12).")
     # thread-local memory is emulated, as GCC does on MinGW: clang's own kind, linked by GNU ld, crashes on Windows
-    return ["--target=x86_64-w64-mingw32", "-femulated-tls", "-D__USE_MINGW_ANSI_STDIO=1", "-I",
+    import platform
+    native_arm = sys.platform == "win32" and platform.machine().lower() in ("aarch64", "arm64")
+    return ["--target=aarch64-w64-mingw32" if native_arm else "--target=x86_64-w64-mingw32", "-femulated-tls", "-D__USE_MINGW_ANSI_STDIO=1", "-I",
             os.path.join(gc, "include")], gc
 
 
