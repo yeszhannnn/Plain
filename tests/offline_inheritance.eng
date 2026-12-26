@@ -1,0 +1,16 @@
+a parcel has a name and a weight.
+a letter is a kind of parcel that has a stamp.
+to describe a parcel, say "ordinary:" and then the name of the parcel.
+to describe a letter, say "letter:" and then the stamp of the letter.
+to find the cost of a parcel, give back the weight of the parcel.
+to find the cost of a letter, give back (the weight of the letter) plus 1.
+set deliveries to (a new letter with name "blue", weight 3 and stamp "moon") and (a new parcel with name "red" and weight 9).
+for every delivery in deliveries
+  describe delivery.
+  say the name of delivery and then the cost of delivery.
+  if delivery is a letter, say the stamp of (delivery as a letter).
+that's all.
+say item 1 of deliveries.
+say last item of deliveries.
+try to say item 4294967296 of deliveries, and if that fails, say the error.
+try to say item 4294967297 of deliveries, and if that fails, say the error.

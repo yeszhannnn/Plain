@@ -478,7 +478,7 @@ fn show(d:Datum)->Option<String>{
         Ratio(n, d) => exact_text(n, d),
         Decimal(n) => safe_decimal_text(n)?,
         JsonBool(v)=>v.to_string(),JsonDecimal(v)=>format!("{v:.1}"),Int(n)=>n.to_string(),Text(t)=>t,Closure(..)=>"function".into(),
-        Record(kind, fields) if kind.parent.is_empty() && kind.members.is_empty() => {
+        Record(kind, fields) if kind.members.is_empty() => {
             let mut parts = Vec::new();
             for field in &kind.fields {
                 let value = fields.get(field)?.clone();
@@ -688,14 +688,18 @@ struct CoreRun<'a> {
 }
 
 impl CoreRun<'_> {
+// Checked single-level inheritance only, including the previously supported
+// flat choice families. The parser has already flattened inherited fields.
 fn flat_leaf(&self, kind: &crate::core::Kind) -> bool {
     kind.members.is_empty() && (kind.parent.is_empty() || self.types.kinds().get(&kind.parent)
-        .is_some_and(|root| root.parent.is_empty() && root.fields.is_empty() && root.members.contains(&kind.name)))
+        .is_some_and(|root| root.parent.is_empty() && kind.fields.starts_with(&root.fields)
+            && (root.members.is_empty() || root.fields.is_empty() && root.members.contains(&kind.name))))
 }
 fn accepts_kind(&self, actual: &crate::core::Kind, wanted: &crate::core::Kind) -> bool {
     self.flat_leaf(actual) && (std::rc::Rc::ptr_eq(actual, wanted)
-        || (wanted.parent.is_empty() && wanted.fields.is_empty() && wanted.members.contains(&actual.name)
-            && actual.parent == wanted.name))
+        || (wanted.parent.is_empty() && actual.parent == wanted.name
+            && actual.fields.starts_with(&wanted.fields)
+            && (wanted.members.is_empty() || wanted.fields.is_empty() && wanted.members.contains(&actual.name))))
 }
 fn local_key(&self, e: &E) -> Option<String> {
     let Ex::Var(v) = &e.k else { return None; };
@@ -823,6 +827,18 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
         }
         Ex::Builtin(op, args) if op == "sum" && args.len() == 1 => {
             let values = list(self.eval(&args[0], f)?)?;
+            // Up to two finite binary64 values: no summation algorithm divergence
+            // between native sequential accumulation and Python's newer sum().
+            if matches!(self.types.of(e), Ty::C(c) if c.name == "Float") {
+                if values.is_empty() || values.len() > 2 { return None; }
+                let mut total = 0.0;
+                for value in values {
+                    let Decimal(x) = value else { return None; };
+                    if !x.is_finite() || x.abs() > 1e6 { return None; }
+                    total += x;
+                }
+                return Some(Decimal(total));
+            }
             let Money(_, currency) = *values.first()? else { return None; };
             let mut total = 0_i128;
             for value in values {
@@ -925,8 +941,15 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
             Decimal(n as f64 / d as f64)
         }
         Ex::Builtin(op, args) if op == "decimals" && args.len() == 2 => {
-            let Ratio(n, d) = self.eval(&args[0], f)? else { return None; };
-            let places = number(self.eval(&args[1], f)?)?.clamp(0, 18) as usize;
+            let value = self.eval(&args[0], f)?;
+            let requested = number(self.eval(&args[1], f)?)?;
+            if let Decimal(n) = value {
+                if !n.is_finite() || n.abs() > 1e7 { return None; }
+                let places = requested.clamp(0, 20) as usize;
+                return Some(Text(format!("{n:.places$}")));
+            }
+            let Ratio(n, d) = value else { return None; };
+            let places = requested.clamp(0, 18) as usize;
             let scale = 10_i128.pow(places as u32);
             let q = away(i128::from(n) * scale, i128::from(d));
             let mag = q.abs();
@@ -956,12 +979,16 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
                 _ => return None,
             }
         }
+        Ex::Builtin(name, args) if name == "squared" && args.len() == 1 => {
+            let Decimal(n) = self.eval(&args[0], f)? else { return None; };
+            if !n.is_finite() || n.abs() > 1e3 { return None; }
+            Decimal(n * n)
+        }
         Ex::Nothing => Nothing,
         Ex::Num(n)=>Int(*n), Ex::Text(t)=>Text(t.clone()),
         Ex::Var(_)=>f.get(&self.local_key(e)?)?.clone(),
         Ex::ListLit(xs)=>new_list(xs.iter().map(|x|self.eval(x,f)).collect::<Option<_>>()?),
-        // Plain records with initialized scalar fields and absent optional Int/Text.
-        // No inheritance or field mutation here.
+        // Plain scalar records, including direct inheritance; no field mutation.
         Ex::New(kind, values) if self.flat_leaf(kind) => {
             let mut fields = Frame::new();
             let specs = kind.field_specs.borrow();
@@ -1017,7 +1044,7 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
         Ex::FromJson(object, crate::core::Spec::Kind(kind), cast)
             if cast.get() && self.flat_leaf(kind) => {
             let value = self.eval(object, f)?;
-            if !matches!(&value, Record(actual, _) if std::rc::Rc::ptr_eq(actual, kind)) { return None; }
+            if !matches!(&value, Record(actual, _) if self.accepts_kind(actual, kind)) { return None; }
             value
         }
         Ex::Builtin(name, args) if name == "kind_name" && args.len() == 1 => {
@@ -1038,8 +1065,28 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
         }
         Ex::Field { obj, field, kind, .. } => {
             let Record(actual, fields) = self.eval(obj, f)? else { return None; };
-            if !std::rc::Rc::ptr_eq(&actual, kind.borrow().as_ref()?) { return None; }
+            let expected = kind.borrow();
+            let expected = expected.as_ref()?;
+            if !self.accepts_kind(&actual, expected) || !expected.fields.contains(field) { return None; }
             fields.get(field)?.clone()
+        }
+        Ex::Index { container, index, kind } if kind.borrow().as_str() == "list" => {
+            let values = list(self.eval(container, f)?)?;
+            let i = if let Some(index) = index {
+                let i = number(self.eval(index, f)?)?;
+                // The native runtime reserves -1 for its implicit-last sentinel;
+                // do not expose that as an explicit index.
+                if i == -1 { return None; }
+                i
+            } else {
+                if values.is_empty() { return self.raise("list", "There is no last item: the list is empty."); }
+                values.len() as i64
+            };
+            if i < 1 || i > i64::try_from(values.len()).ok()? {
+                return self.raise("list", format!("There is no item {i}: the list has {} item{}.", values.len(),
+                    if values.len() == 1 { "" } else { "s" }));
+            }
+            values[(i - 1) as usize].clone()
         }
         Ex::Bin(op,l,r)=>{
             let a = self.eval(l, f)?;
@@ -1071,7 +1118,12 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
                 return self.ratio_op(op, a, b);
             }
             if let (Decimal(x), Decimal(y)) = (&a, &b) {
-                return (op == "+").then(|| Decimal(x + y));
+                return match op.as_str() {
+                    "+" => Some(Decimal(x + y)),
+                    "*" if x.is_finite() && y.is_finite() && x.abs() <= 1e6 && y.abs() <= 1e6
+                        && (x*y).abs() <= 1e7 => Some(Decimal(x * y)),
+                    _ => None,
+                };
             }
             let a = number(a)?;
             let b = number(b)?;
