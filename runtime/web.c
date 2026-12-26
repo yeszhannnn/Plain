@@ -929,10 +929,18 @@ void pl_web_start(int n, const char **names, const char **descs) {
     fprintf(stderr, "The site is running at %s://localhost:%d\n", tls_context ? "https" : "http", (int)actual_port);
 }
 
+/* A signal (the collector stops threads with one) cut a TLS call short: OpenSSL reports it as "want read" or "want
+ * write", or as a failed system call. A read that ran out of time looks the same but for errno. */
+static int tls_interrupted(SSL *ssl, int result) {
+    if (errno != EINTR) return 0;
+    int why = pl_tls.error(ssl, result);
+    return why == 2 || why == 3 || why == 5;
+}
+
 static void send_all(pl_socket fd, SSL *ssl, const char *s, size_t n) {
     while (n) {
         ssize_t w = ssl ? pl_tls.write(ssl, s, (int)n) : pl_socket_send(fd, s, n);
-        if (w < 0 && (ssl ? errno == EINTR && pl_tls.error(ssl, (int)w) == 5 : pl_socket_last_error() == PL_SOCKET_INTERRUPTED)) continue;
+        if (w < 0 && (ssl ? tls_interrupted(ssl, (int)w) : pl_socket_last_error() == PL_SOCKET_INTERRUPTED)) continue;
         if (w <= 0) return;
         s += w, n -= (size_t)w;
     }
@@ -942,7 +950,7 @@ static void send_all(pl_socket fd, SSL *ssl, const char *s, size_t n) {
 static ssize_t receive(pl_socket fd, SSL *ssl, char *into, size_t n) {
     ssize_t got;
     do got = ssl ? pl_tls.read(ssl, into, (int)n) : pl_socket_receive(fd, into, n, 0);
-    while (got < 0 && (ssl ? errno == EINTR && pl_tls.error(ssl, (int)got) == 5 : pl_socket_last_error() == PL_SOCKET_INTERRUPTED));
+    while (got < 0 && (ssl ? tls_interrupted(ssl, (int)got) : pl_socket_last_error() == PL_SOCKET_INTERRUPTED));
     return got;
 }
 
@@ -1147,7 +1155,7 @@ static int read_request(Arrived *a) {
             int ok = a->ssl && pl_tls.set_fd(a->ssl, a->fd);
             if (ok) {
                 do ok = pl_tls.accept(a->ssl);
-                while (ok < 0 && errno == EINTR && pl_tls.error(a->ssl, ok) == 5);
+                while (ok < 0 && tls_interrupted(a->ssl, ok));
             }
             if (ok != 1) {
                 return 0;
