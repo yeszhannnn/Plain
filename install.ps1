@@ -112,6 +112,19 @@ function Get-PlainWindowsArchitecture([string]$ProcessArchitecture, [string]$Nat
         & tar.exe -xzf $archive -C $work
         if ($LASTEXITCODE -ne 0) { throw 'I could not unpack the Plain release.' }
         $bundle = Join-Path $work $name
+        # The release may not supply installer-owned state or links.
+        $pending = [Collections.Generic.Stack[string]]::new()
+        $pending.Push($bundle)
+        while ($pending.Count) {
+            $item = Get-Item -LiteralPath ($pending.Pop()) -Force
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint -or
+                $item.Name -ieq '.plain-install') {
+                throw 'The archive contains a link or installer-owned state.'
+            }
+            if ($item.PSIsContainer) {
+                Get-ChildItem -LiteralPath $item.FullName -Force | ForEach-Object { $pending.Push($_.FullName) }
+            }
+        }
         $plain = Join-Path $bundle 'bin/plain.exe'
         if (-not (Test-Path -LiteralPath $plain -PathType Leaf) -or
             -not (Test-Path -LiteralPath (Join-Path $bundle 'lib/plain/zig/zig.exe') -PathType Leaf) -or
