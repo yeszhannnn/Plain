@@ -1,0 +1,13 @@
+# macOS installer input preparation (preview)
+
+This does not build a PKG, sign software, submit a notarization, install software or publish a release.
+
+Run the following from a checkout that has the trusted canonical release archive and its SHA-256 sidecar:
+
+    python3 tools/macos_pkg_source.py v1.0.0 x86_64-macos plain-v1.0.0-x86_64-macos.tar.gz --trusted-sha256 SHA256_FROM_TRUSTED_RELEASE_RECORD --identity 'Developer ID Installer: VALIDATION ONLY' --notary-profile VALIDATION_ONLY new-staging-directory
+
+Repeat for aarch64-macos. Obtain the independent digest from a trusted release record; the adjacent sidecar alone is not a signature or proof of provenance. The staging tool checks archive layout, exact Plain and Zig executable architecture, release metadata, file digests and runtime presence; it does not prove executable behavior or code signing. No credentials or actual signer/profile labels are written. The input labels validate configuration shape only. On the trusted Mac, set PLAIN_INSTALLER_IDENTITY and PLAIN_NOTARY_PROFILE locally, then substitute only the literal placeholder array elements with those variable values when invoking the corresponding native argv. Do not evaluate the JSON as shell code, concatenate values into command strings, or write the substituted argv to disk. The result is a source-only directory with checked payload, Distribution.xml and plan.json. No command in the plan is executed.
+
+On each native macOS architecture, review the plan and verify the intended system installation and ownership before executing its commands in the staging directory. The fixed package identifier is shared across versions. Payload goes under /usr/local/libexec/plain, with a relative symlink in /usr/local/bin. No PATH settings, project directories or user home files are intentionally included. Before installation, reject collisions with unrelated files at these two destinations. Native upgrade semantics and handling of old package-owned files have not yet been validated.
+
+The native release gate must independently establish that the package identity matches the intended developer, verify the notarization response is Accepted, validate the stapled ticket, confirm the trusted Installer signature and Gatekeeper acceptance, then install on Intel and Apple Silicon. Verify plain --version and run a checked example in a newly opened terminal (including after upgrade, with an existing project preserved). Check that the targeted executable and bundled Zig are the native architecture. Only verified native packages may be published. Source-only fixture tests are not acceptance.
