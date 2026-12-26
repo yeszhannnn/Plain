@@ -16,7 +16,7 @@ repository must still provide that version; no package is downloaded by
 the context generator. Verify the dynamic and runtime-loaded dependencies
 on both native architectures before selecting the glibc base. Supply a
 trusted digest rather than a mutable base tag. The host tool prepares
-a separate build context; it checks the executable hash and ELF machine
+a separate build context; it checks the executable hash, ELF machine and file-backed executable entry point
 before copying, but is not a deep ELF validity or provenance validator.
 
     python3 deploy/docker/context.py --app /tmp/dispatch --arch amd64 --sha256 SHA256 --base debian:bookworm-slim@sha256:TRUSTED_DIGEST --sqlite-version EXACT_DEBIAN_VERSION /tmp/dispatch-context

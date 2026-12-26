@@ -55,6 +55,26 @@ def checked_app(path, arch, expected):
             or struct.unpack_from("<H", data, 16)[0] not in (2, 3)
             or struct.unpack_from("<H", data, 18)[0] != MACHINES[arch]):
         raise ValueError("ELF architecture/type mismatch")
+    # An ET_DYN shared library or a truncated executable can match the
+    # machine and digest yet have no launchable entry point. Require a
+    # conventional ELF64 program-header table and a file-backed executable
+    # PT_LOAD containing the entry. This is not a complete loader validator.
+    version, entry, phoff = struct.unpack_from("<IQQ", data, 20)
+    ehsize, phentsize, phnum = struct.unpack_from("<HHH", data, 52)
+    if (version != 1 or ehsize != 64 or phentsize != 56 or not 1 <= phnum < 0xffff
+            or phoff < ehsize or phoff + phnum * phentsize > len(data) or entry == 0):
+        raise ValueError("ELF executable headers or entry point invalid")
+    entry_backed = False
+    for offset in range(phoff, phoff + phnum * phentsize, phentsize):
+        kind, flags, start, address, _, filesz, memsz, _ = struct.unpack_from("<IIQQQQQQ", data, offset)
+        if kind != 1:  # PT_LOAD
+            continue
+        if filesz > memsz or start + filesz > len(data):
+            raise ValueError("ELF load segment exceeds file or memory bounds")
+        if flags & 1 and address <= entry < address + filesz:  # PF_X
+            entry_backed = True
+    if not entry_backed:
+        raise ValueError("ELF entry point is not in a file-backed executable segment")
     return data
 
 def checked_base(base):

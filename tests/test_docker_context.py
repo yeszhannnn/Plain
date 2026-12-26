@@ -18,10 +18,12 @@ SQLITE = "3.40.1-2+deb12u2"
 @unittest.skipUnless(sys.platform.startswith("linux"), "requires the Linux release build host")
 class DockerContext(unittest.TestCase):
     def fixture(self, folder, machine):
-        # Synthetic ELF header only; this tests selection, not execution.
-        data = bytearray(64)
+        # Synthetic ELF header and executable load segment; no code execution.
+        data = bytearray(121)
         data[:7] = b"\x7fELF\x02\x01\x01"
-        struct.pack_into("<HH", data, 16, 2, machine)
+        struct.pack_into("<HHIQQ", data, 16, 2, machine, 1, 0x400078, 64)
+        struct.pack_into("<HHH", data, 52, 64, 56, 1)
+        struct.pack_into("<IIQQQQQQ", data, 64, 1, 5, 0, 0x400000, 0, len(data), len(data), 4096)
         app = Path(folder) / "app"
         app.write_bytes(data)
         return app, hashlib.sha256(data).hexdigest()
@@ -36,6 +38,22 @@ class DockerContext(unittest.TestCase):
                     context.checked_app(app, other, sha)
                 with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
                     context.checked_app(app, name, "0"*64)
+
+    def test_reject_nonlaunchable_elf_shapes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app, _ = self.fixture(tmp, 62)
+            original = app.read_bytes()
+            for offset, fmt, value in ((20, "<I", 0), (24, "<Q", 0), (24, "<Q", 0x500000),
+                                       (32, "<Q", len(original)), (56, "<H", 0), (68, "<I", 4),
+                                       (96, "<Q", len(original) + 1)):
+                with self.subTest(offset=offset, value=value):
+                    data = bytearray(original)
+                    struct.pack_into(fmt, data, offset, value)
+                    app.write_bytes(data)
+                    digest = hashlib.sha256(data).hexdigest()
+                    with self.assertRaisesRegex(ValueError, "ELF"):
+                        context.prepare(app, "amd64", digest, BASE, SQLITE, Path(tmp) / "context")
+                    self.assertFalse((Path(tmp) / "context").exists())
 
     def test_context_configuration(self):
         with tempfile.TemporaryDirectory() as tmp:
