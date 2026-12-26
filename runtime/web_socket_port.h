@@ -61,6 +61,19 @@ static inline int pl_socket_startup(void) {
     return 0;
 }
 
+/* TLS's socket writes are outside pl_socket_send's MSG_NOSIGNAL guard.
+ * Preserve the site's POSIX policy, but Winsock has no SIGPIPE signal. */
+static inline void pl_socket_configure_sigpipe(int tls) {
+#ifdef _WIN32
+    (void)tls;
+#elif defined(MSG_NOSIGNAL)
+    if (tls) signal(SIGPIPE, SIG_IGN);
+#else
+    (void)tls;
+    signal(SIGPIPE, SIG_IGN);
+#endif
+}
+
 static inline void pl_socket_cleanup(void) {
 #ifdef _WIN32
     WSACleanup();

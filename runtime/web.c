@@ -6,20 +6,17 @@
  * change; rules that only read it, or change only the visitor's own values, run side by side. One visitor's
  * requests are worked on one at a time. Every visitor gets a cookie, and "their ..." is memory per visitor. */
 #define GC_THREADS
-#include <arpa/inet.h>
+#include "web_socket_port.h"
 #include <gc.h>
 #include <errno.h>
 #include <pthread.h>
 #include <sys/time.h>
-#include <netinet/in.h>
 #include <stdio.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
 #include <math.h>
-#include <poll.h>
-#include <sys/socket.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <sys/stat.h>
@@ -28,15 +25,9 @@
 #include <spawn.h>
 #include <sys/wait.h>
 
-#include "web_socket_port.h"
 #include "json.h"
 #define PL_WITH_TLS
 #include "libs.h"
-
-#ifndef MSG_NOSIGNAL /* macOS: a visitor who leaves mid-answer must not stop the site, so SIGPIPE is ignored instead */
-#define MSG_NOSIGNAL 0
-#define PL_IGNORE_SIGPIPE
-#endif
 
 void pl_users_setup(int n, const char **names, const char **descs);
 void pl_use_user(long long id);
@@ -916,11 +907,7 @@ void pl_web_start(int n, const char **names, const char **descs) {
         exit(1);
     }
     snprintf(default_origin, sizeof default_origin, "https://localhost:%d", (int)actual_port);
-#ifdef PL_IGNORE_SIGPIPE
-    signal(SIGPIPE, SIG_IGN);
-#else
-    if (tls_context) signal(SIGPIPE, SIG_IGN);
-#endif
+    pl_socket_configure_sigpipe(tls_context != NULL);
     fprintf(stderr, "The site is running at %s://localhost:%d\n", tls_context ? "https" : "http", (int)actual_port);
 }
 

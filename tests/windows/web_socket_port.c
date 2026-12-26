@@ -11,6 +11,30 @@ int main(void) {
     short events = 0;
     struct sockaddr_in addr = {0};
     char buf[8] = {0};
+#ifndef _WIN32
+    /* Plain sockets suppress SIGPIPE per-send when the host supports it;
+       the TLS library requires the existing process-wide fallback. */
+    CHECK(signal(SIGPIPE, SIG_DFL) != SIG_ERR);
+    pl_socket_configure_sigpipe(0);
+    struct sigaction state;
+    CHECK(!sigaction(SIGPIPE, NULL, &state));
+#ifdef MSG_NOSIGNAL
+    CHECK(state.sa_handler == SIG_DFL);
+#else
+    CHECK(state.sa_handler == SIG_IGN);
+#endif
+    int broken[2];
+    CHECK(!socketpair(AF_UNIX, SOCK_STREAM, 0, broken));
+    close(broken[1]);
+    CHECK(pl_socket_send(broken[0], "x", 1) < 0 && errno == EPIPE);
+    pl_socket_configure_sigpipe(1);
+    CHECK(!sigaction(SIGPIPE, NULL, &state) && state.sa_handler == SIG_IGN);
+    CHECK(send(broken[0], "x", 1, 0) < 0 && errno == EPIPE);
+    close(broken[0]);
+#else
+    pl_socket_configure_sigpipe(0);
+    pl_socket_configure_sigpipe(1);
+#endif
     CHECK((listener=pl_socket_listener(0,1,&port)) != PL_SOCKET_INVALID && port);
     CHECK(pl_socket_wait(listener,0,1,&events)==0 && events==0);
     CHECK((peer=socket(AF_INET,SOCK_STREAM,0))!=PL_SOCKET_INVALID);
