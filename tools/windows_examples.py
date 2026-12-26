@@ -15,11 +15,29 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EX = os.path.join(ROOT, "examples")
 # examples that are known to print something else on Windows, and why
 KNOWN = {"dates": "Windows has no time zone database, so only UTC and offsets like +05:00 work there"}
+# These are dedicated scenario/diagnostic expectations, not program stdout.
+NON_STDOUT_GOLDENS = {"workspaces/cache", "workspaces/dispatch", "type-errors/two"}
+SHARED_GOLDENS = {"python_worker/results": ("python_worker/scalar", "python_worker/batch")}
+
+
+def example_goldens():
+    paths = sorted(glob.glob(os.path.join(EX, "*.expected")) + glob.glob(os.path.join(EX, "*", "*.expected")))
+    cases = {}
+    for golden in paths:
+        name = os.path.relpath(golden[:-len(".expected")], EX).replace(os.sep, "/")
+        if name in NON_STDOUT_GOLDENS:
+            continue
+        for source in SHARED_GOLDENS.get(name, (name,)):
+            if not os.path.isfile(os.path.join(EX, *source.split("/")) + ".eng"):
+                raise ValueError(f"{name}.expected: missing source {source}.eng")
+            if source in cases:
+                raise ValueError(f"multiple golden files for {source}.eng")
+            cases[source] = golden
+    return cases
 
 
 def examples():
-    paths = sorted(glob.glob(os.path.join(EX, "*.expected")) + glob.glob(os.path.join(EX, "*", "*.expected")))
-    return [os.path.relpath(p[:-len(".expected")], EX).replace(os.sep, "/") for p in paths]
+    return list(example_goldens())
 
 
 def build(out):
@@ -49,20 +67,26 @@ def build(out):
 def run(out):
     with open(os.path.join(out, "built.json")) as f:
         built = json.load(f)
+    goldens = example_goldens()
     failed = 0
     for name in built:
         if name in KNOWN:
             print(f"skipped {name}: {KNOWN[name]}")
             continue
         base = os.path.join(EX, *name.split("/"))
-        given = open(base + ".input", encoding="utf-8").read() if os.path.exists(base + ".input") else ""
-        with open(base + ".expected", encoding="utf-8") as f:
+        golden = goldens[name]
+        input_path = golden[:-len(".expected")] + ".input"
+        given = ""
+        if os.path.exists(input_path):
+            with open(input_path, encoding="utf-8") as f:
+                given = f.read()
+        with open(golden, encoding="utf-8") as f:
             expected = f.read()
         exe = os.path.abspath(os.path.join(out, name.replace("/", "__") + ".exe"))
         p = subprocess.run([exe], input=given.encode("utf-8"), capture_output=True, cwd=os.path.dirname(base),
                            timeout=120)
         got = p.stdout.decode("utf-8", "replace").replace("\r\n", "\n")
-        if got == expected:
+        if p.returncode == 0 and got == expected:
             print(f"ok      {name}")
         else:
             failed += 1
