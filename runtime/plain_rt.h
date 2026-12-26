@@ -35,6 +35,7 @@ void pl_ratio_text(Buf *b, Ratio *a);
 double pl_ratio_to_float(Ratio *a);
 Ratio *pl_ratio_from_text(const char *s);
 void pl_random_bytes(void *p, size_t n);
+long pl_runtime_cores(void);
 
 typedef enum { PL_TRACE_NONE, PL_TRACE_SERVER, PL_TRACE_CLIENT, PL_TRACE_QUERY,
                PL_TRACE_LOAD, PL_TRACE_KEEP, PL_TRACE_JOB } PlTraceOp;

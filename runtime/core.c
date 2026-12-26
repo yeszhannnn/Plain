@@ -16,20 +16,25 @@
 #ifdef _WIN32
 #include <windows.h>
 #define LOCALTIME(t, out) localtime_s((out), (t))
-static long CORES(void) {
-    SYSTEM_INFO si;
-    GetSystemInfo(&si);
-    return (long)si.dwNumberOfProcessors;
-}
 #else
 #define LOCALTIME(t, out) localtime_r((t), (out))
-#define CORES() sysconf(_SC_NPROCESSORS_ONLN)
 #endif
 #include <time.h>
 #include <unistd.h>
 
 #include "plain_rt.h"
 #include "trace_runtime.h"
+
+/* Native job and site workers use the same host processor count. */
+long pl_runtime_cores(void) {
+#ifdef _WIN32
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    return (long)si.dwNumberOfProcessors;
+#else
+    return sysconf(_SC_NPROCESSORS_ONLN);
+#endif
+}
 
 /* Each thread has its own place in the program, its own "try" blocks and its own last error. */
 _Thread_local int pl_line;
@@ -949,7 +954,7 @@ List *pl_par_map(List *items, void *venv, SlotFn vfn, void *kenv, SlotFn kfn, co
     j->file = pl_file;
     j->seed = rng_state ^ 0x9E3779B97F4A7C15ULL;
     pthread_mutex_init(&j->mu, NULL);
-    long cores = CORES();
+    long cores = pl_runtime_cores();
     int64_t nt = cores > 0 ? cores * 4 : 4;   /* waiting for the network is common: more threads than cores */
     if (nt > 64) nt = 64;
     if (nt > j->n) nt = j->n;

@@ -2239,7 +2239,7 @@ void pl_web_serve(void (*the_rules)(void)) {
     pthread_rwlock_init(&rules_lock, &attr);
     for (int i = 0; i < 64; i++) pthread_mutex_init(&visitor_locks[i], NULL);
     const char *e = getenv("PLAIN_WEB_THREADS");
-    long n = e && atoi(e) > 0 ? atoi(e) : sysconf(_SC_NPROCESSORS_ONLN);
+    long n = e && atoi(e) > 0 ? atoi(e) : pl_runtime_cores();
     if (n < 2) n = 2;
     if (n > 64) n = 64;
     pthread_t threads[64];
