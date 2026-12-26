@@ -87,7 +87,7 @@ plain run examples/apps/dispatch.eng
 Create an account on a fresh database to become the dispatcher. Open **New delivery**, fill in the job, then open it from the board and assign a courier. Later sign-ups get the observer role. [Open Dispatch](http://localhost:8080)
 
 To measure a local readiness-aware 1 to 3 to 1 rollout with real PostgreSQL and
-native binaries, see the [Dispatch scaling rehearsal](LOCAL-SCALEOUT.md).
+native binaries, see the [Dispatch scaling rehearsal](docs/local-scaleout.md).
 
 Plain uses defined English sentence patterns. Use `plain check` to check a draft and `plain explain` to see how the compiler interprets each sentence. [Writing guide](AGENTS.md)
 
@@ -165,7 +165,7 @@ Use [the VS Code extension](editors/vscode/) and `plain lsp` for highlighting, d
 ## Documentation
 
 - [Writing guide](AGENTS.md) and [language reference](SPEC.md) cover the syntax and behavior.
-- [Compiler blueprint](BLUEPRINT.md) covers the implementation and roadmap.
+- [Compiler blueprint](docs/blueprint.md) covers the implementation and roadmap.
 - Run the documentation site locally for the guide, reference, and browser playground. [Site setup](site/README.md)
 - Find packages and performance comparisons in the [package registry](registry/README.md) and [benchmarks](bench/README.md).
 

@@ -2,7 +2,7 @@
 
 Run `SDK=/path/to/sysroot bash tests/private-physical/run.sh` from this checkout.
 This uses the Python LLVM generator and real native code, with a different
-test-only sampling backend. This harness does not exercise CLI selection; see PHYSICAL-CPU-PREVIEW.md for it. There is no release integration or
+test-only sampling backend. This harness does not exercise CLI selection; see docs/physical-cpu-profile.md for it. There is no release integration or
 public default behavior change.
 
 The private generator bit is off by default. With CPU statement hooks already

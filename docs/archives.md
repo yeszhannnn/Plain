@@ -15,7 +15,7 @@ from the working directory is needed.
 | `gzip_compress` | Text input file, Text new GZIP file | Int input bytes processed |
 | `gzip_decompress` | Text GZIP path, Text new output file, Int maximum uncompressed bytes | Int output bytes |
 
-See the authored example [archive_roundtrip.eng](examples/archive_roundtrip.eng)
+See the authored example [archive_roundtrip.eng](../examples/archive_roundtrip.eng)
 for the declarations. TAR means an uncompressed TAR; use GZIP separately.
 Packing takes explicitly named regular files, not a glob or a directory
 walk. Relative names may include ordinary subdirectories. Files and

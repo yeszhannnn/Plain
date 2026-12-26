@@ -97,7 +97,11 @@ def inline(text):
 
 
 def link(target):
-    return {"SPEC.md": "/spec", "AGENTS.md": "/guide", "README.md": "/"}.get(target, target)
+    path, mark, part = target.partition("#")
+    if not path or ":" in path or path.startswith("/"):
+        return target
+    page = {"SPEC.md": "/spec", "AGENTS.md": "/guide", "README.md": "/"}.get(path)
+    return (page or "https://github.com/yeszhannnn/Plain/blob/main/" + path) + mark + part
 
 
 def markdown(text):

@@ -1,7 +1,7 @@
 # Local Dispatch scaling rehearsal
 
 Use this Linux loopback lab to test placement and draining before designing a
-real deployment. It uses the [shared PostgreSQL app preview](SHARED-POSTGRESQL-APP.md),
+real deployment. It uses the [shared PostgreSQL app preview](shared-postgresql.md),
 native binaries and one fresh disposable PostgreSQL cluster. The lab never
 uses an existing database and does not change the normal Plain build or deploy
 commands.

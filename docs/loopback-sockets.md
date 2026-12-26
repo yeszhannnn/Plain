@@ -40,9 +40,9 @@ handle immediately, but a previously started native operation may
 retain its descriptor lease until its bounded deadline. Cross-thread
 protocol coordination and half close are not part of this preview.
 
-The [server](examples/web/loopback-socket-server.eng) prints its TCP
+The [server](../examples/web/loopback-socket-server.eng) prints its TCP
 and UDP ports, then echoes a three-byte buffer including a zero byte
-on each protocol. Run the [client](examples/web/loopback-socket-client.eng)
+on each protocol. Run the [client](../examples/web/loopback-socket-client.eng)
 with those two ports as arguments. No service beyond the host is used.
 Run `python3 tests/socket_loopback_native.py PATH/TO/plain` for real
 authored client/server acceptance in all three backends, timeouts,

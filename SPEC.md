@@ -485,7 +485,7 @@ wait for job.
 - The interpreter `engc.py run` does the work at once, so there cancelling does nothing and work is never late. The built program does it in a thread; the moment the work reads files or the network can differ.
 - `the result of x` is read this way only when `result` is not a name, table or the start of a function of your own.
 
-The [local durable queue preview](DURABLE-QUEUE-PREVIEW.md) is an independent opt-in operator scheduler; it does not change ordinary background work.
+The [local durable queue preview](docs/durable-queue.md) is an independent opt-in operator scheduler; it does not change ordinary background work.
 
 ### 5.5.3 Byte buffers
 
@@ -532,7 +532,7 @@ position and required width. The standalone buffer restrictions still apply.
 
 ### 5.5.4 Typed loopback sockets (preview)
 
-Linux console programs can use the opt-in [loopback socket operations](LOOPBACK-SOCKETS.md)
+Linux console programs can use the opt-in [loopback socket operations](docs/loopback-sockets.md)
 to exchange byte buffers over TCP and UDP at bounded deadlines. Close handles explicitly.
 No ordinary 2026 syntax or off-host networking changes.
 
@@ -1134,7 +1134,7 @@ and optional port. HTTPS responses carry HSTS for one year and mark the visitor 
   `warn`, `error` and `off`, with `info` as the default. Responses in the 400s log at `warn`, responses in
   the 500s at `error` and other responses at `info`. `PLAIN_LOG_FORMAT=json` selects JSON lines, with
   readable single-line text as the default. A `say` inside an HTTP rule or scheduled job logs at `info`.
-- Linux operators can opt into the private [OpenTelemetry file capture](LOCAL-TRACING.md) with
+- Linux operators can opt into the private [OpenTelemetry file capture](docs/local-tracing.md) with
   `PLAIN_TRACE_FILE`. Fixed operation names, timings and span IDs relate a request to supported
   database operations and background work without recording request data. No new language syntax
   or network exporter is introduced.
@@ -1179,7 +1179,7 @@ if the form field "password" matches the password hash stored hash, set their us
 - Visitor ids in the `plain_id` cookie come from the system's secure random source (62 bits), and the cookie is `HttpOnly` and `SameSite=Lax`. A signed-in visitor is simply `their user` (any name of your own) set after the password matched; `examples/web/accounts.eng` shows sign up, sign in and sign out.
 - `start a new visit.` in a rule moves the visitor's values (`their …`) to a new id and gives them the new cookie: do it after signing in or out, so a cookie someone saw or planted before is worth nothing. An app with accounts does it by itself.
 
-The separately enabled [native account factors preview](ACCOUNT-MFA-PREVIEW.md) uses a dedicated
+The separately enabled [native account factors preview](docs/account-mfa.md) uses a dedicated
 account database and checks the second factor before granting access to protected routes. It does
 not change these default password rules or the language vocabulary.
 
@@ -1331,7 +1331,7 @@ Screens and taps:
   numbers are kept as SQLite values; yes/no, lists and things inside things as JSON. Two columns are the table's own:
   `_id` and `_order` (the shard's place in the list). Other programs can read the table with SQL; `remember everything`
   leaves these lists to the database. The same declaration with a
-  [PostgreSQL URI](POSTGRESQL.md) stores an ordered JSONB row per collection
+  [PostgreSQL URI](docs/postgresql.md) stores an ordered JSONB row per collection
   entry instead of SQLite field columns.
 - `the app has accounts.` (or `the app has accounts with the roles "admin" and "member".`, and `in the database
   "app.db"` at the end to keep them there) gives the app accounts: people sign up with an email and a password and sign
@@ -1392,7 +1392,7 @@ Screens and taps:
   receive only changed fragment markup after a live event when the surrounding screen matches.
   Fragment names must be stable and unique on the screen. Keep inputs and other interactive controls
   outside these fragments so they are not replaced. A changed or unrecognized surrounding screen
-  uses the ordinary full refresh. See [live fragments](LIVE-FRAGMENTS.md).
+  uses the ordinary full refresh. See [live fragments](docs/live-fragments.md).
 
 Parts of a screen (`show a …`); each text may be joined with `and then` from any values:
 
@@ -1438,12 +1438,12 @@ that's all.
   has."). It is shown on a screen or in another part of your own, never in a tap or a command; a popup and `go to`
   are not in it.
 - Outside an app, `to show …` is still not allowed.
-- The opt-in [keyed choice preview](KEYED-COURIER-PREVIEW.md) adds a reusable
+- The opt-in [keyed choice preview](docs/keyed-picker.md) adds a reusable
   typed selection with an independent draft, stable key and authored event.
 - An app may enhance those choices via one explicitly local component script.
   See [local calendar components](examples/apps/calendar/README.md) for the
   property, event, update and disposal contract.
-- An opt-in [optimistic picker](OPTIMISTIC-PICKER.md) shows the submitted choice while waiting
+- An opt-in [optimistic picker](docs/optimistic-picker.md) shows the submitted choice while waiting
   and reconciles the same instance with the server's accepted value or refusal.
 
 Ready parts: the package `parts` (`use the package "parts".`) has `show a page top with "Shards" and "A note."`,
@@ -1694,7 +1694,7 @@ across the whole HTTP body. Duplicate field names in a multipart form are refuse
 Files are kept in `.plain-uploads` in the program's working directory, under generated IDs. A file's
 address works with the visitor cookie that uploaded it. A different cookie gets 404. Image replies have
 the detected MIME type, forbid MIME sniffing and are kept out of caches.
-Native apps can select the [S3-compatible upload adapter](S3-UPLOAD-PREVIEW.md); local storage remains the default.
+Native apps can select the [S3-compatible upload adapter](docs/s3-uploads.md); local storage remains the default.
 
 Enable strict decoding with `PLAIN_VALIDATE_IMAGES=1` when launching an app.
 It rejects damaged, animated or oversized PNG/JPEG images with HTTP 400 before storing
@@ -1706,7 +1706,7 @@ described in 9.9 and refuses uploads if the decoder is unavailable.
 
 A native app may declare a fixed same-origin text room with
 the app opens a WebSocket room at "/ws/updates". Existing pages and SSE
-stay unchanged. See WEBSOCKET-PREVIEW.md for session proof, account role,
+stay unchanged. See docs/websocket-rooms.md for session proof, account role,
 queue limits, browser example and native-only scope.
 
 #### An app's JSON API
@@ -1957,7 +1957,7 @@ every monday at 09:00, set weekly count to 0.
 A native Linux app with kept lists can opt in with one literal PostgreSQL URI
 for both its kept lists and its memory sentence. This shares sessions and live
 notifications and serializes checked kept changes between equivalent app
-instances. See [Shared PostgreSQL app memory](SHARED-POSTGRESQL-APP.md) for limits
+instances. See [Shared PostgreSQL app memory](docs/shared-postgresql.md) for limits
 and deployment requirements. Local-file and standalone SQL behavior do not change.
 
 #### Local development reload
@@ -1971,12 +1971,12 @@ development tool, not a production deployment or a database migration.
 
 ### 9.8 Databases
 
-[Read-only SQLite pages](DATABASE-PAGES.md) filter, sort, and continue in SQLite
+[Read-only SQLite pages](docs/database-pages.md) filter, sort, and continue in SQLite
 without materializing a kept collection.
 
 Managed app tables journal successful automatic column additions in the
 same transaction as the row write. Explicit migration renames preserve
-values and SQLite index references without copying rows. Use the [SQLite backup procedure](SQLITE-BACKUP.md) to verify a separate restored copy before switching any app. See [Managed SQLite column migrations](MIGRATION-PREVIEW.md) for read-only schema preview and version semantics.
+values and SQLite index references without copying rows. Use the [SQLite backup procedure](docs/sqlite-backup.md) to verify a separate restored copy before switching any app. See [Managed SQLite column migrations](docs/database-migrations.md) for read-only schema preview and version semantics.
 
 ```text
 run the query "create table if not exists notes (id integer primary key, text text)" on "notes.db".
@@ -1988,7 +1988,7 @@ set found to rows as a list of notes.
 - Ordinary filenames use SQLite; the database file is made by the first query.
   A `postgresql://` or `postgres://` URI instead selects PostgreSQL via libpq.
   Use numbered `$1`, `$2`, ... parameters for PostgreSQL. See
-  [PostgreSQL queries and collections](POSTGRESQL.md) for value mappings and storage.
+  [PostgreSQL queries and collections](docs/postgresql.md) for value mappings and storage.
 - Pass data through `with a, b and c`, never by gluing text into SQL. SQLite placeholders are `?`; PostgreSQL placeholders are numbered. Values can be numbers, text, yes/no and money (money is written as a decimal number).
 - The answer is JSON text: a list of rows, each row an object `{"column": value}`. It reads straight into your kinds: `rows as a list of notes`.
 - A database error is a runtime error of kind `database`: `The database said: no such table: x.`
@@ -2097,11 +2097,11 @@ say median applied to (3.0, 1.0 and 7.0).
 - `the C function "name" [from "library"] taking TYPES and giving back TYPE` gives a function value (6.5), called with `applied to`. The library is written without `lib` and the extension: `"m"` is linked as `-lm`; without `from` the function comes from the C standard library.
 - A C function takes and gives back only whole numbers (`long long`), decimals (`double`), text (`const char *`) and yes/no (`int`). Text it gives back is copied; `NULL` becomes empty text.
 - `the Python function "module.name" taking TYPES and giving back TYPE` calls a Python function in a process of its own (`python3`, or the program in `PLAIN_PYTHON`). Values go as JSON, so any type works: lists, tables, your kinds, money. The name is looked up from the longest module: `os.path.join`, `str.upper`, `len`.
-- On Linux, the reserved [archive worker](ARCHIVES.md) offers typed ZIP/TAR creation, name listing and
+- On Linux, the reserved [archive worker](docs/archives.md) offers typed ZIP/TAR creation, name listing and
   bounded extraction, and single-file GZIP compression/decompression. It does not change ordinary Python calls.
 - A Python error is a runtime error of kind `python`: `The Python function "math.sqrt" failed: ValueError: math domain error`.
 - The answer is checked against the declared type: `The Python function "math.floor" gave back 2, which is not text.` is also of kind `python`. A thing may lack fields (they become zero), but a wrong type does not pass.
-- Linux can opt into [a serialized local Python worker](PYTHON-WORKER.md) with
+- Linux can opt into [a serialized local Python worker](docs/python-worker.md) with
   `PLAIN_PYTHON_MODE=reuse`; fresh per-call processes remain the default. Declare explicit
   typed list batches using existing function types. Module state persists only inside a
   worker's bounded lifetime; the setting is for one mutually trusted program, not isolation
@@ -2407,7 +2407,7 @@ with a setting is a compile error. Supply values through the process environment
 | `plain update` | installs the latest stable release when using a release installed by `install.sh` |
 | `plain check FILE` | checks the program without building anything |
 | `… check FILE --json` | the same as one JSON line: `{"ok": false, "file": "a.eng", "line": 3, "message": "…", "ambiguous": true}` or `{"ok": true, "file": "a.eng"}`; exit code 0 or 1. When there are several problems, the first is given as before and `"errors"` lists all of them, each with `file`, `line`, `message` and `ambiguous` |
-| `plain check FILE --all-type-errors` | opt into additional [independent type diagnostics](TYPE-ERRORS.md). JSON and LSP share exact UTF-16 sentence ranges where recovery is proven; ordinary check and build are unchanged. |
+| `plain check FILE --all-type-errors` | opt into additional [independent type diagnostics](docs/type-errors.md). JSON and LSP share exact UTF-16 sentence ranges where recovery is proven; ordinary check and build are unchanged. |
 | `plain explain FILE` | each sentence as the compiler read it, with its line; brackets show what goes with what: `say (price times 3) and then ((price times 0.15) rounded).` |
 | `plain fmt FILE` | lays the program out the one standard way: two spaces for each level of the program's real structure, a long sentence's next lines one level deeper, comments with the sentence after them, no spaces at the ends of lines and no runs of empty lines. Words never change. If the Core IR would change, the file is left alone. `--check` only says whether `fmt` is needed (exit code 1) |
 | `plain get FILE` | downloads the packages the program uses and writes `plain.lock` (sections 7.1 and 7.2) |
@@ -2461,7 +2461,7 @@ lookups are silent. `PLAIN_NO_UPDATE_CHECK=1` skips these lookups.
 
 ### 12.1 Other platforms
 
-`plain build program.eng --target wasm` makes `program.wasm`, a WebAssembly program for WASI. Run it with any WASI runtime (`wasmtime program.wasm`) or with Node.js 22: `node tools/run-wasm.mjs program.wasm`. It sees the current folder as its files. It needs `wasi-libc` (Debian/Ubuntu: `apt install wasi-libc`). The tests build examples this way with both compilers and check that they print exactly what the native programs print. For the default process-lifetime heap, optional checked regions, and capability limits, see [WASI memory and host capabilities](WASI-MEMORY.md).
+`plain build program.eng --target wasm` makes `program.wasm`, a WebAssembly program for WASI. Run it with any WASI runtime (`wasmtime program.wasm`) or with Node.js 22: `node tools/run-wasm.mjs program.wasm`. It sees the current folder as its files. It needs `wasi-libc` (Debian/Ubuntu: `apt install wasi-libc`). The tests build examples this way with both compilers and check that they print exactly what the native programs print. For the default process-lifetime heap, optional checked regions, and capability limits, see [WASI memory and host capabilities](docs/wasi-memory.md).
 
 - `try` works (setjmp/longjmp become WebAssembly exceptions). Work `at the same time` and `in the background` is done one item after another, which gives the same results; there is no general garbage collector, so ordinary allocations are given back when the program ends.
 - A program that fetches pages, serves a site, answers messages, uses a database, calls Python or C libraries, or runs other programs is refused with the reason.
@@ -2488,7 +2488,7 @@ accepts a certificate issued for its public hostname. If the service fails to st
 the installer restores the previous executable and unit when they exist.
 
 For a disposable Linux loopback deployment spanning several native app instances,
-the [Dispatch scaling rehearsal](LOCAL-SCALEOUT.md) uses readiness probes and
+the [Dispatch scaling rehearsal](docs/local-scaleout.md) uses readiness probes and
 request draining over shared PostgreSQL. It does not change the SSH deployment command.
 
 ### 12.3 Tests in Plain
@@ -2553,7 +2553,7 @@ instead of partial counts. The test command still reports the test failure.
 
 This is the legacy version-1 branch report. For the separate version-2 reports
 of selected statements and captured IF arms, see
-[Authored screenless coverage previews](RETURN-COVERAGE-PREVIEW.md). Use one
+[Authored screenless coverage previews](docs/test-coverage.md). Use one
 preview flag at a time, with `PLAIN_UNIT_COVERAGE` unset.
 
 #### Test-only local module replacements
@@ -2677,7 +2677,7 @@ visitor and an empty working directory. App setup runs again, including setup fo
 memory paths. Test cases use loopback HTTP in both execution modes. Their forms go through the
 ordinary site routes. Use test settings when the app calls external services or uses absolute paths.
 
-The opt-in [Linux mixed fixture preview](docs/mixed-fixture-preview.md) runs the supported app cases in isolated groups of up to four. Reports stay in source order; ordinary fixture runs keep their existing behavior.
+The opt-in [Linux mixed fixture preview](docs/mixed-fixtures.md) runs the supported app cases in isolated groups of up to four. Reports stay in source order; ordinary fixture runs keep their existing behavior.
 
 The commands report every case in source order and identify a failed expectation by its source line,
 expected value and actual value. A failure makes the command exit 1. `run` and `build` leave out test actions.
@@ -2782,7 +2782,7 @@ They follow ordinary keyword capitalization rules. Quoted spellings are still te
 `set enabled to true. if enabled, say "On".` prints `On`. In 2026 the bare words are not literals
 and can still be used as names.
 
-The [edition migration command](EDITION-MIGRATION.md) previews supported local-source
+The [edition migration command](docs/edition-migration.md) previews supported local-source
 renames with `plain migrate-edition FILE --from 2026 --to 2027`. It performs no
 in-place writes: optional `--write NEW_DIRECTORY` creates a separately checked
 source tree. Unsupported or uncertain occurrences remain untouched and are
@@ -2805,7 +2805,7 @@ observations by edition. Their adapter protocol does not use either compiler's i
 - inline buttons under a message and sending a message to everyone.
 
 The optional Linux incremental compilation preview is documented in
-[INCREMENTAL-PREVIEW.md](INCREMENTAL-PREVIEW.md). It does not change Plain syntax,
+[docs/incremental-builds.md](docs/incremental-builds.md). It does not change Plain syntax,
 ordinary frontend behavior, or the default language edition. Its closed subset
 cached build and ordinary clean build must agree on output and diagnostics.
 #### Debug Adapter Protocol

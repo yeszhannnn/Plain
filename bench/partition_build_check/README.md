@@ -1,6 +1,6 @@
 # Incremental checker/compiler preview acceptance
 
-See [Incremental preview](../../INCREMENTAL-PREVIEW.md) for the public commands,
+See [Incremental preview](../../docs/incremental-builds.md) for the public commands,
 eligibility, fallback and cache trust requirements.
 
 Run on Linux with stock Clang, LLD and Boehm GC, using a Rust binary built with

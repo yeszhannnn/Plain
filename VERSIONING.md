@@ -28,7 +28,7 @@ wording, internal IR/cache/FFI formats and explicitly opted-in previews do not a
 a stable promise solely by appearing in a stable compiler release. Promoting a
 preview into a backward-compatible documented feature is a MINOR. This policy does
 not choose support windows or define a release-candidate process. See [maintenance
-policy and the offline rehearsal](LTS.md).
+policy and the offline rehearsal](docs/lts.md).
 
 The compiler release number is **not the vocabulary edition**. A stable release can
 keep default edition 2026 while offering an explicitly opted-in edition preview.

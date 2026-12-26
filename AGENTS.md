@@ -12,79 +12,6 @@ The one rule that matters most: **the compiler never guesses.** If a sentence ca
 ways, it is an error that lists both readings. You fix it with brackets or by rewriting the
 sentence. So a program that compiles means exactly one thing, and you can check what that thing is.
 
-For edition-sensitive changes, run the [conformance samples](conformance/) with both compilers.
-Each sample cites the specification rule and carries its expected outputs independently.
-
-For independent type conflicts in simple assignment/display code, `plain check FILE --all-type-errors`
-reports separate errors when fresh inference can verify they are unrelated. Add `--json` for the
-same exact sentence ranges the LSP uses; see [type diagnostics](TYPE-ERRORS.md).
-
-Release numbers and vocabulary editions are independent; see [the version policy](VERSIONING.md).
-Preview an [edition migration](EDITION-MIGRATION.md) before exporting new source.
-Leave uncertain names, package versions and saved data unchanged.
-
-## Local function modules
-
-For a local library of prefix functions, use `use export score.` and `use private bonus.` in the defining file. Select the public function with `use "math.eng" only score as points.` and call `points of 41`. Give each function a unique first word. See `examples/module_exports`. Keep ordinary `use` for legacy files and packages.
-
-For `plain check FILE --strict`, guard optional references before reading through
-them: `if the courier of sale is something, say the name of the courier of sale.`
-Check again after a write through an alias. Ordinary checking keeps legacy behavior.
-
-For package publication rehearsals, use the [explicit local owner registry](registry/README.md#self-service-publication-to-the-local-owner-registry). Do not put publisher credentials in source or locks. The ordinary publish command prepares index JSON without writing.
-
-## Package command templates
-
-Only in a locked package, use `use template "welcome someone" for "greet someone".` to offer an alternate phrase for an ordinary command defined there. Keep parameter names and order. Import the package directly in each file that uses the phrase. Do not modify the global lexicon.
-
-For a trusted Linux console program, `plain profile FILE` gives partial, cooperative main-thread
-CPU estimates on stderr. Use the hot lines as leads, not exact timings or inclusive stack costs.
-
-For a trusted Linux app, use the private [local trace capture](LOCAL-TRACING.md) to relate timed
-request, database and durable work spans. Do not add request values or authorization headers to the
-trace, and do not treat trace context as authentication.
-
-For deployment experiments with native shared PostgreSQL apps, use the private loopback
-[scaling rehearsal](LOCAL-SCALEOUT.md), not public traffic. Readiness stops new admissions
-to a draining replica; never retry a possibly committed write automatically.
-
-## SQLite operations
-
-To investigate authored SQL, run the built app or reference interpreter with
-PLAIN_SLOW_QUERY_MS set to a whole-millisecond threshold. Slow-query events go to stderr
-with elapsed time, authored file/line and outcome. Do not use connection URLs, SQL text,
-parameters, database error messages or rows as tracing fields.
-
-Use the documented [SQLite backup and restore](SQLITE-BACKUP.md) tool for trusted local
-snapshots. Do not copy a live SQLite file directly or restore over the source. Verify a
-separate copy, compare migration versions and restart a test app against that copy.
-
-## Versioned app APIs
-
-Use explicit paths such as `/api/v1/order` and `/api/v2/order` and expose different named values
-for different wire formats. Declare `the app documents API version "v1".` (once per version)
-for a version-specific document at `/api/v1/openapi.json`. Keep older paths and schemas intact
-when changing a newer version. This does not change REST methods or account checks.
-
-For explicit local SQLite relationships see
-[relational dispatch](examples/web/relational-dispatch.eng). Use a child key,
-a composite junction key and schema-level validation and delete-policy triggers.
-Do not rely on a separate `PRAGMA foreign_keys=ON` to enforce later raw queries.
-
-## Indexes on kept SQLite models
-
-Use `the app declares an index for "orders" on "number".` for a lookup index, or
-`the app declares a unique index for "orders" on "organization" and "number".`
-to enforce a complete key. Name the kept list and stored field keys in quotes.
-A repeated value brings the visitor back to the screen with what they typed and a popup like "This code is already
-in use."; nothing to write for it. To say something else, put `do the following as one change` inside
-`try the following` and check that the error kind is "unique". Don't check for a repeated value by hand first.
-See [the orders app](examples/database_indexes/orders.eng) and SPEC 9.8.2.
-
-For an explicit native loopback live text room, see WEBSOCKET-PREVIEW.md.
-Do not describe it as a generic Plain callback, WSS, a public deployment
-transport, or a replacement for ordinary SSE.
-
 ## How to work
 
 1. Write the program.
@@ -102,6 +29,9 @@ transport, or a replacement for ordinary SSE.
    `plain build program.eng -o program`.
 6. `plain fmt program.eng` lays the program out the standard way (indentation from its real
    structure). It never changes words or meaning.
+
+`plain check program.eng --strict` also asks for a check (`if the courier of sale is something, …`) before every read through a
+value that may be nothing.
 
 MCP server: `plain mcp` (stdio). Tools: `plain_check`, `plain_explain`, `plain_run`
 (with input, arguments and a time limit) and `plain_guide` (this file). An editor can use
@@ -503,6 +433,8 @@ brings in a file by its address: run `plain get program.eng` once to download it
 into `plain-packages/` and record its hash in `plain.lock`. Compiling never uses the network and
 refuses a downloaded file whose hash is not the one in `plain.lock`. Named packages come from a registry:
 `use the package "geometry" version "1.2".` (`plain search WORD` finds them; `plain get` locks the version).
+In a file for others, `use export score.` and `use private bonus.` say which functions they may call; they write
+`use "math.eng" only score as points.` and `points of 41` (see `examples/module_exports`).
 Starter packages: `stats` (median, mode, variance), `geometry`, `validate` (`if x is an email`), `csv`, `calendar`,
 `parts` (ready parts for app screens).
 
@@ -591,6 +523,10 @@ that's all.
   and taps run once at the start and can fill it. `their shards` then is an error.
 - `the app keeps shards in the database "ops.db".` keeps them in SQLite by themselves (a row for each `shard`, a column
   for each field; no SQL): only changed rows are written, and a new field becomes a new column.
+- `the app declares a unique index for "orders" on "organization" and "number".` (or `an index`) for a kept list in SQLite:
+  a repeated value brings the visitor back to the screen with what they typed and a popup like "This code is already in
+  use." To say something else, put `do the following as one change` inside `try the following` and check that the error kind
+  is "unique". Don't look for a repeated value by hand first.
 - `the app answers "/api/shards" with the shards as json.` adds a GET endpoint. Use `their shards` for data
   belonging to the visitor with the current cookie. The app lists its endpoints at `/api` and serves their
   OpenAPI schema at `/openapi.json`. See [examples/apps/api.eng](examples/apps/api.eng).
@@ -719,239 +655,32 @@ answer is checked against the declared type.
 | `say the count of orders.` | `the count of x` is a table named count | `say the number of items in orders.` |
 | `for every x in xs at the same time, say x.` | parallel work can't print | compute the values in parallel, then print |
 
-The full reference is `SPEC.md`; every synonym is in `lexicon.json`.
+## The rest, and where it is described
 
-On Linux with system Clang, `PLAIN_OBJECT_CACHE` opts native CLI builds into a private
-application object cache. Only use an explicitly trusted absolute directory with mode
-0700 outside the project. Keep normal builds uncached unless opted in. Never cache or
-reuse the final executable. The cache is distinct from compiler runtime objects.
+The full reference is `SPEC.md`; every synonym is in `lexicon.json`. These need more than a sentence or two; read the page
+before using them.
 
-For bounded binary copies use `copy file "source" to new file "target" in blocks of 65536 bytes.` Add `up to 10 bytes` before the period for a prefix. Use fresh paths in trusted local directories supporting hard links. See SPEC §5.8.
+| To do this | Read |
+|---|---|
+| let people sign in with Google, GitHub, GitLab or an OpenID Connect service | [sign-in](docs/sign-in.md) |
+| confirm emails and reset passwords by a link: `the app has accounts with email links.` | SPEC, "email links" |
+| keep an app's data in PostgreSQL, or run several copies of one app on it | [PostgreSQL](docs/postgresql.md), [shared apps](docs/shared-postgresql.md) |
+| show a page of rows from a big existing table | [database pages](docs/database-pages.md) |
+| rename or change columns of an app that has data | [database migrations](docs/database-migrations.md) |
+| copy a database that is in use | [SQLite backup](docs/sqlite-backup.md) |
+| give each person their own records, or several organizations in one app | SPEC, "Owner-bound records" and "Workspaces" |
+| check a JSON request before it changes anything, or serve a resource with GET, PUT, PATCH and DELETE | SPEC, "the app checks" and "as a resource" |
+| keep two versions of an API side by side | SPEC, `the app documents API version "v1".` |
+| keep uploads in S3 or a service like it | [S3 uploads](docs/s3-uploads.md) |
+| show long lists: only the visible rows are drawn | [tables and rosters](docs/window-tables.md) |
+| update one small part of a screen live | [live fragments](docs/live-fragments.md) |
+| use Redis | SPEC, "Redis" |
+| read and write XML, YAML or TOML; Excel; PDF; images; archives; folders | [formats](standard-formats/README.md), [Excel](stdlib/EXCEL.md), [PDF](extras/pdf/README.md), SPEC "Images", [archives](docs/archives.md), [files and folders](filesystem-tools/README.md) |
+| call a C library that takes a struct or bytes; keep a Python worker running | [C packets](examples/c_packet/README.md), [Python worker](docs/python-worker.md) |
+| find slow queries, trace requests, see where the time goes | SPEC, `PLAIN_SLOW_QUERY_MS`, [tracing](docs/local-tracing.md), `plain profile FILE` |
+| build for WebAssembly | [WASI](docs/wasi-memory.md) |
+| test with files prepared for each case, or see which branches the tests reach | SPEC, `--fixtures`, [coverage](docs/test-coverage.md) |
+| publish, find and check packages | [registry](registry/README.md) |
+| know what stays the same between versions, or move to another edition | [compatibility](COMPATIBILITY.md), [editions](docs/edition-migration.md) |
 
-Use `plain debug FILE --parallel` (Linux console programs) to see background work on its own threads: `tasks`, `where N` and
-breakpoints like `break work.eng:2`. Plain `plain debug` runs it in order.
-
-Incremental compile preview (`check|build FILE --incremental`):
-keep default frontend behavior and ordinary LLVM IR unchanged. Preserve
-the closed zero-argument literal/forwarding checker gate; do not substitute
-cached solved signatures into contextual inference. The acceptance scripts in
-`bench/partition_build_check/` compare both frontends and count checked bodies
-and compiled objects rather than timing.
-
-For the opt-in [Linux mixed fixture preview](docs/mixed-fixture-preview.md), keep each case's port, file, SQLite state, and environment separate. Keep reports in source order and do not change ordinary fixture runs.
-
-To check an authored JSON POST before it can write data, declare the path, query and body kinds:
-`the app checks "/api/orders/{warehouse}" with path "warehouse" query "delivery" and body "order".`
-Match it with `when someone posts to "/api/orders/{warehouse}"`. Give fields explicit number,
-text or yes/no types. Read path/query with validated form fields and convert the original body to its
-kind inside the handler. Clients send application/json, the visitor cookie and X-Plain-CSRF.
-A bad field returns 400 and never runs the handler; /openapi.json publishes the request types.
-
-For a session-scoped untyped JSON object, write the app serves "/api/order" as a resource.
-Outside the app, clients must keep the visitor cookie and send X-Plain-CSRF on writes. Add
-for "operator" only for a declared account role. Do not treat this declaration as a public
-collection, a stored database table, typed request binding, or nested merge patch.
-
-For the [local durable queue preview](DURABLE-QUEUE-PREVIEW.md), keep compiled handlers proposal-only; the fenced queue transaction records the unique invoice receipt.
-
-For old app databases, use migration-preview FILE before exercising the
-managed write path. Do not edit the reserved migration journal; failed
-writes roll back both their added columns and version receipts.
-
-For a managed column rename, update the app field declaration, preview the
-explicit rename, then apply while app writers are stopped. Do not emulate
-a rename by adding a field or editing recorded migration receipts.
-
-For PostgreSQL queries and app collections, use a PostgreSQL URI and numbered SQL
-parameters bound by `with`. Keep credentials in libpq configuration, not Plain
-source. PostgreSQL collections use ordered JSONB rows. See [POSTGRESQL.md](POSTGRESQL.md).
-
-### Offline notes
-
-Use [the local offline-notes example](examples/apps/offline/README.md) only for an expressly
-permitted nonsensitive collection. Keep account responses out of service-worker caches; preserve
-the operation ID on retry and ask the user to resolve a revision conflict.
-
-### Owner-bound records
-
-To opt in, declare accounts, a shared in-memory list and a rule such as
-`the app serves "/api/orders" as owned "orders" keyed by "code" owned by "courier" editing "status" for "courier".`
-Seed flat text records with unique ASCII keys and owner emails at startup, then link to
-`/owned/orders`. Leave the protected list out of custom handlers, aliases and APIs.
-For workspace ownership, follow the Workspace-scoped owned records section of SPEC and the
-runnable `examples/workspaces/dispatch.eng`. Require the user's tenant/account invitation proof,
-not their self-registered email alone. Close an old EventSource before switching workspaces,
-ignore its late callbacks, and use the new server-issued epoch for SSE and PATCH.
-For two same-host instances of this example, use a trusted absolute `PLAIN_WORKSPACE_DATABASE`
-and a unique `PLAIN_WORKSPACE_NAMESPACE`. Optional local `PLAIN_WORKSPACE_REDIS` never decides
-authorization or replaces SQLite revision checks. Do not combine this mode with the shared
-PostgreSQL preview, use Redis as the database, or use a namespace from a requester.
-The generated card and JSON PATCH edit only the named text field and require CSRF.
-
-### Local Redis
-
-On Linux use `read from redis (endpoint, key, timeout) into memo.`,
-`write to redis (endpoint, key, text, ttl, timeout).` and `delete from redis (endpoint, key, timeout).`
-Timeout and TTL are whole milliseconds. Read returns text or nothing; use `defaulting to`.
-An optional final password can come from the environment. Use an absolute socket path or
-`127.0.0.1:PORT`. Errors have kind `redis`; a timeout does not prove that a write was not applied.
-
-For multiple equivalent native Linux instances, use one dedicated PostgreSQL database and the
-same literal URI for the kept lists and the memory sentence.
-See [the shared app preview](SHARED-POSTGRESQL-APP.md). Do not use it as an arbitrary SQL or external-effect transaction.
-
-For bounded existing-table views use an authored database page (DATABASE-PAGES.md).
-Carry the last sort value and unique _id together.
-### Account email links
-
-On HTTPS opt in using `the app has accounts with email links.` and configure the trusted
-`PLAIN_PUBLIC_ORIGIN`, `SMTP_URL` and `SMTP_FROM`. Use the generated Email links screen.
-Confirmation links last 24 hours, reset links 15 minutes, and opening a link only stages it.
-The confirmation form chooses the initial password, never the signup requester. This opt-in uses only in-memory accounts; do not mix it with persistence, `signing in with …`, owned/workspace records, or WebSocket rooms.
-The CSRF-protected confirmation/password tap consumes the purpose-bound link. Never log bearer
-tokens or attach a real mailbox during tests. Keep ordinary accounts unchanged unless opting in.
-
-For native file boxes, the [S3-compatible upload adapter](S3-UPLOAD-PREVIEW.md) preserves the visitor-private URL and existing checks. Local uploads stay the default.
-
-For columns that wrap to their available space instead of the viewport, use
-[Courses](examples/apps/courses/courses.eng) and its linked stylesheet. Set
-`--plain-tracks`, `--plain-align` and `--plain-gap` on the target grid.
-Write filters before results so keyboard and reading order survive resizing.
-
-For the [keyed choice preview](KEYED-COURIER-PREVIEW.md), keep the stable instance key separate from permission checks; verify two instances and keyboard focus in a real browser.
-
-Opt in through an authored stylesheet with `:root { --plain-badge-motion: 1; }` (no new Plain syntax).
-A same-screen response that only changes status badges keeps the surrounding DOM and focus.
-Do not add unrelated popups or structural changes if a tap is meant to update just its badge.
-Reduced-motion users get the final badge without its fade. For presence transitions, use one
-optional flat badge directly in the screen form, without simultaneously changing other content.
-Interactive or general structural replacements keep the ordinary screen path.
-
-For a sortable record list use `show a roster of their shards with the columns name and zone, opening the "Shard" screen.` See [windowed tables and rosters](WINDOW-TABLES.md); arbitrary card loops are unchanged.
-
-For reorderable cards, use the documented one-board stylesheet contract and an authored
-CSRF-protected move rule. Check revision, source key, bounds and authority; keep persistence
-in application state. See `examples/apps/reorder/board.eng`.
-
-For [optimistic keyed choices](OPTIMISTIC-PICKER.md), keep one pending save per instance; reconcile real server responses without replacing an adjacent draft or moving focus.
-For a local route use show a routemap with comma-separated groups of
-label, latitude, longitude, and opening an authored record screen.
-Keep the ordered stop links visible: they are the keyboard-accessible
-alternative when the schematic cannot be drawn.
-
-Use the [local component adapter contract](examples/apps/calendar/README.md)
-to enhance a keyed picker. Only load reviewed local code. Keep server checks,
-the native picker fallback, and test disposal on real browser navigation.
-
-For shared screens, use [live fragments](LIVE-FRAGMENTS.md) for small display-only updates. Keep search, forms and interactive components outside live fragments, and give each fragment a stable name unique on its generated screen.
-
-For whole-number sets, FIFO queues, LIFO stacks and min-heaps, use the
-[collections package](registry/README.md#collections-100). Do not write to its
-backing list directly.
-
-Use `binary integer 2 at 1 from packet "big"` to read a signed binary
-field. Replace a buffer using `set packet to binary integer 2 at 1 in packet "big" with 258.`
-Use `binary decimal` for 4- or 8-byte IEEE 754 fields. Positions start at
-one; checked bounds failures have error kind `buffer`.
-
-For [archive work](ARCHIVES.md), use the reserved worker rather than unbounded extraction. Keep the authored destination new, the output limit explicit, and both native and reference tests.
-
-For XML, YAML or TOML, use the optional [structural format library](standard-formats/README.md) with the existing Python ABI. Treat the document as data, provide a safe diagnostic filename and keep structure separate from output formatting.
-
-
-For bounded image files, see the optional Pillow-backed functions and strict upload
-validation in the specification and `examples/optional/images/image-processing.eng`. Do not pass
-visitor-supplied filesystem paths to the Python image functions.
-
-For offline PDF tables, use the [local PDF adapter](extras/pdf/README.md).
-Supply a trusted TrueType font with glyphs for all text. Verify pagination,
-embedded Unicode fonts and copied text with an independent PDF reader.
-
-For Excel data use the optional [XLSX bridge](stdlib/EXCEL.md) with explicit
-cell kinds. Treat identifiers like 0012 and formula-looking text as text.
-Represent a blank by omitting the cell, not by writing zero.
-
-For extended directory and file operations, use the optional
-[filesystem library](filesystem-tools/README.md) in a dedicated caller-owned
-working directory. Its replacement guarantee covers stable caller-controlled
-slots and pre-publication failures; ordinary writes are not atomic replacements.
-
-For [typed loopback sockets](LOOPBACK-SOCKETS.md), keep addresses local, distinguish
-byte buffers from text, use one bounded deadline per operation, and verify explicit
-close and port reuse.
-
-Use the [typed C packet ABI](examples/c_packet/README.md) for a trusted C
-library that consumes a tag/scale header and a length-aware buffer. Declare
-the matching release symbol; writers must not keep or mutate borrowed input.
-
-For trusted Linux Python integrations, see [worker reuse and typed list batches](PYTHON-WORKER.md).
-Do not enable reuse for functions requiring per-call state reset or across separate trust domains.
-
-Build the [static registry catalog](registry/README.md#static-catalog) from
-the checked package index. Give each starter package an authored example
-and run the exact version-page snippet through the loopback install check.
-
-To test verified registry ownership, use `tools/registry_owners.py` with a disposable loopback database.
-An invited verified publisher must accept before publishing, and revocation blocks subsequent releases.
-Reserve and assign existing names through the local operator instead of claiming them.
-
-Package versions are solved across the reachable import graph before installing.
-Test compatible prefixes, both conflict chains, rejected candidates and unchanged
-lock and cache on failure with a loopback registry; compare both CLI lock files.
-
-For [organization-private packages](registry/README.md#organization-private-packages-local-registry),
-use the exact registry scope and an independently issued read-only credential. Never put credentials in
-URLs, source, lockfiles or logs. Keep private packages' lockfiles and cached source private.
-
-Before treating an additive package version as compatible, use the
-[local callable compatibility report](registry/PACKAGE-COMPAT.md) with
-known clients. Only opt into running examples when their code is trusted.
-
-## Versioned library documentation
-
-Use `plain docs PACKAGE X.Y.Z` for pinned named packages with explicit prefix function or
-ordinary command exports. Document one caller sentence per `Example:` comment. Keep internal
-helpers unlisted and preserve the emitted lock with distributed examples.
-
-Use `plain audit FILE --advisories LOCAL.json` to check locked named dependencies
-against a trusted local advisory snapshot before explicitly choosing an update.
-An incomplete audit is not a clean result.
-
-### Navigate to a definition
-
-Use `plain lsp` and a client's Go to Definition on a checked name, named field
-or command reference. Follow the resolved source link, not a text search for
-the same words in another module. Save imports before navigating. See the
-[editor reproduction](editors/vscode/README.md#go-to-definition).
-
-Use Plain LSP [Find All References](editors/vscode/README.md#find-all-references)
-for checked usage locations in one project, not a text search of comments or
-quoted values. Deleted files are never indexed.
-
-For an unresolved exported call in an editor, [automatic import](editors/vscode/AUTO-IMPORTS.md)
-offers verified source choices. Choose one explicitly; do not replace a user's existing import
-or install a package automatically.
-
-Use [LSP Rename Symbol](editors/vscode/README.md#rename-a-project-local-function)
-for a checked project-local prefix function. A rejected rename does not edit
-files; do not replace lexical lookalikes globally.
-
-For local source reload, use the [development supervisor](examples/dev_reload/README.md)
-with a read-only readiness path and compatible remembered state. Verify with
-a signed-in browser, a source change, and a deliberately failed candidate.
-
-The stdio DAP reuses the reference sentence debugger in a subprocess.
-For debugger changes reproduce imported source stops, locals and caller
-frames with the DAP wire test; do not widen it to attach, evaluate or network
-transports. The editor's launch UI is a separate integration.
-
-For long-running WASI calculations, use the checked `PLAIN_WASI_MEMORY=regions`
-subset only for closed, whole-number scratch work. Do not treat it as general
-GC or as authority to use host files. See [WASI memory and host
-capabilities](WASI-MEMORY.md) for the exact supported subset and host setup.
-
-For proposals that change syntax or meaning, see the [RFC process](rfcs/README.md).
-Selecting the 2027 preview does not change the default edition.
-
-Use the compiler from each [documentation snapshot](site/VERSIONED-DOCS.md) to check its examples.
-Mark a missing example as unavailable instead of copying one from another version.
+What a person keeps secret (keys, passwords, tokens) goes in the environment, never in a program, a test, a lock file or a log.

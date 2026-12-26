@@ -18,7 +18,7 @@ declared end, keep archives identifiable and document replacement and migration.
 | Declared LTS line | Each declaration sets start/end and targets. None is declared here. | Select only verified patch releases listed in the maintainer-approved line catalogue. Verify and pin the archive/version separately. Do not use latest-stable plain update to stay on the line. |
 | Opt-in edition preview | No support term or compatibility promise for the preview. | Select the documented preview edition explicitly with an appropriate toolchain. Never put this channel into an LTS catalogue. |
 
-The frozen fixture [support plan](tests/fixtures/lts/support-plan.json) describes
+The frozen fixture [support plan](../tests/fixtures/lts/support-plan.json) describes
 rehearsal/lts-1.4, with fictional inclusive dates 2040-01-01 through 2040-12-31,
 pinned local archive updates and edition 2026. Its rehearsal/preview branch
 has no support dates, uses the explicit 2027 edition selector, and never
@@ -34,7 +34,7 @@ selects a maintained archive. Neither row is an actual release or deadline.
    Run its regression, frozen compatibility and relevant target tests. Preserve
    the edition, existing valid inputs, historical data and locks. Require target
    evidence before claiming a platform in the release declaration.
-3. Choose the next PATCH under [VERSIONING.md](VERSIONING.md). Verify archive,
+3. Choose the next PATCH under [VERSIONING.md](../VERSIONING.md). Verify archive,
    metadata and actual compiler version. Document rollback to a known-good
    package and any data-backup requirements. The preview must not be required.
 4. Maintainers approve the release, scope, support dates and publication

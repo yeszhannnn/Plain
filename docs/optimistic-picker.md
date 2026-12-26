@@ -1,6 +1,6 @@
 # Optimistic keyed selection preview
 
-This builds on the [keyed choice preview](KEYED-COURIER-PREVIEW.md).
+This builds on the [keyed choice preview](keyed-picker.md).
 Build the app with `PLAIN_EXPERIMENTAL_KEYED_PICKER=1`. At runtime,
 `PLAIN_EXPERIMENTAL_OPTIMISTIC_PICKER=1` opts in only keyed pickers
 whose authored event slug begins with `optimistic-`. Other pickers,
@@ -26,7 +26,7 @@ commit. No retries, background queue or cross-visit drafts are added.
 
 To try this with Dispatch, make a composed source file in a private
 test working directory, using the existing app and the authored
-role-checked [overlay](examples/apps/dispatch-optimistic-overlay.eng):
+role-checked [overlay](../examples/apps/dispatch-optimistic-overlay.eng):
 
 ```sh
 python3 tools/make_optimistic_dispatch.py > dispatch-quick.eng

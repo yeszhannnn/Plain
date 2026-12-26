@@ -45,7 +45,7 @@ in its configured schema. Use libpq's normal local configuration or password
 file; do not put passwords in source. A connection is opened for each call.
 This does not introduce connection pooling, cross-list transactions, relational
 migration support for PostgreSQL, or by itself protection against concurrent
-whole-list writes. The separate [shared app memory preview](SHARED-POSTGRESQL-APP.md)
+whole-list writes. The separate [shared app memory preview](shared-postgresql.md)
 can serialize an opt-in app's PostgreSQL writes. Existing SQLite behavior is unchanged.
 
 ## Local verification

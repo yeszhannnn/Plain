@@ -6,8 +6,8 @@ Vocabulary edition: 2026.
 ## Part 1. The language as a person sees it
 
 This is all someone writing programs needs to know. The other parts describe the inside of the
-compiler, which users never see. The full reference is [SPEC.md](SPEC.md); the guide for AI agents is
-[AGENTS.md](AGENTS.md).
+compiler, which users never see. The full reference is [SPEC.md](../SPEC.md); the guide for AI agents is
+[AGENTS.md](../AGENTS.md).
 
 ```text
 say hello five times.
@@ -496,6 +496,6 @@ Correctness and tools (M19):
 34. A debugger in `plain`. (done: native sentence hooks, stepping, breakpoints, names, call stacks and
     compiler readings with the same terminal commands as the reference debugger. Editor DAP support is future work.)
 
-What is missing now is listed in section 14 of [SPEC.md](SPEC.md). Plain will not replace the ecosystems
+What is missing now is listed in section 14 of [SPEC.md](../SPEC.md). Plain will not replace the ecosystems
 of Python or Java with their hundreds of thousands of libraries: that takes years of a community. The
 bridge to C and Python lets programs use their libraries already.
