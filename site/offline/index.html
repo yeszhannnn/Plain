@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="offline.css">
 <main>
 <h1>Plain offline console</h1>
-<p>A single-file preview for whole numbers, selected lists and functions, read-only records, and bounded JSON path lookups for keys, raw fragments, list items, shapes, and selected scalar values. Parallel maps run in order on one worker. No files, network, or live prompts. Prewritten terminal input is optional.</p>
+<p>A single-source-file preview. Check and Explain support more syntax than Run. Run supports selected console arithmetic, lists, record fields, functions, JSON, patterns, and dates. Parallel maps run in order on one worker. No host files, network, or live prompts. Optional prewritten answers and a one-use read-only virtual text file are separate preview modes. Named-zone dates are limited to Europe/Lisbon, Europe/Berlin and America/New_York from 2000 through 2036; UTC and numeric offsets are supported.</p>
 <label for="examples">Shipped examples</label>
 <select id="examples" disabled><option value="">Choose an example…</option></select>
 <label for="source">program.eng</label>
@@ -19,6 +19,12 @@ say "Total: " and then total.
 <label for="stdin">Prewritten terminal answers (optional, not live prompts)</label>
 <p id="stdin-help">Enter one answer per line, in the order the program will ask. Include a blank line for an empty answer. A Run consumes and clears this text; it will never replay answers automatically. Leave blank for no input. No answers are prefilled.</p>
 <textarea id="stdin" aria-describedby="stdin-help" spellcheck="false" autocomplete="off" rows="4" disabled></textarea>
+<label for="virtual-enabled"><input id="virtual-enabled" type="checkbox" autocomplete="off" disabled> Enable one read-only in-memory text file for this Run</label>
+<p id="virtual-help">No computer files are opened. If enabled, type one filename without paths and its text; leave both fields empty for an empty virtual namespace. A valid name not present in this namespace raises a normal Plain file error. Run clears and disables this data. Nothing is prefilled.</p>
+<label for="virtual-name">Virtual filename (optional, neutral ASCII basename)</label>
+<input id="virtual-name" type="text" aria-describedby="virtual-help" maxlength="64" autocomplete="off" disabled>
+<label for="virtual-text">Virtual file text (optional, up to 8192 UTF-8 bytes)</label>
+<textarea id="virtual-text" aria-describedby="virtual-help" spellcheck="false" autocomplete="off" rows="4" disabled></textarea>
 <div>
 <button id="check" disabled>Check</button>
 <button id="explain" disabled>Explain</button>

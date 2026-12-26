@@ -1,10 +1,12 @@
 "use strict";
 const MAX_SOURCE = 8192;
 const MAX_STDIN = 8192;
+const MAX_VIRTUAL_NAME = 64;
+const MAX_VIRTUAL_TEXT = 8192;
 const MAX_OUTPUT = 64 * 1024;
 const EXPECTED = ["number", "text", "line"];
 
-self.onmessage = async ({ data: { compiler, source, mode, stdin = "" } }) => {
+self.onmessage = async ({ data: { compiler, source, mode, stdin = "", virtualFile = null } }) => {
   try {
     const sourceBytes = new TextEncoder().encode(source);
     if (sourceBytes.length > MAX_SOURCE) throw new Error("The offline editor accepts at most 8192 UTF-8 bytes.");
@@ -13,14 +15,33 @@ self.onmessage = async ({ data: { compiler, source, mode, stdin = "" } }) => {
     const inputBytes = new TextEncoder().encode(mode === 2 ? stdin : "");
     stdin = "";
     if (inputBytes.length > MAX_STDIN) throw new Error("Offline prewritten input accepts at most 8192 UTF-8 bytes and 256 lines.");
+    const enabled = mode === 2 && virtualFile !== null;
+    if (enabled && (virtualFile.enabled !== true || typeof virtualFile.name !== "string" || typeof virtualFile.text !== "string")) {
+      throw new Error("Virtual input requires an explicit enabled Run.");
+    }
+    if (enabled && (virtualFile.name.length > MAX_VIRTUAL_NAME || virtualFile.text.length > MAX_VIRTUAL_TEXT)) {
+      throw new Error("Virtual file input is limited to a 64-byte basename and 8192 UTF-8 text bytes.");
+    }
+    const resourceEncoder = new TextEncoder();
+    const nameBytes = resourceEncoder.encode(enabled ? virtualFile.name : "");
+    const textBytes = resourceEncoder.encode(enabled ? virtualFile.text : "");
+    virtualFile = null;
+    if (nameBytes.length > MAX_VIRTUAL_NAME || textBytes.length > MAX_VIRTUAL_TEXT) {
+      throw new Error("Virtual file input is limited to a 64-byte basename and 8192 UTF-8 text bytes.");
+    }
     const { exports: e } = await WebAssembly.instantiate(compiler);
     new Uint8Array(e.memory.buffer).set(sourceBytes, e.plain_browser_input());
     new Uint8Array(e.memory.buffer).set(inputBytes, e.plain_browser_stdin());
+    new Uint8Array(e.memory.buffer).set(nameBytes, e.plain_browser_virtual_name());
+    new Uint8Array(e.memory.buffer).set(textBytes, e.plain_browser_virtual_text());
     let size;
     try {
-      size = e.plain_browser_request_with_input(sourceBytes.length, mode, inputBytes.length);
+      size = e.plain_browser_request_with_resources(sourceBytes.length, mode, inputBytes.length,
+        Number(enabled), nameBytes.length, textBytes.length);
     } finally {
       inputBytes.fill(0);
+      nameBytes.fill(0);
+      textBytes.fill(0);
     }
     if (size > 256 * 1024) throw new Error("Compiler response exceeded its limit.");
     const answer = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(

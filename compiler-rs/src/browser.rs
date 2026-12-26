@@ -9,6 +9,8 @@ const FILE: &str = "program.eng";
 const MAX_SOURCE: usize = 8 * 1024;
 const MAX_STDIN: usize = 8 * 1024;
 const MAX_STDIN_LINES: usize = 256;
+const MAX_VIRTUAL_NAME: usize = 64;
+const MAX_VIRTUAL_TEXT: usize = 8192;
 const MAX_CONSOLE_OUTPUT: usize = 64 * 1024;
 
 fn problem(line: u32, message: &str) -> EngError {
@@ -19,6 +21,37 @@ fn action(source: &str, mode: u32) -> Res<Value> {
     action_with_input(source, mode, "")
 }
 fn action_with_input(source: &str, mode: u32, stdin: &str) -> Res<Value> {
+    action_with_resources(source, mode, stdin, None)
+}
+
+// A single neutral ASCII basename, never a platform path. Case-sensitive
+// comparison is simply against the supplied name; no filesystem is consulted.
+fn neutral_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= MAX_VIRTUAL_NAME
+        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && name.split('.').all(|part| !part.is_empty() && part.bytes().all(|b|
+            b.is_ascii_alphanumeric() || matches!(b,b'-'|b'_')))
+        && !{
+            let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+            matches!(stem.as_str(),"CON"|"PRN"|"AUX"|"NUL") ||
+                (stem.len()==4 && (stem.starts_with("COM") || stem.starts_with("LPT"))
+                && matches!(stem.as_bytes()[3], b'0'..=b'9'))
+        }
+}
+#[derive(Clone,Copy)]
+struct VirtualFile<'a> { name: &'a str, text: &'a str }
+impl<'a> VirtualFile<'a> {
+    fn checked(name: &'a str, text: &'a str) -> Res<Self> {
+        if !name.is_empty() && !neutral_name(name) {
+            return Err(problem(0, "A virtual filename must be a neutral ASCII basename, at most 64 bytes, without paths."));
+        }
+        if text.len()>MAX_VIRTUAL_TEXT || text.contains('\0') || name.is_empty()&&!text.is_empty() {
+            return Err(problem(0, "Virtual file text is limited to 8192 UTF-8 bytes, without NUL; an empty namespace has no text."));
+        }
+        Ok(Self{name,text})
+    }
+}
+fn action_with_resources(source: &str, mode: u32, stdin: &str, virtual_file: Option<VirtualFile<'_>>) -> Res<Value> {
     if stdin.len() > MAX_STDIN || stdin.split_inclusive('\n').count() > MAX_STDIN_LINES {
         return Err(problem(0, "Offline prewritten input accepts at most 8192 UTF-8 bytes and 256 lines."));
     }
@@ -44,7 +77,7 @@ fn action_with_input(source: &str, mode: u32, stdin: &str) -> Res<Value> {
         2 => {
             let mut emit = Emitter { types: &p.types, code: vec![], texts: vec![],
                 vars: HashMap::new(), locals: 0 };
-            if let Err(err)=emit.body(&p.prog) { return interpret(&p.prog, &p.types, stdin).ok_or(err); }
+            if let Err(err)=emit.body(&p.prog) { return interpret(&p.prog, &p.types, stdin, virtual_file).ok_or(err); }
             let wasm = emit.finish();
             Ok(json!({"ok": true, "wasm": wasm, "texts": emit.texts}))
         }
@@ -311,6 +344,8 @@ mod interface {
     thread_local! {
         static INPUT: RefCell<[u8; MAX_SOURCE]> = const { RefCell::new([0; MAX_SOURCE]) };
         static STDIN: RefCell<[u8; MAX_STDIN]> = const { RefCell::new([0; MAX_STDIN]) };
+        static VIRTUAL_NAME: RefCell<[u8; MAX_VIRTUAL_NAME]> = const { RefCell::new([0; MAX_VIRTUAL_NAME]) };
+        static VIRTUAL_TEXT: RefCell<[u8; MAX_VIRTUAL_TEXT]> = const { RefCell::new([0; MAX_VIRTUAL_TEXT]) };
         static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     }
 
@@ -325,12 +360,28 @@ mod interface {
     }
 
     #[no_mangle]
+    pub extern "C" fn plain_browser_virtual_name() -> *mut u8 {
+        VIRTUAL_NAME.with(|p| p.borrow_mut().as_mut_ptr())
+    }
+
+    #[no_mangle]
+    pub extern "C" fn plain_browser_virtual_text() -> *mut u8 {
+        VIRTUAL_TEXT.with(|p| p.borrow_mut().as_mut_ptr())
+    }
+
+    #[no_mangle]
     pub extern "C" fn plain_browser_request(size: usize, mode: u32) -> usize {
         plain_browser_request_with_input(size, mode, 0)
     }
 
     #[no_mangle]
     pub extern "C" fn plain_browser_request_with_input(size: usize, mode: u32, input_size: usize) -> usize {
+        plain_browser_request_with_resources(size, mode, input_size, 0, 0, 0)
+    }
+
+    #[no_mangle]
+    pub extern "C" fn plain_browser_request_with_resources(size: usize, mode: u32, input_size: usize,
+        virtual_enabled: u32, name_size: usize, text_size: usize) -> usize {
         let result = INPUT.with(|p| {
             let p = p.borrow();
             let source = p.get(..size).and_then(|b| std::str::from_utf8(b).ok())
@@ -339,11 +390,28 @@ mod interface {
                 let input = input.borrow();
                 let stdin = input.get(..input_size).and_then(|b| std::str::from_utf8(b).ok())
                     .ok_or_else(|| problem(0, "Invalid or oversized UTF-8 input."))?;
-                action_with_input(source, mode, stdin)
+                VIRTUAL_NAME.with(|name| VIRTUAL_TEXT.with(|text| {
+                    let name=name.borrow();
+                    let text=text.borrow();
+                    let virtual_file = match (virtual_enabled, name_size, text_size) {
+                        (0,0,0) => None,
+                        (1,_,_) if mode==2 => {
+                            let name = name.get(..name_size).and_then(|b| std::str::from_utf8(b).ok())
+                                .ok_or_else(|| problem(0, "Invalid or oversized UTF-8 virtual filename."))?;
+                            let text = text.get(..text_size).and_then(|b| std::str::from_utf8(b).ok())
+                                .ok_or_else(|| problem(0, "Invalid or oversized UTF-8 virtual file text."))?;
+                            Some(VirtualFile::checked(name,text)?)
+                        }
+                        _ => return Err(problem(0, "Virtual input requires an explicit enabled Run.")),
+                    };
+                    action_with_resources(source, mode, stdin, virtual_file)
+                }))
             })
         });
-        // The explicit transcript is consumed by one request only.
+        // All explicit user data is consumed by one request only.
         STDIN.with(|p| p.borrow_mut().fill(0));
+        VIRTUAL_NAME.with(|p| p.borrow_mut().fill(0));
+        VIRTUAL_TEXT.with(|p| p.borrow_mut().fill(0));
         let result = result.unwrap_or_else(|error| {
             json!({"ok": false, "line": error.line, "message": error.message})
         });
@@ -712,6 +780,7 @@ struct Fault {
 struct CoreRun<'a> {
     types: &'a Types,
     stdin: std::cell::RefCell<std::str::SplitInclusive<'a, char>>,
+    virtual_file: Option<VirtualFile<'a>>,
     command_depth: std::cell::Cell<u32>,
     line: std::cell::Cell<u32>,
     output_limit: std::cell::Cell<bool>,
@@ -894,6 +963,16 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
                 let n=number(self.eval(&args[1],f)?)?;
                 Text(self.date_result(crate::dates::preview::add(&text,n,unit,op.ends_with("_before")))?)
             }
+        }
+        Ex::Builtin(op, args) if op == "file_text" && args.len()==1 => {
+            // No default file capability: denial is not a catchable Plain I/O error.
+            let file=self.virtual_file?;
+            let Text(name)=self.eval(&args[0],f)? else {return None;};
+            if !neutral_name(&name) {return None;}
+            if name!=file.name {
+                return self.raise("file",format!("I can't read the file \"{name}\"."));
+            }
+            Text(file.text.to_owned())
         }
         Ex::Builtin(op, args) if op == "pattern_all" && args.len() == 2 => {
             let Text(source) = self.eval(&args[0],f)? else { return None; };
@@ -1516,9 +1595,9 @@ fn block(&self, body:&[S],f:&mut Frame,out:&mut String,console:bool)->Option<Opt
 }
 }
 
-fn interpret(body: &[S], types: &Types, stdin: &str) -> Option<Value> {
+fn interpret(body: &[S], types: &Types, stdin: &str, virtual_file: Option<VirtualFile<'_>>) -> Option<Value> {
     let mut out = String::new();
-    let run = CoreRun { types, stdin: std::cell::RefCell::new(stdin.split_inclusive('\n')), command_depth: Default::default(), line: Default::default(), output_limit: Default::default(), pending_fault: Default::default(), caught_fault: Default::default() };
+    let run = CoreRun { types, stdin: std::cell::RefCell::new(stdin.split_inclusive('\n')), virtual_file, command_depth: Default::default(), line: Default::default(), output_limit: Default::default(), pending_fault: Default::default(), caught_fault: Default::default() };
     if run.block(body, &mut Frame::new(), &mut out, true).is_some() {
         Some(json!({"ok": true, "console": out}))
     } else {

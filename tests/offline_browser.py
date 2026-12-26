@@ -44,7 +44,7 @@ def example_matrix(page, folder, native):
     out = page.locator("#output")
     names = chooser.locator("option").all_text_contents()[1:]
     assert names == [name.replace("_", " ") +
-        ("" if name in RUNNABLE else " (prewritten input preview)" if name == "quiz" else " (check/explain only)") for name in EXAMPLES], names
+        ("" if name in RUNNABLE else " (prewritten input preview)" if name == "quiz" else " (virtual-file preview)" if name == "errors" else " (check/explain only)") for name in EXAMPLES], names
     path = folder / "program.eng"
     for index, name in enumerate(EXAMPLES):
         chooser.select_option(str(index))
@@ -81,6 +81,35 @@ def example_matrix(page, folder, native):
                     assert subprocess.check_output([native, "run", str(path)], text=True) == expected
                 assert out.text_content() == expected, (name, label)
                 print(f"{name:12} {label:7} CHECK/EXPLAIN/RUN matched ({len(expected.splitlines())} lines)")
+            elif name == "errors":
+                expect(status).to_have_text("Stopped with a problem.")
+                expect(out).to_contain_text("The offline Run target supports only")
+                enabled = page.locator("#virtual-enabled")
+                fn = page.locator("#virtual-name")
+                contents = page.locator("#virtual-text")
+                expect(enabled).not_to_be_checked()
+                # A private test fixture only. Never reads a host-side settings file.
+                with TemporaryDirectory(dir=folder) as testdir:
+                    fixture = Path(testdir) / "program.eng"
+                    fixture.write_text(authored, encoding="utf-8")
+                    for present in [False, True]:
+                        enabled.check()
+                        if present:
+                            fn.fill("settings.txt")
+                            contents.fill("theme=blue 😀\n")
+                            (Path(testdir) / "settings.txt").write_bytes("theme=blue 😀\n".encode())
+                        page.locator("#run").click()
+                        expect(status).to_have_text("Finished.")
+                        expected = subprocess.check_output([*reference, "run", str(fixture)], cwd=testdir).decode()
+                        if native:
+                            assert subprocess.check_output([native, "run", str(fixture)], cwd=testdir).decode() == expected
+                        assert out.text_content() == expected
+                        expect(enabled).not_to_be_checked()
+                        expect(fn).to_have_value("")
+                        expect(contents).to_have_value("")
+                page.locator("#run").click()
+                expect(status).to_have_text("Stopped with a problem.")
+                expect(out).to_contain_text("The offline Run target supports only")
             elif name == "quiz":
                 expect(status).to_have_text("Stopped with a problem.")
                 expect(out).to_contain_text("There is no more input to read.")
