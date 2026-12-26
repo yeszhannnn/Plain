@@ -3926,7 +3926,9 @@ fn build_windows(ir: &str, output: &Path, debug: bool) -> Res<()> {
         }
     }
     // The cross toolchain uses emulated TLS with GNU ld. Zig supplies native TLS and UCRT's setjmp.
-    let flags = [tls, "-D__USE_MINGW_ANSI_STDIO=1", "-DGC_WIN32_PTHREADS", "-O2"];
+    // On ARM64 UCRT's longjmp always unwinds, which generated code has no frame for: MinGW's own pair does not.
+    let jumps = if target.iter().any(|t| t.contains("aarch64")) { "-D__USE_MINGW_SETJMP_NON_SEH" } else { "-U__USE_MINGW_SETJMP_NON_SEH" };
+    let flags = [tls, jumps, "-D__USE_MINGW_ANSI_STDIO=1", "-DGC_WIN32_PTHREADS", "-O2"];
     let mut objs = Vec::new();
     for name in WINDOWS_SOURCES.into_iter().chain(debug.then_some("debug.c")) {
         let obj = cache.join(format!("{}.o", &name[..name.len() - 2]));
@@ -3940,7 +3942,8 @@ fn build_windows(ir: &str, output: &Path, debug: bool) -> Res<()> {
     }
     let dir = temp_dir("build");
     let ll = dir.join("out.ll");
-    let ir = if bundled { std::borrow::Cow::Owned(ir.replace("@_setjmp(", "@__intrinsic_setjmpex(")) }
+    let ir = if jumps.starts_with("-D") { std::borrow::Cow::Owned(ir.replace("@_setjmp(", "@__mingw_setjmp(")) }
+        else if bundled { std::borrow::Cow::Owned(ir.replace("@_setjmp(", "@__intrinsic_setjmpex(")) }
         else { std::borrow::Cow::Borrowed(ir) };
     std::fs::write(&ll, ir.as_bytes()).map_err(|e| EngError::new(e.to_string(), 0, ""))?;
     let r = run(tc.command()
