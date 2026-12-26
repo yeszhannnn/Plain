@@ -92,3 +92,25 @@ say "next".
 ---
 (source_file
   (line (phrase (word) (ERROR (UNEXPECTED 's')) (word) (string)) (stop)))
+
+==================
+Unicode multiplication and shared nonbreaking whitespace
+==================
+say 6 × 7.
+say 6 times 7.
+---
+(source_file
+  (line (phrase (word) (number) (operator) (number)) (stop))
+  (line (phrase (word) (number) (word) (number)) (stop)))
+
+==================
+Nonbreaking whitespace in physical continuations
+==================
+say ("red" and then 
+  "blue").
+say "one, 
+ two.".
+---
+(source_file
+  (line (phrase (word) (group (string) (continuation) (string))) (stop))
+  (line (phrase (word) (string)) (stop)))

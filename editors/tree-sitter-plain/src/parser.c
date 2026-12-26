@@ -6,6 +6,14 @@
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 #endif
 
+#ifdef _MSC_VER
+#pragma optimize("", off)
+#elif defined(__clang__)
+#pragma clang optimize off
+#elif defined(__GNUC__)
+#pragma GCC optimize ("O0", "jump-tables")
+#endif
+
 #define LANGUAGE_VERSION 14
 #define STATE_COUNT 24
 #define LARGE_STATE_COUNT 8
@@ -231,6 +239,21 @@ static const TSStateId ts_primary_state_ids[STATE_COUNT] = {
   [21] = 21,
   [22] = 22,
   [23] = 23,
+};
+
+static const TSCharacterRange sym_continuation_character_set_3[] = {
+  {'\t', '\r'}, {' ', ' '}, {0x85, 0x85}, {0xa0, 0xa0}, {0x1680, 0x1680}, {0x2000, 0x200a}, {0x2028, 0x2029}, {0x202f, 0x202f},
+  {0x205f, 0x205f}, {0x3000, 0x3000},
+};
+
+static const TSCharacterRange sym_continuation_character_set_4[] = {
+  {'\t', '\r'}, {' ', ' '}, {'#', '#'}, {'N', 'N'}, {'n', 'n'}, {0x85, 0x85}, {0xa0, 0xa0}, {0x1680, 0x1680},
+  {0x2000, 0x200a}, {0x2028, 0x2029}, {0x202f, 0x202f}, {0x205f, 0x205f}, {0x3000, 0x3000},
+};
+
+static const TSCharacterRange sym_continuation_character_set_5[] = {
+  {'\t', '\r'}, {' ', ' '}, {'T', 'T'}, {'t', 't'}, {0x85, 0x85}, {0xa0, 0xa0}, {0x1680, 0x1680}, {0x2000, 0x200a},
+  {0x2028, 0x2029}, {0x202f, 0x202f}, {0x205f, 0x205f}, {0x3000, 0x3000},
 };
 
 static const TSCharacterRange sym_word_character_set_1[] = {
@@ -511,10 +534,16 @@ static const TSCharacterRange sym_word_character_set_3[] = {
 
 static const TSCharacterRange sym_operator_character_set_1[] = {
   {'!', '!'}, {'#', '&'}, {'*', '+'}, {'-', '-'}, {'/', '/'}, {';', '@'}, {'[', '^'}, {'`', '`'},
-  {'{', '~'},
+  {'{', '~'}, {0xd7, 0xd7},
 };
 
-static const TSCharacterRange sym_string_character_set_1[] = {
+static const TSCharacterRange sym_string_character_set_2[] = {
+  {'\t', '\t'}, {0x0b, '\r'}, {' ', ' '}, {'A', 'B'}, {'O', 'O'}, {'T', 'T'}, {'W', 'W'}, {'a', 'b'},
+  {'o', 'o'}, {'t', 't'}, {'w', 'w'}, {0x85, 0x85}, {0xa0, 0xa0}, {0x1680, 0x1680}, {0x2000, 0x200a}, {0x2028, 0x2029},
+  {0x202f, 0x202f}, {0x205f, 0x205f}, {0x3000, 0x3000},
+};
+
+static const TSCharacterRange sym_string_character_set_3[] = {
   {'0', '9'}, {'A', 'Z'}, {'a', 'z'}, {0xaa, 0xaa}, {0xb2, 0xb3}, {0xb5, 0xb5}, {0xb9, 0xba}, {0xbc, 0xbe},
   {0xc0, 0xd6}, {0xd8, 0xf6}, {0xf8, 0x2c1}, {0x2c6, 0x2d1}, {0x2e0, 0x2e4}, {0x2ec, 0x2ec}, {0x2ee, 0x2ee}, {0x345, 0x345},
   {0x370, 0x374}, {0x376, 0x377}, {0x37a, 0x37d}, {0x37f, 0x37f}, {0x386, 0x386}, {0x388, 0x38a}, {0x38c, 0x38c}, {0x38e, 0x3a1},
@@ -619,34 +648,32 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
   eof = lexer->eof(lexer);
   switch (state) {
     case 0:
-      if (eof) ADVANCE(220);
+      if (eof) ADVANCE(342);
       ADVANCE_MAP(
-        '\n', 221,
-        '#', 222,
-        '(', 226,
-        ')', 227,
-        ',', 230,
-        '.', 224,
-        ':', 225,
-        'N', 246,
-        'n', 246,
-        '"', 29,
-        0x201c, 29,
-        0x201d, 29,
-        '\'', 128,
-        0x2018, 128,
-        0x2019, 128,
+        '\n', 343,
+        '#', 344,
+        '(', 348,
+        ')', 349,
+        ',', 352,
+        '.', 346,
+        ':', 347,
+        'N', 368,
+        'n', 368,
+        '"', 39,
+        0x201c, 39,
+        0x201d, 39,
+        '\'', 224,
+        0x2018, 224,
+        0x2019, 224,
       );
-      if (lookahead == '\t' ||
-          lookahead == '\f' ||
-          lookahead == '\r' ||
-          lookahead == ' ') SKIP(0);
-      if (('0' <= lookahead && lookahead <= '9')) ADVANCE(235);
+      if (('0' <= lookahead && lookahead <= '9')) ADVANCE(357);
+      if (set_contains(sym_continuation_character_set_4, 13, lookahead)) SKIP(0);
       if (('!' <= lookahead && lookahead <= '@') ||
           ('[' <= lookahead && lookahead <= '^') ||
           lookahead == '`' ||
-          ('{' <= lookahead && lookahead <= '~')) ADVANCE(253);
-      if (set_contains(sym_word_character_set_1, 678, lookahead)) ADVANCE(252);
+          ('{' <= lookahead && lookahead <= '~') ||
+          lookahead == 0xd7) ADVANCE(375);
+      if (set_contains(sym_word_character_set_1, 678, lookahead)) ADVANCE(374);
       END_STATE();
     case 1:
       if (lookahead == '\n') ADVANCE(2);
@@ -654,2833 +681,4334 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
     case 2:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        '#', 42,
-        '\t', 2,
-        ' ', 2,
-        'A', 184,
-        'a', 184,
-        'F', 191,
-        'f', 191,
-        'N', 192,
-        'n', 192,
+        '\r', 2,
+        '#', 48,
+        'A', 294,
+        'a', 294,
+        'F', 305,
+        'f', 305,
+        'N', 306,
+        'n', 306,
       );
+      if (set_contains(sym_continuation_character_set_4, 13, lookahead)) ADVANCE(2);
       END_STATE();
     case 3:
-      ADVANCE_MAP(
-        '\n', 2,
-        '\r', 1,
-        ',', 47,
-        ':', 58,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
-      );
-      if (lookahead != 0) ADVANCE(29);
+      if (lookahead == '\n') ADVANCE(2);
+      if (lookahead == '\r') ADVANCE(49);
+      if (lookahead == ',') ADVANCE(54);
+      if (lookahead == ':') ADVANCE(69);
+      if (lookahead == '\\') ADVANCE(339);
+      if (lookahead == '"' ||
+          lookahead == 0x201c ||
+          lookahead == 0x201d) ADVANCE(376);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 4:
-      ADVANCE_MAP(
-        '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'A', 18,
-        'a', 18,
-        'B', 40,
-        'b', 40,
-        'O', 41,
-        'o', 41,
-        'T', 39,
-        't', 39,
-        'W', 14,
-        'w', 14,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
-      );
-      if (lookahead != 0) ADVANCE(29);
+      if (lookahead == '\n') ADVANCE(2);
+      if (lookahead == '\r') ADVANCE(49);
+      if (lookahead == ',') ADVANCE(54);
+      if (lookahead == ':') ADVANCE(76);
+      if (lookahead == '\\') ADVANCE(339);
+      if (lookahead == '"' ||
+          lookahead == 0x201c ||
+          lookahead == 0x201d) ADVANCE(376);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 5:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'D', 31,
-        'd', 31,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        '\t', 5,
+        ' ', 5,
+        'A', 25,
+        'a', 25,
+        'B', 46,
+        'b', 46,
+        'O', 47,
+        'o', 47,
+        'T', 41,
+        't', 41,
+        'W', 22,
+        'w', 22,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 6:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'D', 49,
-        'd', 49,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        '\t', 5,
+        ' ', 5,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 7:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'D', 33,
-        'd', 33,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        '\t', 7,
+        ' ', 7,
+        'A', 25,
+        'a', 25,
+        'B', 46,
+        'b', 46,
+        'O', 47,
+        'o', 47,
+        'T', 45,
+        't', 45,
+        'W', 22,
+        'w', 22,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 8:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'D', 51,
-        'd', 51,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        '\t', 7,
+        ' ', 7,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 9:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'E', 3,
-        'e', 3,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        '\t', 9,
+        ' ', 9,
+        'A', 25,
+        'a', 25,
+        'B', 38,
+        'b', 38,
+        'O', 47,
+        'o', 47,
+        'T', 45,
+        't', 45,
+        'W', 22,
+        'w', 22,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 10:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'E', 38,
-        'e', 38,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        '\t', 9,
+        ' ', 9,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 11:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'E', 17,
-        'e', 17,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'A', 25,
+        'a', 25,
+        'B', 46,
+        'b', 46,
+        'O', 47,
+        'o', 47,
+        'T', 45,
+        't', 45,
+        'W', 22,
+        'w', 22,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 12:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'E', 19,
-        'e', 19,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'D', 6,
+        'd', 6,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 13:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'E', 7,
-        'e', 7,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'D', 93,
+        'd', 93,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 14:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'I', 25,
-        'i', 25,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'D', 95,
+        'd', 95,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 15:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'L', 16,
-        'l', 16,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'D', 10,
+        'd', 10,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 16:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'L', 23,
-        'l', 23,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'E', 3,
+        'e', 3,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 17:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'N', 29,
-        'n', 29,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'E', 44,
+        'e', 44,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 18:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'N', 6,
-        'n', 6,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'E', 29,
+        'e', 29,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 19:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'N', 47,
-        'n', 47,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'E', 28,
+        'e', 28,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 20:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'N', 5,
-        'n', 5,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'E', 4,
+        'e', 4,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 21:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'N', 8,
-        'n', 8,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'E', 15,
+        'e', 15,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 22:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'O', 15,
-        'o', 15,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'I', 34,
+        'i', 34,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 23:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'O', 27,
-        'o', 27,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'L', 24,
+        'l', 24,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 24:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'O', 26,
-        'o', 26,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'L', 31,
+        'l', 31,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 25:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'T', 37,
-        't', 37,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'N', 14,
+        'n', 14,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 26:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'T', 9,
-        't', 9,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'N', 12,
+        'n', 12,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 27:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'W', 13,
-        'w', 13,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'N', 13,
+        'n', 13,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 28:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'Y', 47,
-        'y', 47,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'N', 52,
+        'n', 52,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 29:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'N', 8,
+        'n', 8,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 30:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 30,
-        ' ', 30,
-        'A', 18,
-        'a', 18,
-        'B', 40,
-        'b', 40,
-        'O', 41,
-        'o', 41,
-        'T', 35,
-        't', 35,
-        'W', 14,
-        'w', 14,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'O', 23,
+        'o', 23,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 31:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 30,
-        ' ', 30,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'O', 37,
+        'o', 37,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 32:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 32,
-        ' ', 32,
-        'A', 18,
-        'a', 18,
-        'B', 28,
-        'b', 28,
-        'O', 41,
-        'o', 41,
-        'T', 39,
-        't', 39,
-        'W', 14,
-        'w', 14,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'O', 35,
+        'o', 35,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 33:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        ',', 47,
-        '\\', 217,
-        '\t', 32,
-        ' ', 32,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'O', 36,
+        'o', 36,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 34:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'H', 10,
-        'h', 10,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
-        ',', 47,
-        'O', 47,
-        'o', 47,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'T', 43,
+        't', 43,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_5, 12, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 35:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'H', 11,
-        'h', 11,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
-        ',', 47,
-        'O', 47,
-        'o', 47,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'T', 16,
+        't', 16,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_5, 12, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 36:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        'H', 12,
-        'h', 12,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
-        ',', 47,
-        'O', 47,
-        'o', 47,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'T', 20,
+        't', 20,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_5, 12, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 37:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
-        ',', 47,
-        'H', 47,
-        'h', 47,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'W', 21,
+        'w', 21,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 38:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
-        ',', 47,
-        'N', 47,
-        'n', 47,
+        '\r', 49,
+        ',', 54,
+        '\\', 339,
+        'Y', 52,
+        'y', 52,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 39:
-      ADVANCE_MAP(
-        '\n', 2,
-        '\r', 1,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
-        ',', 47,
-        'O', 47,
-        'o', 47,
-      );
-      if (lookahead != 0) ADVANCE(29);
+      if (lookahead == '\n') ADVANCE(2);
+      if (lookahead == '\r') ADVANCE(49);
+      if (lookahead == ',') ADVANCE(54);
+      if (lookahead == '\\') ADVANCE(339);
+      if (lookahead == '"' ||
+          lookahead == 0x201c ||
+          lookahead == 0x201d) ADVANCE(376);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 40:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
-        ',', 47,
-        'Y', 47,
-        'y', 47,
+        '\r', 49,
+        '\\', 339,
+        'H', 17,
+        'h', 17,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
+        ',', 54,
+        'O', 54,
+        'o', 54,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 41:
       ADVANCE_MAP(
         '\n', 2,
-        '\r', 1,
-        '\\', 217,
-        '\t', 4,
-        ' ', 4,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
-        ',', 47,
-        'F', 47,
-        'R', 47,
-        'f', 47,
-        'r', 47,
+        '\r', 49,
+        '\\', 339,
+        'H', 18,
+        'h', 18,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
+        ',', 54,
+        'O', 54,
+        'o', 54,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 42:
-      if (lookahead == '\n') ADVANCE(2);
-      if (lookahead == '\r') ADVANCE(1);
-      if (lookahead != 0) ADVANCE(42);
+      ADVANCE_MAP(
+        '\n', 2,
+        '\r', 49,
+        '\\', 339,
+        'H', 19,
+        'h', 19,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
+        ',', 54,
+        'O', 54,
+        'o', 54,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 43:
-      if (lookahead == '\n') ADVANCE(44);
+      ADVANCE_MAP(
+        '\n', 2,
+        '\r', 49,
+        '\\', 339,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
+        ',', 54,
+        'H', 54,
+        'h', 54,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 44:
       ADVANCE_MAP(
-        '\n', 44,
-        '\r', 43,
-        '#', 58,
-        ',', 47,
-        '\\', 217,
-        '\t', 45,
-        ' ', 45,
-        'A', 20,
-        'a', 20,
-        'F', 22,
-        'f', 22,
-        'N', 24,
-        'n', 24,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\n', 2,
+        '\r', 49,
+        '\\', 339,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
+        ',', 54,
+        'N', 54,
+        'n', 54,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 45:
       ADVANCE_MAP(
-        '\n', 44,
-        '\r', 43,
-        '#', 58,
-        ',', 47,
-        '\\', 217,
-        '\t', 45,
-        ' ', 45,
-        'A', 21,
-        'a', 21,
-        'B', 40,
-        'b', 40,
-        'F', 22,
-        'f', 22,
-        'N', 24,
-        'n', 24,
-        'O', 41,
-        'o', 41,
-        'T', 39,
-        't', 39,
-        'W', 14,
-        'w', 14,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\n', 2,
+        '\r', 49,
+        '\\', 339,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
+        ',', 54,
+        'O', 54,
+        'o', 54,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 46:
       ADVANCE_MAP(
-        '\n', 44,
-        '\r', 43,
-        ',', 47,
-        '\\', 217,
-        '\t', 46,
-        ' ', 46,
-        'A', 18,
-        'a', 18,
-        'B', 40,
-        'b', 40,
-        'O', 41,
-        'o', 41,
-        'T', 39,
-        't', 39,
-        'W', 14,
-        'w', 14,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\n', 2,
+        '\r', 49,
+        '\\', 339,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
+        ',', 54,
+        'Y', 54,
+        'y', 54,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 47:
       ADVANCE_MAP(
-        '\n', 44,
-        '\r', 43,
-        ',', 47,
-        '\\', 217,
-        '\t', 46,
-        ' ', 46,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\n', 2,
+        '\r', 49,
+        '\\', 339,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
+        ',', 54,
+        'F', 54,
+        'R', 54,
+        'f', 54,
+        'r', 54,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(11);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 48:
-      ADVANCE_MAP(
-        '\n', 44,
-        '\r', 43,
-        ',', 47,
-        '\\', 217,
-        '\t', 48,
-        ' ', 48,
-        'A', 18,
-        'a', 18,
-        'B', 40,
-        'b', 40,
-        'O', 41,
-        'o', 41,
-        'T', 34,
-        't', 34,
-        'W', 14,
-        'w', 14,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
-      );
-      if (lookahead != 0) ADVANCE(29);
+      if (lookahead == '\n') ADVANCE(2);
+      if (lookahead == '\r') ADVANCE(1);
+      if (lookahead != 0) ADVANCE(48);
       END_STATE();
     case 49:
       ADVANCE_MAP(
-        '\n', 44,
-        '\r', 43,
-        ',', 47,
-        '\\', 217,
-        '\t', 48,
-        ' ', 48,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\n', 2,
+        'A', 296,
+        'a', 296,
+        'B', 326,
+        'b', 326,
+        'O', 331,
+        'o', 331,
+        'T', 307,
+        't', 307,
+        'W', 286,
+        'w', 286,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(253);
       END_STATE();
     case 50:
-      ADVANCE_MAP(
-        '\n', 44,
-        '\r', 43,
-        ',', 47,
-        '\\', 217,
-        '\t', 50,
-        ' ', 50,
-        'A', 18,
-        'a', 18,
-        'B', 40,
-        'b', 40,
-        'O', 41,
-        'o', 41,
-        'T', 36,
-        't', 36,
-        'W', 14,
-        'w', 14,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
-      );
-      if (lookahead != 0) ADVANCE(29);
+      if (lookahead == '\n') ADVANCE(59);
       END_STATE();
     case 51:
       ADVANCE_MAP(
-        '\n', 44,
-        '\r', 43,
-        ',', 47,
-        '\\', 217,
-        '\t', 50,
-        ' ', 50,
-        '"', 254,
-        0x201c, 254,
-        0x201d, 254,
+        '\n', 59,
+        '\r', 91,
+        ',', 54,
+        '\\', 339,
+        '\t', 51,
+        ' ', 51,
+        'A', 25,
+        'a', 25,
+        'B', 46,
+        'b', 46,
+        'O', 47,
+        'o', 47,
+        'T', 45,
+        't', 45,
+        'W', 22,
+        'w', 22,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(29);
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(53);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 52:
       ADVANCE_MAP(
-        '\n', 44,
-        '\r', 43,
-        ',', 58,
-        '\\', 67,
-        '\t', 52,
-        ' ', 52,
-        'A', 56,
-        'a', 56,
-        'B', 65,
-        'b', 65,
-        'O', 66,
-        'o', 66,
-        'T', 64,
-        't', 64,
-        'W', 55,
-        'w', 55,
-        '"', 255,
-        0x201c, 255,
-        0x201d, 255,
+        '\n', 59,
+        '\r', 91,
+        ',', 54,
+        '\\', 339,
+        '\t', 51,
+        ' ', 51,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(58);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(53);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 53:
       ADVANCE_MAP(
-        '\n', 44,
-        '\r', 43,
-        ',', 58,
-        '\\', 67,
-        '\t', 52,
-        ' ', 52,
-        'D', 60,
-        'd', 60,
-        '"', 255,
-        0x201c, 255,
-        0x201d, 255,
+        '\n', 59,
+        '\r', 91,
+        ',', 54,
+        '\\', 339,
+        'A', 25,
+        'a', 25,
+        'B', 46,
+        'b', 46,
+        'O', 47,
+        'o', 47,
+        'T', 45,
+        't', 45,
+        'W', 22,
+        'w', 22,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(58);
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(53);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 54:
-      ADVANCE_MAP(
-        '\n', 44,
-        '\r', 43,
-        ',', 58,
-        '\\', 67,
-        '\t', 52,
-        ' ', 52,
-        'E', 63,
-        'e', 63,
-        '"', 255,
-        0x201c, 255,
-        0x201d, 255,
-      );
-      if (lookahead != 0) ADVANCE(58);
+      if (lookahead == '\n') ADVANCE(59);
+      if (lookahead == '\r') ADVANCE(91);
+      if (lookahead == ',') ADVANCE(54);
+      if (lookahead == '\\') ADVANCE(339);
+      if (lookahead == '"' ||
+          lookahead == 0x201c ||
+          lookahead == 0x201d) ADVANCE(376);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(53);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 55:
       ADVANCE_MAP(
-        '\n', 44,
-        '\r', 43,
-        ',', 58,
-        '\\', 67,
-        '\t', 52,
-        ' ', 52,
-        'I', 57,
-        'i', 57,
-        '"', 255,
-        0x201c, 255,
-        0x201d, 255,
+        '\n', 59,
+        '\r', 91,
+        ',', 56,
+        '\\', 89,
+        'A', 67,
+        'a', 67,
+        'B', 81,
+        'b', 81,
+        'O', 82,
+        'o', 82,
+        'T', 80,
+        't', 80,
+        'W', 66,
+        'w', 66,
+        '"', 377,
+        0x201c, 377,
+        0x201d, 377,
       );
-      if (lookahead != 0) ADVANCE(58);
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(55);
+      if (lookahead != 0) ADVANCE(69);
       END_STATE();
     case 56:
-      ADVANCE_MAP(
-        '\n', 44,
-        '\r', 43,
-        ',', 58,
-        '\\', 67,
-        '\t', 52,
-        ' ', 52,
-        'N', 53,
-        'n', 53,
-        '"', 255,
-        0x201c, 255,
-        0x201d, 255,
-      );
-      if (lookahead != 0) ADVANCE(58);
+      if (lookahead == '\n') ADVANCE(59);
+      if (lookahead == '\r') ADVANCE(91);
+      if (lookahead == ',') ADVANCE(56);
+      if (lookahead == '\\') ADVANCE(89);
+      if (lookahead == '"' ||
+          lookahead == 0x201c ||
+          lookahead == 0x201d) ADVANCE(377);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(55);
+      if (lookahead != 0) ADVANCE(69);
       END_STATE();
     case 57:
       ADVANCE_MAP(
-        '\n', 44,
-        '\r', 43,
+        '\n', 59,
+        '\r', 91,
         ',', 58,
-        '\\', 67,
-        '\t', 52,
-        ' ', 52,
-        'T', 62,
-        't', 62,
-        '"', 255,
-        0x201c, 255,
-        0x201d, 255,
+        '\\', 164,
+        'A', 74,
+        'a', 74,
+        'B', 87,
+        'b', 87,
+        'O', 88,
+        'o', 88,
+        'T', 86,
+        't', 86,
+        'W', 73,
+        'w', 73,
+        '"', 380,
+        0x201c, 380,
+        0x201d, 380,
       );
-      if (lookahead != 0) ADVANCE(58);
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(57);
+      if (lookahead != 0) ADVANCE(76);
       END_STATE();
     case 58:
-      ADVANCE_MAP(
-        '\n', 44,
-        '\r', 43,
-        ',', 58,
-        '\\', 67,
-        '\t', 52,
-        ' ', 52,
-        '"', 255,
-        0x201c, 255,
-        0x201d, 255,
-      );
-      if (lookahead != 0) ADVANCE(58);
+      if (lookahead == '\n') ADVANCE(59);
+      if (lookahead == '\r') ADVANCE(91);
+      if (lookahead == ',') ADVANCE(58);
+      if (lookahead == '\\') ADVANCE(164);
+      if (lookahead == '"' ||
+          lookahead == 0x201c ||
+          lookahead == 0x201d) ADVANCE(380);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(57);
+      if (lookahead != 0) ADVANCE(76);
       END_STATE();
     case 59:
       ADVANCE_MAP(
-        '\n', 44,
-        '\r', 43,
-        ',', 58,
-        '\\', 67,
-        '\t', 59,
-        ' ', 59,
-        'A', 56,
-        'a', 56,
-        'B', 65,
-        'b', 65,
-        'O', 66,
-        'o', 66,
-        'T', 61,
-        't', 61,
-        'W', 55,
-        'w', 55,
-        '"', 255,
-        0x201c, 255,
-        0x201d, 255,
+        '\n', 59,
+        '\r', 60,
+        '#', 69,
+        ',', 54,
+        '\\', 339,
+        'A', 26,
+        'a', 26,
+        'F', 30,
+        'f', 30,
+        'N', 32,
+        'n', 32,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(58);
+      if (set_contains(sym_continuation_character_set_4, 13, lookahead)) ADVANCE(60);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 60:
       ADVANCE_MAP(
-        '\n', 44,
-        '\r', 43,
-        ',', 58,
-        '\\', 67,
-        '\t', 59,
-        ' ', 59,
-        '"', 255,
-        0x201c, 255,
-        0x201d, 255,
+        '\n', 59,
+        '\r', 60,
+        '#', 69,
+        ',', 54,
+        '\\', 339,
+        'A', 27,
+        'a', 27,
+        'B', 46,
+        'b', 46,
+        'F', 30,
+        'f', 30,
+        'N', 32,
+        'n', 32,
+        'O', 47,
+        'o', 47,
+        'T', 45,
+        't', 45,
+        'W', 22,
+        'w', 22,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
       );
-      if (lookahead != 0) ADVANCE(58);
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(60);
+      if (lookahead != 0) ADVANCE(39);
       END_STATE();
     case 61:
       ADVANCE_MAP(
-        '\n', 44,
-        '\r', 43,
-        '\\', 67,
-        '\t', 52,
-        ' ', 52,
-        'H', 54,
-        'h', 54,
-        '"', 255,
-        0x201c, 255,
-        0x201d, 255,
+        '\n', 59,
+        '\r', 61,
+        '#', 76,
+        ',', 54,
+        '\\', 339,
+        'A', 25,
+        'a', 25,
+        'B', 46,
+        'b', 46,
+        'N', 33,
+        'n', 33,
+        'O', 47,
+        'o', 47,
+        'T', 45,
+        't', 45,
+        'W', 22,
+        'w', 22,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
+      );
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(61);
+      if (lookahead != 0) ADVANCE(39);
+      END_STATE();
+    case 62:
+      ADVANCE_MAP(
+        '\n', 59,
+        '\r', 61,
+        '#', 76,
+        ',', 54,
+        '\\', 339,
+        'N', 33,
+        'n', 33,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
+      );
+      if (set_contains(sym_continuation_character_set_4, 13, lookahead)) ADVANCE(61);
+      if (lookahead != 0) ADVANCE(39);
+      END_STATE();
+    case 63:
+      ADVANCE_MAP(
+        '\n', 59,
+        '\r', 101,
+        ',', 56,
+        '\\', 89,
+        'A', 67,
+        'a', 67,
+        'B', 81,
+        'b', 81,
+        'O', 82,
+        'o', 82,
+        'T', 80,
+        't', 80,
+        'W', 66,
+        'w', 66,
+        '"', 377,
+        0x201c, 377,
+        0x201d, 377,
+      );
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(63);
+      if (lookahead != 0) ADVANCE(69);
+      END_STATE();
+    case 64:
+      ADVANCE_MAP(
+        '\n', 59,
+        '\r', 101,
+        ',', 56,
+        '\\', 89,
+        'D', 97,
+        'd', 97,
+        '"', 377,
+        0x201c, 377,
+        0x201d, 377,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(63);
+      if (lookahead != 0) ADVANCE(69);
+      END_STATE();
+    case 65:
+      ADVANCE_MAP(
+        '\n', 59,
+        '\r', 101,
+        ',', 56,
+        '\\', 89,
+        'E', 79,
+        'e', 79,
+        '"', 377,
+        0x201c, 377,
+        0x201d, 377,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(63);
+      if (lookahead != 0) ADVANCE(69);
+      END_STATE();
+    case 66:
+      ADVANCE_MAP(
+        '\n', 59,
+        '\r', 101,
+        ',', 56,
+        '\\', 89,
+        'I', 68,
+        'i', 68,
+        '"', 377,
+        0x201c, 377,
+        0x201d, 377,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(63);
+      if (lookahead != 0) ADVANCE(69);
+      END_STATE();
+    case 67:
+      ADVANCE_MAP(
+        '\n', 59,
+        '\r', 101,
+        ',', 56,
+        '\\', 89,
+        'N', 64,
+        'n', 64,
+        '"', 377,
+        0x201c, 377,
+        0x201d, 377,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(63);
+      if (lookahead != 0) ADVANCE(69);
+      END_STATE();
+    case 68:
+      ADVANCE_MAP(
+        '\n', 59,
+        '\r', 101,
+        ',', 56,
+        '\\', 89,
+        'T', 78,
+        't', 78,
+        '"', 377,
+        0x201c, 377,
+        0x201d, 377,
+      );
+      if (set_contains(sym_continuation_character_set_5, 12, lookahead)) ADVANCE(63);
+      if (lookahead != 0) ADVANCE(69);
+      END_STATE();
+    case 69:
+      if (lookahead == '\n') ADVANCE(59);
+      if (lookahead == '\r') ADVANCE(101);
+      if (lookahead == ',') ADVANCE(56);
+      if (lookahead == '\\') ADVANCE(89);
+      if (lookahead == '"' ||
+          lookahead == 0x201c ||
+          lookahead == 0x201d) ADVANCE(377);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(63);
+      if (lookahead != 0) ADVANCE(69);
+      END_STATE();
+    case 70:
+      ADVANCE_MAP(
+        '\n', 59,
+        '\r', 101,
+        ',', 58,
+        '\\', 164,
+        'A', 74,
+        'a', 74,
+        'B', 87,
+        'b', 87,
+        'O', 88,
+        'o', 88,
+        'T', 86,
+        't', 86,
+        'W', 73,
+        'w', 73,
+        '"', 380,
+        0x201c, 380,
+        0x201d, 380,
+      );
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(70);
+      if (lookahead != 0) ADVANCE(76);
+      END_STATE();
+    case 71:
+      ADVANCE_MAP(
+        '\n', 59,
+        '\r', 101,
+        ',', 58,
+        '\\', 164,
+        'D', 99,
+        'd', 99,
+        '"', 380,
+        0x201c, 380,
+        0x201d, 380,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(70);
+      if (lookahead != 0) ADVANCE(76);
+      END_STATE();
+    case 72:
+      ADVANCE_MAP(
+        '\n', 59,
+        '\r', 101,
+        ',', 58,
+        '\\', 164,
+        'E', 85,
+        'e', 85,
+        '"', 380,
+        0x201c, 380,
+        0x201d, 380,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(70);
+      if (lookahead != 0) ADVANCE(76);
+      END_STATE();
+    case 73:
+      ADVANCE_MAP(
+        '\n', 59,
+        '\r', 101,
+        ',', 58,
+        '\\', 164,
+        'I', 75,
+        'i', 75,
+        '"', 380,
+        0x201c, 380,
+        0x201d, 380,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(70);
+      if (lookahead != 0) ADVANCE(76);
+      END_STATE();
+    case 74:
+      ADVANCE_MAP(
+        '\n', 59,
+        '\r', 101,
+        ',', 58,
+        '\\', 164,
+        'N', 71,
+        'n', 71,
+        '"', 380,
+        0x201c, 380,
+        0x201d, 380,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(70);
+      if (lookahead != 0) ADVANCE(76);
+      END_STATE();
+    case 75:
+      ADVANCE_MAP(
+        '\n', 59,
+        '\r', 101,
+        ',', 58,
+        '\\', 164,
+        'T', 84,
+        't', 84,
+        '"', 380,
+        0x201c, 380,
+        0x201d, 380,
+      );
+      if (set_contains(sym_continuation_character_set_5, 12, lookahead)) ADVANCE(70);
+      if (lookahead != 0) ADVANCE(76);
+      END_STATE();
+    case 76:
+      if (lookahead == '\n') ADVANCE(59);
+      if (lookahead == '\r') ADVANCE(101);
+      if (lookahead == ',') ADVANCE(58);
+      if (lookahead == '\\') ADVANCE(164);
+      if (lookahead == '"' ||
+          lookahead == 0x201c ||
+          lookahead == 0x201d) ADVANCE(380);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(70);
+      if (lookahead != 0) ADVANCE(76);
+      END_STATE();
+    case 77:
+      ADVANCE_MAP(
+        '\n', 59,
+        '\r', 101,
+        '\\', 89,
+        'H', 65,
+        'h', 65,
+        '"', 377,
+        0x201c, 377,
+        0x201d, 377,
+        ',', 56,
+        'O', 56,
+        'o', 56,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(63);
+      if (lookahead != 0) ADVANCE(69);
+      END_STATE();
+    case 78:
+      ADVANCE_MAP(
+        '\n', 59,
+        '\r', 101,
+        '\\', 89,
+        '"', 377,
+        0x201c, 377,
+        0x201d, 377,
+        ',', 56,
+        'H', 56,
+        'h', 56,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(63);
+      if (lookahead != 0) ADVANCE(69);
+      END_STATE();
+    case 79:
+      ADVANCE_MAP(
+        '\n', 59,
+        '\r', 101,
+        '\\', 89,
+        '"', 377,
+        0x201c, 377,
+        0x201d, 377,
+        ',', 56,
+        'N', 56,
+        'n', 56,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(63);
+      if (lookahead != 0) ADVANCE(69);
+      END_STATE();
+    case 80:
+      ADVANCE_MAP(
+        '\n', 59,
+        '\r', 101,
+        '\\', 89,
+        '"', 377,
+        0x201c, 377,
+        0x201d, 377,
+        ',', 56,
+        'O', 56,
+        'o', 56,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(63);
+      if (lookahead != 0) ADVANCE(69);
+      END_STATE();
+    case 81:
+      ADVANCE_MAP(
+        '\n', 59,
+        '\r', 101,
+        '\\', 89,
+        '"', 377,
+        0x201c, 377,
+        0x201d, 377,
+        ',', 56,
+        'Y', 56,
+        'y', 56,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(63);
+      if (lookahead != 0) ADVANCE(69);
+      END_STATE();
+    case 82:
+      ADVANCE_MAP(
+        '\n', 59,
+        '\r', 101,
+        '\\', 89,
+        '"', 377,
+        0x201c, 377,
+        0x201d, 377,
+        ',', 56,
+        'F', 56,
+        'R', 56,
+        'f', 56,
+        'r', 56,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(63);
+      if (lookahead != 0) ADVANCE(69);
+      END_STATE();
+    case 83:
+      ADVANCE_MAP(
+        '\n', 59,
+        '\r', 101,
+        '\\', 164,
+        'H', 72,
+        'h', 72,
+        '"', 380,
+        0x201c, 380,
+        0x201d, 380,
         ',', 58,
         'O', 58,
         'o', 58,
       );
-      if (lookahead != 0) ADVANCE(58);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(70);
+      if (lookahead != 0) ADVANCE(76);
       END_STATE();
-    case 62:
+    case 84:
       ADVANCE_MAP(
-        '\n', 44,
-        '\r', 43,
-        '\\', 67,
-        '\t', 52,
-        ' ', 52,
-        '"', 255,
-        0x201c, 255,
-        0x201d, 255,
+        '\n', 59,
+        '\r', 101,
+        '\\', 164,
+        '"', 380,
+        0x201c, 380,
+        0x201d, 380,
         ',', 58,
         'H', 58,
         'h', 58,
       );
-      if (lookahead != 0) ADVANCE(58);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(70);
+      if (lookahead != 0) ADVANCE(76);
       END_STATE();
-    case 63:
+    case 85:
       ADVANCE_MAP(
-        '\n', 44,
-        '\r', 43,
-        '\\', 67,
-        '\t', 52,
-        ' ', 52,
-        '"', 255,
-        0x201c, 255,
-        0x201d, 255,
+        '\n', 59,
+        '\r', 101,
+        '\\', 164,
+        '"', 380,
+        0x201c, 380,
+        0x201d, 380,
         ',', 58,
         'N', 58,
         'n', 58,
       );
-      if (lookahead != 0) ADVANCE(58);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(70);
+      if (lookahead != 0) ADVANCE(76);
       END_STATE();
-    case 64:
+    case 86:
       ADVANCE_MAP(
-        '\n', 44,
-        '\r', 43,
-        '\\', 67,
-        '\t', 52,
-        ' ', 52,
-        '"', 255,
-        0x201c, 255,
-        0x201d, 255,
+        '\n', 59,
+        '\r', 101,
+        '\\', 164,
+        '"', 380,
+        0x201c, 380,
+        0x201d, 380,
         ',', 58,
         'O', 58,
         'o', 58,
       );
-      if (lookahead != 0) ADVANCE(58);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(70);
+      if (lookahead != 0) ADVANCE(76);
       END_STATE();
-    case 65:
+    case 87:
       ADVANCE_MAP(
-        '\n', 44,
-        '\r', 43,
-        '\\', 67,
-        '\t', 52,
-        ' ', 52,
-        '"', 255,
-        0x201c, 255,
-        0x201d, 255,
+        '\n', 59,
+        '\r', 101,
+        '\\', 164,
+        '"', 380,
+        0x201c, 380,
+        0x201d, 380,
         ',', 58,
         'Y', 58,
         'y', 58,
       );
-      if (lookahead != 0) ADVANCE(58);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(70);
+      if (lookahead != 0) ADVANCE(76);
       END_STATE();
-    case 66:
+    case 88:
       ADVANCE_MAP(
-        '\n', 44,
-        '\r', 43,
-        '\\', 67,
-        '\t', 52,
-        ' ', 52,
-        '"', 255,
-        0x201c, 255,
-        0x201d, 255,
+        '\n', 59,
+        '\r', 101,
+        '\\', 164,
+        '"', 380,
+        0x201c, 380,
+        0x201d, 380,
         ',', 58,
         'F', 58,
         'R', 58,
         'f', 58,
         'r', 58,
       );
-      if (lookahead != 0) ADVANCE(58);
-      END_STATE();
-    case 67:
-      if (lookahead == '\n') ADVANCE(44);
-      if (lookahead == '\r') ADVANCE(43);
-      if (lookahead != 0) ADVANCE(58);
-      END_STATE();
-    case 68:
-      if (lookahead == '\n') ADVANCE(44);
-      if (lookahead == '\r') ADVANCE(43);
-      if (lookahead != 0) ADVANCE(68);
-      END_STATE();
-    case 69:
-      if (lookahead == '\n') ADVANCE(71);
-      END_STATE();
-    case 70:
-      ADVANCE_MAP(
-        '\n', 71,
-        '\r', 69,
-        '#', 90,
-        ',', 73,
-        '\\', 218,
-        '\t', 70,
-        ' ', 70,
-        'A', 116,
-        'a', 116,
-        'B', 127,
-        'b', 127,
-        'F', 120,
-        'f', 120,
-        'N', 122,
-        'n', 122,
-        'O', 129,
-        'o', 129,
-        'T', 123,
-        't', 123,
-        'W', 113,
-        'w', 113,
-        '\'', 254,
-        0x2018, 254,
-        0x2019, 254,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
-      END_STATE();
-    case 71:
-      ADVANCE_MAP(
-        '\n', 71,
-        '\r', 69,
-        '#', 90,
-        ',', 73,
-        '\\', 218,
-        '\t', 70,
-        ' ', 70,
-        'A', 119,
-        'a', 119,
-        'F', 120,
-        'f', 120,
-        'N', 122,
-        'n', 122,
-        '\'', 254,
-        0x2018, 254,
-        0x2019, 254,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
-      END_STATE();
-    case 72:
-      ADVANCE_MAP(
-        '\n', 71,
-        '\r', 69,
-        ',', 73,
-        '\\', 218,
-        '\t', 72,
-        ' ', 72,
-        'A', 116,
-        'a', 116,
-        'B', 127,
-        'b', 127,
-        'O', 129,
-        'o', 129,
-        'T', 123,
-        't', 123,
-        'W', 113,
-        'w', 113,
-        '\'', 254,
-        0x2018, 254,
-        0x2019, 254,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
-      END_STATE();
-    case 73:
-      ADVANCE_MAP(
-        '\n', 71,
-        '\r', 69,
-        ',', 73,
-        '\\', 218,
-        '\t', 72,
-        ' ', 72,
-        '\'', 254,
-        0x2018, 254,
-        0x2019, 254,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
-      END_STATE();
-    case 74:
-      ADVANCE_MAP(
-        '\n', 71,
-        '\r', 69,
-        ',', 73,
-        '\\', 218,
-        '\t', 72,
-        ' ', 72,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
-      END_STATE();
-    case 75:
-      ADVANCE_MAP(
-        '\n', 71,
-        '\r', 69,
-        ',', 73,
-        '\\', 218,
-        '\t', 75,
-        ' ', 75,
-        'A', 116,
-        'a', 116,
-        'B', 127,
-        'b', 127,
-        'O', 129,
-        'o', 129,
-        'T', 110,
-        't', 110,
-        'W', 113,
-        'w', 113,
-        '\'', 254,
-        0x2018, 254,
-        0x2019, 254,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
-      END_STATE();
-    case 76:
-      ADVANCE_MAP(
-        '\n', 71,
-        '\r', 69,
-        ',', 73,
-        '\\', 218,
-        '\t', 75,
-        ' ', 75,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
-      END_STATE();
-    case 77:
-      ADVANCE_MAP(
-        '\n', 71,
-        '\r', 69,
-        ',', 90,
-        '\\', 93,
-        '\t', 77,
-        ' ', 77,
-        'A', 83,
-        'a', 83,
-        'B', 87,
-        'b', 87,
-        'O', 88,
-        'o', 88,
-        'T', 85,
-        't', 85,
-        'W', 82,
-        'w', 82,
-        '\'', 257,
-        0x2018, 257,
-        0x2019, 257,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(89);
-      if (lookahead != 0) ADVANCE(90);
-      END_STATE();
-    case 78:
-      ADVANCE_MAP(
-        '\n', 71,
-        '\r', 69,
-        ',', 90,
-        '\\', 93,
-        '\t', 77,
-        ' ', 77,
-        'D', 92,
-        'd', 92,
-        '\'', 256,
-        0x2018, 256,
-        0x2019, 256,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(89);
-      if (lookahead != 0) ADVANCE(90);
-      END_STATE();
-    case 79:
-      ADVANCE_MAP(
-        '\n', 71,
-        '\r', 69,
-        ',', 90,
-        '\\', 93,
-        '\t', 77,
-        ' ', 77,
-        'E', 84,
-        'e', 84,
-        '\'', 256,
-        0x2018, 256,
-        0x2019, 256,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(89);
-      if (lookahead != 0) ADVANCE(90);
-      END_STATE();
-    case 80:
-      ADVANCE_MAP(
-        '\n', 71,
-        '\r', 69,
-        ',', 90,
-        '\\', 93,
-        '\t', 77,
-        ' ', 77,
-        'H', 79,
-        'h', 79,
-        'O', 89,
-        'o', 89,
-        '\'', 256,
-        0x2018, 256,
-        0x2019, 256,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(89);
-      if (lookahead != 0) ADVANCE(90);
-      END_STATE();
-    case 81:
-      ADVANCE_MAP(
-        '\n', 71,
-        '\r', 69,
-        ',', 90,
-        '\\', 93,
-        '\t', 77,
-        ' ', 77,
-        'H', 89,
-        'h', 89,
-        '\'', 256,
-        0x2018, 256,
-        0x2019, 256,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(89);
-      if (lookahead != 0) ADVANCE(90);
-      END_STATE();
-    case 82:
-      ADVANCE_MAP(
-        '\n', 71,
-        '\r', 69,
-        ',', 90,
-        '\\', 93,
-        '\t', 77,
-        ' ', 77,
-        'I', 86,
-        'i', 86,
-        '\'', 256,
-        0x2018, 256,
-        0x2019, 256,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(89);
-      if (lookahead != 0) ADVANCE(90);
-      END_STATE();
-    case 83:
-      ADVANCE_MAP(
-        '\n', 71,
-        '\r', 69,
-        ',', 90,
-        '\\', 93,
-        '\t', 77,
-        ' ', 77,
-        'N', 78,
-        'n', 78,
-        '\'', 256,
-        0x2018, 256,
-        0x2019, 256,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(89);
-      if (lookahead != 0) ADVANCE(90);
-      END_STATE();
-    case 84:
-      ADVANCE_MAP(
-        '\n', 71,
-        '\r', 69,
-        ',', 90,
-        '\\', 93,
-        '\t', 77,
-        ' ', 77,
-        'N', 89,
-        'n', 89,
-        '\'', 256,
-        0x2018, 256,
-        0x2019, 256,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(89);
-      if (lookahead != 0) ADVANCE(90);
-      END_STATE();
-    case 85:
-      ADVANCE_MAP(
-        '\n', 71,
-        '\r', 69,
-        ',', 90,
-        '\\', 93,
-        '\t', 77,
-        ' ', 77,
-        'O', 89,
-        'o', 89,
-        '\'', 256,
-        0x2018, 256,
-        0x2019, 256,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(89);
-      if (lookahead != 0) ADVANCE(90);
-      END_STATE();
-    case 86:
-      ADVANCE_MAP(
-        '\n', 71,
-        '\r', 69,
-        ',', 90,
-        '\\', 93,
-        '\t', 77,
-        ' ', 77,
-        'T', 81,
-        't', 81,
-        '\'', 256,
-        0x2018, 256,
-        0x2019, 256,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(89);
-      if (lookahead != 0) ADVANCE(90);
-      END_STATE();
-    case 87:
-      ADVANCE_MAP(
-        '\n', 71,
-        '\r', 69,
-        ',', 90,
-        '\\', 93,
-        '\t', 77,
-        ' ', 77,
-        'Y', 89,
-        'y', 89,
-        '\'', 256,
-        0x2018, 256,
-        0x2019, 256,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(89);
-      if (lookahead != 0) ADVANCE(90);
-      END_STATE();
-    case 88:
-      ADVANCE_MAP(
-        '\n', 71,
-        '\r', 69,
-        ',', 90,
-        '\\', 93,
-        '\t', 77,
-        ' ', 77,
-        '\'', 256,
-        0x2018, 256,
-        0x2019, 256,
-        'F', 89,
-        'R', 89,
-        'f', 89,
-        'r', 89,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(89);
-      if (lookahead != 0) ADVANCE(90);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(70);
+      if (lookahead != 0) ADVANCE(76);
       END_STATE();
     case 89:
-      ADVANCE_MAP(
-        '\n', 71,
-        '\r', 69,
-        ',', 90,
-        '\\', 93,
-        '\t', 77,
-        ' ', 77,
-        '\'', 256,
-        0x2018, 256,
-        0x2019, 256,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(89);
-      if (lookahead != 0) ADVANCE(90);
+      if (lookahead == '\n') ADVANCE(59);
+      if (lookahead == '\r') ADVANCE(50);
+      if (lookahead != 0) ADVANCE(69);
       END_STATE();
     case 90:
-      ADVANCE_MAP(
-        '\n', 71,
-        '\r', 69,
-        ',', 90,
-        '\\', 93,
-        '\t', 77,
-        ' ', 77,
-        '\'', 257,
-        0x2018, 257,
-        0x2019, 257,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(89);
+      if (lookahead == '\n') ADVANCE(59);
+      if (lookahead == '\r') ADVANCE(50);
       if (lookahead != 0) ADVANCE(90);
       END_STATE();
     case 91:
       ADVANCE_MAP(
-        '\n', 71,
-        '\r', 69,
-        ',', 90,
-        '\\', 93,
-        '\t', 91,
-        ' ', 91,
-        'A', 83,
-        'a', 83,
+        '\n', 59,
+        '\r', 163,
+        'A', 296,
+        'a', 296,
+        'B', 326,
+        'b', 326,
+        'O', 331,
+        'o', 331,
+        'T', 307,
+        't', 307,
+        'W', 286,
+        'w', 286,
+      );
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(163);
+      END_STATE();
+    case 92:
+      ADVANCE_MAP(
+        '\n', 59,
+        '\r', 100,
+        ',', 54,
+        '\\', 339,
+        '\t', 92,
+        ' ', 92,
+        'A', 25,
+        'a', 25,
+        'B', 46,
+        'b', 46,
+        'O', 47,
+        'o', 47,
+        'T', 42,
+        't', 42,
+        'W', 22,
+        'w', 22,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
+      );
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(94);
+      if (lookahead != 0) ADVANCE(39);
+      END_STATE();
+    case 93:
+      ADVANCE_MAP(
+        '\n', 59,
+        '\r', 100,
+        ',', 54,
+        '\\', 339,
+        '\t', 92,
+        ' ', 92,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(94);
+      if (lookahead != 0) ADVANCE(39);
+      END_STATE();
+    case 94:
+      ADVANCE_MAP(
+        '\n', 59,
+        '\r', 100,
+        ',', 54,
+        '\\', 339,
+        'A', 25,
+        'a', 25,
+        'B', 46,
+        'b', 46,
+        'O', 47,
+        'o', 47,
+        'T', 40,
+        't', 40,
+        'W', 22,
+        'w', 22,
+        '"', 376,
+        0x201c, 376,
+        0x201d, 376,
+      );
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(94);
+      if (lookahead != 0) ADVANCE(39);
+      END_STATE();
+    case 95:
+      if (lookahead == '\n') ADVANCE(59);
+      if (lookahead == '\r') ADVANCE(100);
+      if (lookahead == ',') ADVANCE(54);
+      if (lookahead == '\\') ADVANCE(339);
+      if (lookahead == '"' ||
+          lookahead == 0x201c ||
+          lookahead == 0x201d) ADVANCE(376);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(94);
+      if (lookahead != 0) ADVANCE(39);
+      END_STATE();
+    case 96:
+      ADVANCE_MAP(
+        '\n', 59,
+        '\r', 100,
+        ',', 56,
+        '\\', 89,
+        'A', 67,
+        'a', 67,
+        'B', 81,
+        'b', 81,
+        'O', 82,
+        'o', 82,
+        'T', 77,
+        't', 77,
+        'W', 66,
+        'w', 66,
+        '"', 377,
+        0x201c, 377,
+        0x201d, 377,
+      );
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(96);
+      if (lookahead != 0) ADVANCE(69);
+      END_STATE();
+    case 97:
+      if (lookahead == '\n') ADVANCE(59);
+      if (lookahead == '\r') ADVANCE(100);
+      if (lookahead == ',') ADVANCE(56);
+      if (lookahead == '\\') ADVANCE(89);
+      if (lookahead == '"' ||
+          lookahead == 0x201c ||
+          lookahead == 0x201d) ADVANCE(377);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(96);
+      if (lookahead != 0) ADVANCE(69);
+      END_STATE();
+    case 98:
+      ADVANCE_MAP(
+        '\n', 59,
+        '\r', 100,
+        ',', 58,
+        '\\', 164,
+        'A', 74,
+        'a', 74,
         'B', 87,
         'b', 87,
         'O', 88,
         'o', 88,
-        'T', 80,
-        't', 80,
-        'W', 82,
-        'w', 82,
-        '\'', 257,
-        0x2018, 257,
-        0x2019, 257,
+        'T', 83,
+        't', 83,
+        'W', 73,
+        'w', 73,
+        '"', 380,
+        0x201c, 380,
+        0x201d, 380,
       );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(89);
-      if (lookahead != 0) ADVANCE(90);
-      END_STATE();
-    case 92:
-      ADVANCE_MAP(
-        '\n', 71,
-        '\r', 69,
-        ',', 90,
-        '\\', 93,
-        '\t', 91,
-        ' ', 91,
-        '\'', 256,
-        0x2018, 256,
-        0x2019, 256,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(89);
-      if (lookahead != 0) ADVANCE(90);
-      END_STATE();
-    case 93:
-      if (lookahead == '\n') ADVANCE(71);
-      if (lookahead == '\r') ADVANCE(69);
-      if (lookahead != 0) ADVANCE(90);
-      END_STATE();
-    case 94:
-      if (lookahead == '\n') ADVANCE(71);
-      if (lookahead == '\r') ADVANCE(69);
-      if (lookahead != 0) ADVANCE(94);
-      END_STATE();
-    case 95:
-      if (lookahead == '\n') ADVANCE(228);
-      END_STATE();
-    case 96:
-      if (lookahead == '\n') ADVANCE(228);
-      if (lookahead == '\r') ADVANCE(95);
-      if (lookahead == '\t' ||
-          lookahead == ' ') ADVANCE(96);
-      END_STATE();
-    case 97:
-      if (lookahead == '\n') ADVANCE(228);
-      if (lookahead == '\r') ADVANCE(95);
-      if (lookahead == '\t' ||
-          lookahead == ' ') ADVANCE(97);
-      if (lookahead == 'T' ||
-          lookahead == 't') ADVANCE(175);
-      END_STATE();
-    case 98:
-      if (lookahead == '\n') ADVANCE(228);
-      if (lookahead == '\r') ADVANCE(95);
-      if (lookahead != 0) ADVANCE(98);
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(98);
+      if (lookahead != 0) ADVANCE(76);
       END_STATE();
     case 99:
-      if (lookahead == '\n') ADVANCE(100);
+      if (lookahead == '\n') ADVANCE(59);
+      if (lookahead == '\r') ADVANCE(100);
+      if (lookahead == ',') ADVANCE(58);
+      if (lookahead == '\\') ADVANCE(164);
+      if (lookahead == '"' ||
+          lookahead == 0x201c ||
+          lookahead == 0x201d) ADVANCE(380);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(98);
+      if (lookahead != 0) ADVANCE(76);
       END_STATE();
     case 100:
       ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        '#', 133,
-        '\t', 100,
-        ' ', 100,
-        'A', 189,
-        'a', 189,
-        'F', 197,
-        'f', 197,
-        'N', 199,
-        'n', 199,
+        '\n', 59,
+        '\r', 166,
+        'A', 296,
+        'a', 296,
+        'B', 326,
+        'b', 326,
+        'O', 331,
+        'o', 331,
+        'T', 280,
+        't', 280,
+        'W', 286,
+        'w', 286,
       );
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(166);
       END_STATE();
     case 101:
       ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        ':', 90,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
+        '\n', 59,
+        'A', 296,
+        'a', 296,
+        'B', 326,
+        'b', 326,
+        'O', 331,
+        'o', 331,
+        'T', 307,
+        't', 307,
+        'W', 286,
+        'w', 286,
       );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(253);
       END_STATE();
     case 102:
-      ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        'A', 116,
-        'a', 116,
-        'B', 127,
-        'b', 127,
-        'O', 129,
-        'o', 129,
-        'T', 123,
-        't', 123,
-        'W', 113,
-        'w', 113,
-        '\'', 254,
-        0x2018, 254,
-        0x2019, 254,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (lookahead == '\n') ADVANCE(103);
       END_STATE();
     case 103:
       ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        'D', 130,
-        'd', 130,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
+        '\n', 103,
+        '\r', 104,
+        '#', 131,
+        ',', 110,
+        '\\', 340,
+        'A', 208,
+        'a', 208,
+        'F', 213,
+        'f', 213,
+        'N', 215,
+        'n', 215,
+        '\'', 376,
+        0x2018, 376,
+        0x2019, 376,
       );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (set_contains(sym_continuation_character_set_4, 13, lookahead)) ADVANCE(104);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
       END_STATE();
     case 104:
       ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        'D', 76,
-        'd', 76,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
+        '\n', 103,
+        '\r', 104,
+        '#', 131,
+        ',', 110,
+        '\\', 340,
+        'A', 209,
+        'a', 209,
+        'B', 223,
+        'b', 223,
+        'F', 213,
+        'f', 213,
+        'N', 215,
+        'n', 215,
+        'O', 225,
+        'o', 225,
+        'T', 216,
+        't', 216,
+        'W', 204,
+        'w', 204,
+        '\'', 376,
+        0x2018, 376,
+        0x2019, 376,
       );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(104);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
       END_STATE();
     case 105:
       ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        'D', 132,
-        'd', 132,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
+        '\n', 103,
+        '\r', 105,
+        '#', 145,
+        ',', 110,
+        '\\', 340,
+        'A', 207,
+        'a', 207,
+        'B', 223,
+        'b', 223,
+        'N', 217,
+        'n', 217,
+        'O', 225,
+        'o', 225,
+        'T', 216,
+        't', 216,
+        'W', 204,
+        'w', 204,
+        '\'', 376,
+        0x2018, 376,
+        0x2019, 376,
       );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(105);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
       END_STATE();
     case 106:
       ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        'E', 101,
-        'e', 101,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
+        '\n', 103,
+        '\r', 105,
+        '#', 145,
+        ',', 110,
+        '\\', 340,
+        'N', 217,
+        'n', 217,
+        '\'', 376,
+        0x2018, 376,
+        0x2019, 376,
       );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (set_contains(sym_continuation_character_set_4, 13, lookahead)) ADVANCE(105);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
       END_STATE();
     case 107:
       ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        'E', 118,
-        'e', 118,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
+        '\n', 103,
+        '\r', 148,
+        ',', 110,
+        '\\', 340,
+        '\t', 107,
+        ' ', 107,
+        'A', 207,
+        'a', 207,
+        'B', 223,
+        'b', 223,
+        'O', 225,
+        'o', 225,
+        'T', 216,
+        't', 216,
+        'W', 204,
+        'w', 204,
+        '\'', 376,
+        0x2018, 376,
+        0x2019, 376,
       );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(109);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
       END_STATE();
     case 108:
       ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        'E', 117,
-        'e', 117,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
+        '\n', 103,
+        '\r', 148,
+        ',', 110,
+        '\\', 340,
+        '\t', 107,
+        ' ', 107,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
       );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(109);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
       END_STATE();
     case 109:
       ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        'E', 103,
-        'e', 103,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
+        '\n', 103,
+        '\r', 148,
+        ',', 110,
+        '\\', 340,
+        'A', 207,
+        'a', 207,
+        'B', 223,
+        'b', 223,
+        'O', 225,
+        'o', 225,
+        'T', 216,
+        't', 216,
+        'W', 204,
+        'w', 204,
+        '\'', 376,
+        0x2018, 376,
+        0x2019, 376,
       );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(109);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
       END_STATE();
     case 110:
-      ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        'H', 107,
-        'h', 107,
-        'O', 74,
-        'o', 74,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (lookahead == '\n') ADVANCE(103);
+      if (lookahead == '\r') ADVANCE(148);
+      if (lookahead == ',') ADVANCE(110);
+      if (lookahead == '\\') ADVANCE(340);
+      if (lookahead == '\'' ||
+          lookahead == 0x2018 ||
+          lookahead == 0x2019) ADVANCE(376);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(109);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
       END_STATE();
     case 111:
-      ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        'H', 74,
-        'h', 74,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (lookahead == '\n') ADVANCE(103);
+      if (lookahead == '\r') ADVANCE(148);
+      if (lookahead == ',') ADVANCE(110);
+      if (lookahead == '\\') ADVANCE(340);
+      if (lookahead == '\'' ||
+          lookahead == 0x2018 ||
+          lookahead == 0x2019) ADVANCE(383);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(109);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
       END_STATE();
     case 112:
       ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        'H', 108,
-        'h', 108,
-        'O', 74,
-        'o', 74,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
+        '\n', 103,
+        '\r', 148,
+        ',', 114,
+        '\\', 146,
+        'A', 124,
+        'a', 124,
+        'B', 128,
+        'b', 128,
+        'O', 129,
+        'o', 129,
+        'T', 126,
+        't', 126,
+        'W', 123,
+        'w', 123,
+        '\'', 379,
+        0x2018, 379,
+        0x2019, 379,
       );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(112);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(130);
+      if (lookahead != 0) ADVANCE(131);
       END_STATE();
     case 113:
-      ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        'I', 124,
-        'i', 124,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (lookahead == '\n') ADVANCE(103);
+      if (lookahead == '\r') ADVANCE(148);
+      if (lookahead == ',') ADVANCE(114);
+      if (lookahead == '\\') ADVANCE(146);
+      if (lookahead == '\'' ||
+          lookahead == 0x2018 ||
+          lookahead == 0x2019) ADVANCE(378);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(112);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(130);
+      if (lookahead != 0) ADVANCE(131);
       END_STATE();
     case 114:
-      ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        'L', 115,
-        'l', 115,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (lookahead == '\n') ADVANCE(103);
+      if (lookahead == '\r') ADVANCE(148);
+      if (lookahead == ',') ADVANCE(114);
+      if (lookahead == '\\') ADVANCE(146);
+      if (lookahead == '\'' ||
+          lookahead == 0x2018 ||
+          lookahead == 0x2019) ADVANCE(379);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(112);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(130);
+      if (lookahead != 0) ADVANCE(131);
       END_STATE();
     case 115:
       ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        'L', 121,
-        'l', 121,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
+        '\n', 103,
+        '\r', 148,
+        ',', 117,
+        '\\', 172,
+        'A', 138,
+        'a', 138,
+        'B', 142,
+        'b', 142,
+        'O', 143,
+        'o', 143,
+        'T', 140,
+        't', 140,
+        'W', 137,
+        'w', 137,
+        '\'', 382,
+        0x2018, 382,
+        0x2019, 382,
       );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(115);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(144);
+      if (lookahead != 0) ADVANCE(145);
       END_STATE();
     case 116:
-      ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        'N', 104,
-        'n', 104,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (lookahead == '\n') ADVANCE(103);
+      if (lookahead == '\r') ADVANCE(148);
+      if (lookahead == ',') ADVANCE(117);
+      if (lookahead == '\\') ADVANCE(172);
+      if (lookahead == '\'' ||
+          lookahead == 0x2018 ||
+          lookahead == 0x2019) ADVANCE(381);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(115);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(144);
+      if (lookahead != 0) ADVANCE(145);
       END_STATE();
     case 117:
-      ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        'N', 130,
-        'n', 130,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (lookahead == '\n') ADVANCE(103);
+      if (lookahead == '\r') ADVANCE(148);
+      if (lookahead == ',') ADVANCE(117);
+      if (lookahead == '\\') ADVANCE(172);
+      if (lookahead == '\'' ||
+          lookahead == 0x2018 ||
+          lookahead == 0x2019) ADVANCE(382);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(115);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(144);
+      if (lookahead != 0) ADVANCE(145);
       END_STATE();
     case 118:
       ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        'N', 74,
-        'n', 74,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
+        '\n', 103,
+        '\r', 158,
+        ',', 114,
+        '\\', 146,
+        'A', 124,
+        'a', 124,
+        'B', 128,
+        'b', 128,
+        'O', 129,
+        'o', 129,
+        'T', 126,
+        't', 126,
+        'W', 123,
+        'w', 123,
+        '\'', 379,
+        0x2018, 379,
+        0x2019, 379,
       );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(118);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(130);
+      if (lookahead != 0) ADVANCE(131);
       END_STATE();
     case 119:
       ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        'N', 105,
-        'n', 105,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
+        '\n', 103,
+        '\r', 158,
+        ',', 114,
+        '\\', 146,
+        'D', 154,
+        'd', 154,
+        '\'', 378,
+        0x2018, 378,
+        0x2019, 378,
       );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(118);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(130);
+      if (lookahead != 0) ADVANCE(131);
       END_STATE();
     case 120:
       ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        'O', 114,
-        'o', 114,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
+        '\n', 103,
+        '\r', 158,
+        ',', 114,
+        '\\', 146,
+        'E', 125,
+        'e', 125,
+        '\'', 378,
+        0x2018, 378,
+        0x2019, 378,
       );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(118);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(130);
+      if (lookahead != 0) ADVANCE(131);
       END_STATE();
     case 121:
       ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        'O', 126,
-        'o', 126,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
+        '\n', 103,
+        '\r', 158,
+        ',', 114,
+        '\\', 146,
+        'H', 120,
+        'h', 120,
+        'O', 113,
+        'o', 113,
+        '\'', 378,
+        0x2018, 378,
+        0x2019, 378,
       );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(118);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(130);
+      if (lookahead != 0) ADVANCE(131);
       END_STATE();
     case 122:
       ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        'O', 125,
-        'o', 125,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
+        '\n', 103,
+        '\r', 158,
+        ',', 114,
+        '\\', 146,
+        'H', 113,
+        'h', 113,
+        '\'', 378,
+        0x2018, 378,
+        0x2019, 378,
       );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(118);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(130);
+      if (lookahead != 0) ADVANCE(131);
       END_STATE();
     case 123:
       ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        'O', 74,
-        'o', 74,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
+        '\n', 103,
+        '\r', 158,
+        ',', 114,
+        '\\', 146,
+        'I', 127,
+        'i', 127,
+        '\'', 378,
+        0x2018, 378,
+        0x2019, 378,
       );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(118);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(130);
+      if (lookahead != 0) ADVANCE(131);
       END_STATE();
     case 124:
       ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        'T', 111,
-        't', 111,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
+        '\n', 103,
+        '\r', 158,
+        ',', 114,
+        '\\', 146,
+        'N', 119,
+        'n', 119,
+        '\'', 378,
+        0x2018, 378,
+        0x2019, 378,
       );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(118);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(130);
+      if (lookahead != 0) ADVANCE(131);
       END_STATE();
     case 125:
       ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        'T', 106,
-        't', 106,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
+        '\n', 103,
+        '\r', 158,
+        ',', 114,
+        '\\', 146,
+        'N', 113,
+        'n', 113,
+        '\'', 378,
+        0x2018, 378,
+        0x2019, 378,
       );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(118);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(130);
+      if (lookahead != 0) ADVANCE(131);
       END_STATE();
     case 126:
       ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        'W', 109,
-        'w', 109,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
+        '\n', 103,
+        '\r', 158,
+        ',', 114,
+        '\\', 146,
+        'O', 113,
+        'o', 113,
+        '\'', 378,
+        0x2018, 378,
+        0x2019, 378,
       );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(118);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(130);
+      if (lookahead != 0) ADVANCE(131);
       END_STATE();
     case 127:
       ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        'Y', 74,
-        'y', 74,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
+        '\n', 103,
+        '\r', 158,
+        ',', 114,
+        '\\', 146,
+        'T', 122,
+        't', 122,
+        '\'', 378,
+        0x2018, 378,
+        0x2019, 378,
       );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (set_contains(sym_continuation_character_set_5, 12, lookahead)) ADVANCE(118);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(130);
+      if (lookahead != 0) ADVANCE(131);
       END_STATE();
     case 128:
       ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        '\'', 254,
-        0x2018, 254,
-        0x2019, 254,
+        '\n', 103,
+        '\r', 158,
+        ',', 114,
+        '\\', 146,
+        'Y', 113,
+        'y', 113,
+        '\'', 378,
+        0x2018, 378,
+        0x2019, 378,
       );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(118);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(130);
+      if (lookahead != 0) ADVANCE(131);
       END_STATE();
     case 129:
       ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
-        'F', 74,
-        'R', 74,
-        'f', 74,
-        'r', 74,
+        '\n', 103,
+        '\r', 158,
+        ',', 114,
+        '\\', 146,
+        '\'', 378,
+        0x2018, 378,
+        0x2019, 378,
+        'F', 113,
+        'R', 113,
+        'f', 113,
+        'r', 113,
       );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(118);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(130);
+      if (lookahead != 0) ADVANCE(131);
       END_STATE();
     case 130:
-      ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 102,
-        ' ', 102,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (lookahead == '\n') ADVANCE(103);
+      if (lookahead == '\r') ADVANCE(158);
+      if (lookahead == ',') ADVANCE(114);
+      if (lookahead == '\\') ADVANCE(146);
+      if (lookahead == '\'' ||
+          lookahead == 0x2018 ||
+          lookahead == 0x2019) ADVANCE(378);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(118);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(130);
+      if (lookahead != 0) ADVANCE(131);
       END_STATE();
     case 131:
-      ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 131,
-        ' ', 131,
-        'A', 116,
-        'a', 116,
-        'B', 127,
-        'b', 127,
-        'O', 129,
-        'o', 129,
-        'T', 112,
-        't', 112,
-        'W', 113,
-        'w', 113,
-        '\'', 254,
-        0x2018, 254,
-        0x2019, 254,
-      );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (lookahead == '\n') ADVANCE(103);
+      if (lookahead == '\r') ADVANCE(158);
+      if (lookahead == ',') ADVANCE(114);
+      if (lookahead == '\\') ADVANCE(146);
+      if (lookahead == '\'' ||
+          lookahead == 0x2018 ||
+          lookahead == 0x2019) ADVANCE(379);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(118);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(130);
+      if (lookahead != 0) ADVANCE(131);
       END_STATE();
     case 132:
       ADVANCE_MAP(
-        '\n', 100,
-        '\r', 99,
-        ',', 73,
-        '\\', 218,
-        '\t', 131,
-        ' ', 131,
-        '\'', 258,
-        0x2018, 258,
-        0x2019, 258,
+        '\n', 103,
+        '\r', 158,
+        ',', 117,
+        '\\', 172,
+        'A', 138,
+        'a', 138,
+        'B', 142,
+        'b', 142,
+        'O', 143,
+        'o', 143,
+        'T', 140,
+        't', 140,
+        'W', 137,
+        'w', 137,
+        '\'', 382,
+        0x2018, 382,
+        0x2019, 382,
       );
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
-      if (lookahead != 0) ADVANCE(128);
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(132);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(144);
+      if (lookahead != 0) ADVANCE(145);
       END_STATE();
     case 133:
-      if (lookahead == '\n') ADVANCE(100);
-      if (lookahead == '\r') ADVANCE(99);
-      if (lookahead != 0) ADVANCE(133);
+      ADVANCE_MAP(
+        '\n', 103,
+        '\r', 158,
+        ',', 117,
+        '\\', 172,
+        'D', 156,
+        'd', 156,
+        '\'', 381,
+        0x2018, 381,
+        0x2019, 381,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(132);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(144);
+      if (lookahead != 0) ADVANCE(145);
       END_STATE();
     case 134:
-      if (lookahead == '\n') ADVANCE(136);
+      ADVANCE_MAP(
+        '\n', 103,
+        '\r', 158,
+        ',', 117,
+        '\\', 172,
+        'E', 139,
+        'e', 139,
+        '\'', 381,
+        0x2018, 381,
+        0x2019, 381,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(132);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(144);
+      if (lookahead != 0) ADVANCE(145);
       END_STATE();
     case 135:
       ADVANCE_MAP(
-        '\n', 136,
-        '\r', 135,
-        '(', 226,
-        ')', 227,
-        ',', 231,
-        'A', 245,
-        'a', 245,
-        'B', 250,
-        'b', 250,
-        'O', 251,
-        'o', 251,
-        'T', 247,
-        't', 247,
-        'W', 244,
-        'w', 244,
+        '\n', 103,
+        '\r', 158,
+        ',', 117,
+        '\\', 172,
+        'H', 134,
+        'h', 134,
+        'O', 116,
+        'o', 116,
+        '\'', 381,
+        0x2018, 381,
+        0x2019, 381,
       );
-      if (lookahead == '\t' ||
-          lookahead == '\f' ||
-          lookahead == ' ') SKIP(135);
-      if (lookahead == '"' ||
-          lookahead == 0x201c ||
-          lookahead == 0x201d) ADVANCE(29);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(132);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(144);
+      if (lookahead != 0) ADVANCE(145);
+      END_STATE();
+    case 136:
+      ADVANCE_MAP(
+        '\n', 103,
+        '\r', 158,
+        ',', 117,
+        '\\', 172,
+        'H', 116,
+        'h', 116,
+        '\'', 381,
+        0x2018, 381,
+        0x2019, 381,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(132);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(144);
+      if (lookahead != 0) ADVANCE(145);
+      END_STATE();
+    case 137:
+      ADVANCE_MAP(
+        '\n', 103,
+        '\r', 158,
+        ',', 117,
+        '\\', 172,
+        'I', 141,
+        'i', 141,
+        '\'', 381,
+        0x2018, 381,
+        0x2019, 381,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(132);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(144);
+      if (lookahead != 0) ADVANCE(145);
+      END_STATE();
+    case 138:
+      ADVANCE_MAP(
+        '\n', 103,
+        '\r', 158,
+        ',', 117,
+        '\\', 172,
+        'N', 133,
+        'n', 133,
+        '\'', 381,
+        0x2018, 381,
+        0x2019, 381,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(132);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(144);
+      if (lookahead != 0) ADVANCE(145);
+      END_STATE();
+    case 139:
+      ADVANCE_MAP(
+        '\n', 103,
+        '\r', 158,
+        ',', 117,
+        '\\', 172,
+        'N', 116,
+        'n', 116,
+        '\'', 381,
+        0x2018, 381,
+        0x2019, 381,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(132);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(144);
+      if (lookahead != 0) ADVANCE(145);
+      END_STATE();
+    case 140:
+      ADVANCE_MAP(
+        '\n', 103,
+        '\r', 158,
+        ',', 117,
+        '\\', 172,
+        'O', 116,
+        'o', 116,
+        '\'', 381,
+        0x2018, 381,
+        0x2019, 381,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(132);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(144);
+      if (lookahead != 0) ADVANCE(145);
+      END_STATE();
+    case 141:
+      ADVANCE_MAP(
+        '\n', 103,
+        '\r', 158,
+        ',', 117,
+        '\\', 172,
+        'T', 136,
+        't', 136,
+        '\'', 381,
+        0x2018, 381,
+        0x2019, 381,
+      );
+      if (set_contains(sym_continuation_character_set_5, 12, lookahead)) ADVANCE(132);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(144);
+      if (lookahead != 0) ADVANCE(145);
+      END_STATE();
+    case 142:
+      ADVANCE_MAP(
+        '\n', 103,
+        '\r', 158,
+        ',', 117,
+        '\\', 172,
+        'Y', 116,
+        'y', 116,
+        '\'', 381,
+        0x2018, 381,
+        0x2019, 381,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(132);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(144);
+      if (lookahead != 0) ADVANCE(145);
+      END_STATE();
+    case 143:
+      ADVANCE_MAP(
+        '\n', 103,
+        '\r', 158,
+        ',', 117,
+        '\\', 172,
+        '\'', 381,
+        0x2018, 381,
+        0x2019, 381,
+        'F', 116,
+        'R', 116,
+        'f', 116,
+        'r', 116,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(132);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(144);
+      if (lookahead != 0) ADVANCE(145);
+      END_STATE();
+    case 144:
+      if (lookahead == '\n') ADVANCE(103);
+      if (lookahead == '\r') ADVANCE(158);
+      if (lookahead == ',') ADVANCE(117);
+      if (lookahead == '\\') ADVANCE(172);
       if (lookahead == '\'' ||
           lookahead == 0x2018 ||
-          lookahead == 0x2019) ADVANCE(128);
-      if (('0' <= lookahead && lookahead <= '9')) ADVANCE(235);
+          lookahead == 0x2019) ADVANCE(381);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(132);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(144);
+      if (lookahead != 0) ADVANCE(145);
+      END_STATE();
+    case 145:
+      if (lookahead == '\n') ADVANCE(103);
+      if (lookahead == '\r') ADVANCE(158);
+      if (lookahead == ',') ADVANCE(117);
+      if (lookahead == '\\') ADVANCE(172);
+      if (lookahead == '\'' ||
+          lookahead == 0x2018 ||
+          lookahead == 0x2019) ADVANCE(382);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(132);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(144);
+      if (lookahead != 0) ADVANCE(145);
+      END_STATE();
+    case 146:
+      if (lookahead == '\n') ADVANCE(103);
+      if (lookahead == '\r') ADVANCE(102);
+      if (lookahead != 0) ADVANCE(131);
+      END_STATE();
+    case 147:
+      if (lookahead == '\n') ADVANCE(103);
+      if (lookahead == '\r') ADVANCE(102);
+      if (lookahead != 0) ADVANCE(147);
+      END_STATE();
+    case 148:
+      ADVANCE_MAP(
+        '\n', 103,
+        '\r', 171,
+        'A', 302,
+        'a', 302,
+        'B', 327,
+        'b', 327,
+        'O', 332,
+        'o', 332,
+        'T', 309,
+        't', 309,
+        'W', 287,
+        'w', 287,
+      );
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(171);
+      END_STATE();
+    case 149:
+      ADVANCE_MAP(
+        '\n', 103,
+        '\r', 157,
+        ',', 110,
+        '\\', 340,
+        '\t', 149,
+        ' ', 149,
+        'A', 207,
+        'a', 207,
+        'B', 223,
+        'b', 223,
+        'O', 225,
+        'o', 225,
+        'T', 203,
+        't', 203,
+        'W', 204,
+        'w', 204,
+        '\'', 376,
+        0x2018, 376,
+        0x2019, 376,
+      );
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(151);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 150:
+      ADVANCE_MAP(
+        '\n', 103,
+        '\r', 157,
+        ',', 110,
+        '\\', 340,
+        '\t', 149,
+        ' ', 149,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(151);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 151:
+      ADVANCE_MAP(
+        '\n', 103,
+        '\r', 157,
+        ',', 110,
+        '\\', 340,
+        'A', 207,
+        'a', 207,
+        'B', 223,
+        'b', 223,
+        'O', 225,
+        'o', 225,
+        'T', 200,
+        't', 200,
+        'W', 204,
+        'w', 204,
+        '\'', 376,
+        0x2018, 376,
+        0x2019, 376,
+      );
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(151);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 152:
+      if (lookahead == '\n') ADVANCE(103);
+      if (lookahead == '\r') ADVANCE(157);
+      if (lookahead == ',') ADVANCE(110);
+      if (lookahead == '\\') ADVANCE(340);
+      if (lookahead == '\'' ||
+          lookahead == 0x2018 ||
+          lookahead == 0x2019) ADVANCE(383);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(151);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 153:
+      ADVANCE_MAP(
+        '\n', 103,
+        '\r', 157,
+        ',', 114,
+        '\\', 146,
+        'A', 124,
+        'a', 124,
+        'B', 128,
+        'b', 128,
+        'O', 129,
+        'o', 129,
+        'T', 121,
+        't', 121,
+        'W', 123,
+        'w', 123,
+        '\'', 379,
+        0x2018, 379,
+        0x2019, 379,
+      );
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(153);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(130);
+      if (lookahead != 0) ADVANCE(131);
+      END_STATE();
+    case 154:
+      if (lookahead == '\n') ADVANCE(103);
+      if (lookahead == '\r') ADVANCE(157);
+      if (lookahead == ',') ADVANCE(114);
+      if (lookahead == '\\') ADVANCE(146);
+      if (lookahead == '\'' ||
+          lookahead == 0x2018 ||
+          lookahead == 0x2019) ADVANCE(378);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(153);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(130);
+      if (lookahead != 0) ADVANCE(131);
+      END_STATE();
+    case 155:
+      ADVANCE_MAP(
+        '\n', 103,
+        '\r', 157,
+        ',', 117,
+        '\\', 172,
+        'A', 138,
+        'a', 138,
+        'B', 142,
+        'b', 142,
+        'O', 143,
+        'o', 143,
+        'T', 135,
+        't', 135,
+        'W', 137,
+        'w', 137,
+        '\'', 382,
+        0x2018, 382,
+        0x2019, 382,
+      );
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(155);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(144);
+      if (lookahead != 0) ADVANCE(145);
+      END_STATE();
+    case 156:
+      if (lookahead == '\n') ADVANCE(103);
+      if (lookahead == '\r') ADVANCE(157);
+      if (lookahead == ',') ADVANCE(117);
+      if (lookahead == '\\') ADVANCE(172);
+      if (lookahead == '\'' ||
+          lookahead == 0x2018 ||
+          lookahead == 0x2019) ADVANCE(381);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(155);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(144);
+      if (lookahead != 0) ADVANCE(145);
+      END_STATE();
+    case 157:
+      ADVANCE_MAP(
+        '\n', 103,
+        '\r', 174,
+        'A', 302,
+        'a', 302,
+        'B', 327,
+        'b', 327,
+        'O', 332,
+        'o', 332,
+        'T', 282,
+        't', 282,
+        'W', 287,
+        'w', 287,
+      );
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(174);
+      END_STATE();
+    case 158:
+      ADVANCE_MAP(
+        '\n', 103,
+        'A', 302,
+        'a', 302,
+        'B', 327,
+        'b', 327,
+        'O', 332,
+        'o', 332,
+        'T', 309,
+        't', 309,
+        'W', 287,
+        'w', 287,
+      );
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(254);
+      END_STATE();
+    case 159:
+      if (lookahead == '\n') ADVANCE(62);
+      END_STATE();
+    case 160:
+      if (lookahead == '\n') ADVANCE(62);
+      if (lookahead == '\r') ADVANCE(160);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(160);
+      END_STATE();
+    case 161:
+      if (lookahead == '\n') ADVANCE(62);
+      if (lookahead == '\r') ADVANCE(161);
+      if (lookahead == 'T' ||
+          lookahead == 't') ADVANCE(279);
+      if (set_contains(sym_continuation_character_set_5, 12, lookahead)) ADVANCE(161);
+      END_STATE();
+    case 162:
+      if (lookahead == '\n') ADVANCE(62);
+      if (lookahead == '\r') ADVANCE(161);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(161);
+      END_STATE();
+    case 163:
+      ADVANCE_MAP(
+        '\n', 62,
+        '\r', 163,
+        'A', 296,
+        'a', 296,
+        'B', 326,
+        'b', 326,
+        'O', 331,
+        'o', 331,
+        'T', 307,
+        't', 307,
+        'W', 286,
+        'w', 286,
+      );
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(163);
+      END_STATE();
+    case 164:
+      if (lookahead == '\n') ADVANCE(62);
+      if (lookahead == '\r') ADVANCE(159);
+      if (lookahead != 0) ADVANCE(76);
+      END_STATE();
+    case 165:
+      if (lookahead == '\n') ADVANCE(62);
+      if (lookahead == '\r') ADVANCE(159);
+      if (lookahead != 0) ADVANCE(165);
+      END_STATE();
+    case 166:
+      ADVANCE_MAP(
+        '\n', 62,
+        '\r', 166,
+        'A', 296,
+        'a', 296,
+        'B', 326,
+        'b', 326,
+        'O', 331,
+        'o', 331,
+        'T', 280,
+        't', 280,
+        'W', 286,
+        'w', 286,
+      );
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(166);
+      END_STATE();
+    case 167:
+      if (lookahead == '\n') ADVANCE(106);
+      END_STATE();
+    case 168:
+      if (lookahead == '\n') ADVANCE(106);
+      if (lookahead == '\r') ADVANCE(168);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(168);
+      END_STATE();
+    case 169:
+      if (lookahead == '\n') ADVANCE(106);
+      if (lookahead == '\r') ADVANCE(169);
+      if (lookahead == 'T' ||
+          lookahead == 't') ADVANCE(281);
+      if (set_contains(sym_continuation_character_set_5, 12, lookahead)) ADVANCE(169);
+      END_STATE();
+    case 170:
+      if (lookahead == '\n') ADVANCE(106);
+      if (lookahead == '\r') ADVANCE(169);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(169);
+      END_STATE();
+    case 171:
+      ADVANCE_MAP(
+        '\n', 106,
+        '\r', 171,
+        'A', 302,
+        'a', 302,
+        'B', 327,
+        'b', 327,
+        'O', 332,
+        'o', 332,
+        'T', 309,
+        't', 309,
+        'W', 287,
+        'w', 287,
+      );
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(171);
+      END_STATE();
+    case 172:
+      if (lookahead == '\n') ADVANCE(106);
+      if (lookahead == '\r') ADVANCE(167);
+      if (lookahead != 0) ADVANCE(145);
+      END_STATE();
+    case 173:
+      if (lookahead == '\n') ADVANCE(106);
+      if (lookahead == '\r') ADVANCE(167);
+      if (lookahead != 0) ADVANCE(173);
+      END_STATE();
+    case 174:
+      ADVANCE_MAP(
+        '\n', 106,
+        '\r', 174,
+        'A', 302,
+        'a', 302,
+        'B', 327,
+        'b', 327,
+        'O', 332,
+        'o', 332,
+        'T', 282,
+        't', 282,
+        'W', 287,
+        'w', 287,
+      );
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(174);
+      END_STATE();
+    case 175:
+      if (lookahead == '\n') ADVANCE(350);
+      END_STATE();
+    case 176:
+      if (lookahead == '\n') ADVANCE(350);
+      if (lookahead == '\r') ADVANCE(176);
+      if (lookahead == 'T' ||
+          lookahead == 't') ADVANCE(283);
+      if (set_contains(sym_continuation_character_set_5, 12, lookahead)) ADVANCE(176);
+      END_STATE();
+    case 177:
+      if (lookahead == '\n') ADVANCE(350);
+      if (lookahead == '\r') ADVANCE(177);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(177);
+      END_STATE();
+    case 178:
+      if (lookahead == '\n') ADVANCE(350);
+      if (lookahead == '\r') ADVANCE(175);
+      if (lookahead != 0) ADVANCE(178);
+      END_STATE();
+    case 179:
+      if (lookahead == '\n') ADVANCE(227);
+      END_STATE();
+    case 180:
+      if (lookahead == '\n') ADVANCE(227);
+      if (lookahead == '\r') ADVANCE(229);
+      if (lookahead == ',') ADVANCE(110);
+      if (lookahead == ':') ADVANCE(131);
+      if (lookahead == '\\') ADVANCE(340);
+      if (lookahead == '\'' ||
+          lookahead == 0x2018 ||
+          lookahead == 0x2019) ADVANCE(383);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 181:
+      if (lookahead == '\n') ADVANCE(227);
+      if (lookahead == '\r') ADVANCE(229);
+      if (lookahead == ',') ADVANCE(110);
+      if (lookahead == ':') ADVANCE(145);
+      if (lookahead == '\\') ADVANCE(340);
+      if (lookahead == '\'' ||
+          lookahead == 0x2018 ||
+          lookahead == 0x2019) ADVANCE(383);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 182:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        '\t', 182,
+        ' ', 182,
+        'A', 207,
+        'a', 207,
+        'B', 223,
+        'b', 223,
+        'O', 225,
+        'o', 225,
+        'T', 202,
+        't', 202,
+        'W', 204,
+        'w', 204,
+        '\'', 376,
+        0x2018, 376,
+        0x2019, 376,
+      );
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 183:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        '\t', 182,
+        ' ', 182,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 184:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        '\t', 184,
+        ' ', 184,
+        'A', 207,
+        'a', 207,
+        'B', 223,
+        'b', 223,
+        'O', 225,
+        'o', 225,
+        'T', 216,
+        't', 216,
+        'W', 204,
+        'w', 204,
+        '\'', 376,
+        0x2018, 376,
+        0x2019, 376,
+      );
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 185:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        '\t', 184,
+        ' ', 184,
+        '\'', 376,
+        0x2018, 376,
+        0x2019, 376,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 186:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        '\t', 184,
+        ' ', 184,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 187:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        '\t', 187,
+        ' ', 187,
+        'A', 207,
+        'a', 207,
+        'B', 222,
+        'b', 222,
+        'O', 225,
+        'o', 225,
+        'T', 216,
+        't', 216,
+        'W', 204,
+        'w', 204,
+        '\'', 376,
+        0x2018, 376,
+        0x2019, 376,
+      );
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 188:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        '\t', 187,
+        ' ', 187,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 189:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'A', 207,
+        'a', 207,
+        'B', 223,
+        'b', 223,
+        'O', 225,
+        'o', 225,
+        'T', 216,
+        't', 216,
+        'W', 204,
+        'w', 204,
+        '\'', 376,
+        0x2018, 376,
+        0x2019, 376,
+      );
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 190:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'D', 183,
+        'd', 183,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 191:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'D', 150,
+        'd', 150,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 192:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'D', 152,
+        'd', 152,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 193:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'D', 188,
+        'd', 188,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 194:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'E', 180,
+        'e', 180,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 195:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'E', 211,
+        'e', 211,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 196:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'E', 212,
+        'e', 212,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 197:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'E', 210,
+        'e', 210,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 198:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'E', 181,
+        'e', 181,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 199:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'E', 193,
+        'e', 193,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 200:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'H', 195,
+        'h', 195,
+        'O', 111,
+        'o', 111,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 201:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'H', 111,
+        'h', 111,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 202:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'H', 196,
+        'h', 196,
+        'O', 111,
+        'o', 111,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 203:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'H', 197,
+        'h', 197,
+        'O', 111,
+        'o', 111,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 204:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'I', 218,
+        'i', 218,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 205:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'L', 206,
+        'l', 206,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 206:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'L', 214,
+        'l', 214,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 207:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'N', 192,
+        'n', 192,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 208:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'N', 190,
+        'n', 190,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 209:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'N', 191,
+        'n', 191,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 210:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'N', 108,
+        'n', 108,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 211:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'N', 111,
+        'n', 111,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 212:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'N', 186,
+        'n', 186,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 213:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'O', 205,
+        'o', 205,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 214:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'O', 221,
+        'o', 221,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 215:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'O', 219,
+        'o', 219,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 216:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'O', 111,
+        'o', 111,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 217:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'O', 220,
+        'o', 220,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 218:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'T', 201,
+        't', 201,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_5, 12, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 219:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'T', 194,
+        't', 194,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_5, 12, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 220:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'T', 198,
+        't', 198,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_5, 12, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 221:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'W', 199,
+        'w', 199,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 222:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'Y', 108,
+        'y', 108,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 223:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        'Y', 111,
+        'y', 111,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 224:
+      if (lookahead == '\n') ADVANCE(227);
+      if (lookahead == '\r') ADVANCE(229);
+      if (lookahead == ',') ADVANCE(110);
+      if (lookahead == '\\') ADVANCE(340);
+      if (lookahead == '\'' ||
+          lookahead == 0x2018 ||
+          lookahead == 0x2019) ADVANCE(376);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 225:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 229,
+        ',', 110,
+        '\\', 340,
+        '\'', 383,
+        0x2018, 383,
+        0x2019, 383,
+        'F', 111,
+        'R', 111,
+        'f', 111,
+        'r', 111,
+      );
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 226:
+      if (lookahead == '\n') ADVANCE(227);
+      if (lookahead == '\r') ADVANCE(229);
+      if (lookahead == ',') ADVANCE(110);
+      if (lookahead == '\\') ADVANCE(340);
+      if (lookahead == '\'' ||
+          lookahead == 0x2018 ||
+          lookahead == 0x2019) ADVANCE(383);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(189);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
+      if (lookahead != 0) ADVANCE(224);
+      END_STATE();
+    case 227:
+      ADVANCE_MAP(
+        '\n', 227,
+        '\r', 227,
+        '#', 228,
+        'A', 303,
+        'a', 303,
+        'F', 313,
+        'f', 313,
+        'N', 315,
+        'n', 315,
+      );
+      if (set_contains(sym_continuation_character_set_4, 13, lookahead)) ADVANCE(227);
+      END_STATE();
+    case 228:
+      if (lookahead == '\n') ADVANCE(227);
+      if (lookahead == '\r') ADVANCE(179);
+      if (lookahead != 0) ADVANCE(228);
+      END_STATE();
+    case 229:
+      ADVANCE_MAP(
+        '\n', 227,
+        'A', 302,
+        'a', 302,
+        'B', 327,
+        'b', 327,
+        'O', 332,
+        'o', 332,
+        'T', 309,
+        't', 309,
+        'W', 287,
+        'w', 287,
+      );
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(254);
+      END_STATE();
+    case 230:
+      if (lookahead == '\n') ADVANCE(232);
+      END_STATE();
+    case 231:
+      ADVANCE_MAP(
+        '\n', 232,
+        '\r', 231,
+        '(', 348,
+        ')', 349,
+        ',', 353,
+        'A', 367,
+        'a', 367,
+        'B', 372,
+        'b', 372,
+        'O', 373,
+        'o', 373,
+        'T', 369,
+        't', 369,
+        'W', 366,
+        'w', 366,
+        '"', 39,
+        0x201c, 39,
+        0x201d, 39,
+        '\'', 224,
+        0x2018, 224,
+        0x2019, 224,
+      );
+      if (('0' <= lookahead && lookahead <= '9')) ADVANCE(357);
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) SKIP(231);
       if (('!' <= lookahead && lookahead <= '-') ||
           lookahead == '/' ||
           (';' <= lookahead && lookahead <= '@') ||
           ('[' <= lookahead && lookahead <= '^') ||
           lookahead == '`' ||
-          ('{' <= lookahead && lookahead <= '~')) ADVANCE(253);
-      if (set_contains(sym_word_character_set_1, 678, lookahead)) ADVANCE(252);
+          ('{' <= lookahead && lookahead <= '~') ||
+          lookahead == 0xd7) ADVANCE(375);
+      if (set_contains(sym_word_character_set_1, 678, lookahead)) ADVANCE(374);
       END_STATE();
-    case 136:
+    case 232:
       ADVANCE_MAP(
-        '\n', 136,
-        '\r', 134,
-        '#', 137,
-        '\t', 136,
-        ' ', 136,
-        'A', 190,
-        'a', 190,
-        'F', 198,
-        'f', 198,
-        'N', 200,
-        'n', 200,
+        '\n', 232,
+        '\r', 232,
+        '#', 233,
+        'A', 304,
+        'a', 304,
+        'F', 314,
+        'f', 314,
+        'N', 316,
+        'n', 316,
       );
+      if (set_contains(sym_continuation_character_set_4, 13, lookahead)) ADVANCE(232);
       END_STATE();
-    case 137:
-      if (lookahead == '\n') ADVANCE(136);
-      if (lookahead == '\r') ADVANCE(134);
-      if (lookahead != 0) ADVANCE(137);
+    case 233:
+      if (lookahead == '\n') ADVANCE(232);
+      if (lookahead == '\r') ADVANCE(230);
+      if (lookahead != 0) ADVANCE(233);
       END_STATE();
-    case 138:
-      if (lookahead == ':') ADVANCE(42);
+    case 234:
+      if (lookahead == ':') ADVANCE(48);
       END_STATE();
-    case 139:
-      if (lookahead == ':') ADVANCE(98);
+    case 235:
+      if (lookahead == ':') ADVANCE(178);
       END_STATE();
-    case 140:
-      if (lookahead == ':') ADVANCE(133);
+    case 236:
+      if (lookahead == ':') ADVANCE(228);
       END_STATE();
-    case 141:
-      if (lookahead == ':') ADVANCE(137);
+    case 237:
+      if (lookahead == ':') ADVANCE(233);
       END_STATE();
-    case 142:
+    case 238:
       if (lookahead == '\t' ||
-          lookahead == ' ') ADVANCE(29);
+          lookahead == ' ') ADVANCE(239);
       END_STATE();
-    case 143:
+    case 239:
       if (lookahead == '\t' ||
-          lookahead == ' ') ADVANCE(128);
-      END_STATE();
-    case 144:
-      if (lookahead == '\t' ||
-          lookahead == ' ') ADVANCE(145);
-      END_STATE();
-    case 145:
-      if (lookahead == '\t' ||
-          lookahead == ' ') ADVANCE(145);
+          lookahead == ' ') ADVANCE(239);
       if (lookahead == 'T' ||
-          lookahead == 't') ADVANCE(174);
+          lookahead == 't') ADVANCE(278);
       END_STATE();
-    case 146:
+    case 240:
       if (lookahead == '\t' ||
-          lookahead == ' ') ADVANCE(147);
+          lookahead == ' ') ADVANCE(241);
       END_STATE();
-    case 147:
+    case 241:
       if (lookahead == '\t' ||
-          lookahead == ' ') ADVANCE(147);
+          lookahead == ' ') ADVANCE(241);
       if (lookahead == 'B' ||
-          lookahead == 'b') ADVANCE(208);
+          lookahead == 'b') ADVANCE(328);
       END_STATE();
-    case 148:
+    case 242:
       if (lookahead == '\t' ||
-          lookahead == ' ') ADVANCE(229);
+          lookahead == ' ') ADVANCE(351);
       END_STATE();
-    case 149:
+    case 243:
       if (lookahead == '\t' ||
-          lookahead == ' ') ADVANCE(150);
+          lookahead == ' ') ADVANCE(185);
       END_STATE();
-    case 150:
+    case 244:
       if (lookahead == '\t' ||
-          lookahead == ' ') ADVANCE(150);
-      if (lookahead == 'B' ||
-          lookahead == 'b') ADVANCE(209);
+          lookahead == ' ') ADVANCE(8);
       END_STATE();
-    case 151:
+    case 245:
       if (lookahead == '\t' ||
-          lookahead == ' ') ADVANCE(152);
+          lookahead == ' ') ADVANCE(246);
       END_STATE();
-    case 152:
+    case 246:
       if (lookahead == '\t' ||
-          lookahead == ' ') ADVANCE(152);
-      if (lookahead == 'B' ||
-          lookahead == 'b') ADVANCE(210);
-      END_STATE();
-    case 153:
-      if (lookahead == '\t' ||
-          lookahead == ' ') ADVANCE(154);
-      END_STATE();
-    case 154:
-      if (lookahead == '\t' ||
-          lookahead == ' ') ADVANCE(154);
+          lookahead == ' ') ADVANCE(246);
       if (lookahead == 'T' ||
-          lookahead == 't') ADVANCE(176);
+          lookahead == 't') ADVANCE(284);
       END_STATE();
-    case 155:
+    case 247:
       if (lookahead == '\t' ||
-          lookahead == ' ') ADVANCE(156);
+          lookahead == ' ') ADVANCE(248);
       END_STATE();
-    case 156:
+    case 248:
       if (lookahead == '\t' ||
-          lookahead == ' ') ADVANCE(156);
+          lookahead == ' ') ADVANCE(248);
+      if (lookahead == 'B' ||
+          lookahead == 'b') ADVANCE(329);
+      END_STATE();
+    case 249:
+      if (lookahead == '\t' ||
+          lookahead == ' ') ADVANCE(250);
+      END_STATE();
+    case 250:
+      if (lookahead == '\t' ||
+          lookahead == ' ') ADVANCE(250);
       if (lookahead == 'T' ||
-          lookahead == 't') ADVANCE(177);
+          lookahead == 't') ADVANCE(285);
       END_STATE();
-    case 157:
+    case 251:
+      if (lookahead == '\t' ||
+          lookahead == ' ') ADVANCE(252);
+      END_STATE();
+    case 252:
+      if (lookahead == '\t' ||
+          lookahead == ' ') ADVANCE(252);
+      if (lookahead == 'B' ||
+          lookahead == 'b') ADVANCE(330);
+      END_STATE();
+    case 253:
+      ADVANCE_MAP(
+        'A', 296,
+        'a', 296,
+        'B', 326,
+        'b', 326,
+        'O', 331,
+        'o', 331,
+        'T', 307,
+        't', 307,
+        'W', 286,
+        'w', 286,
+      );
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(253);
+      END_STATE();
+    case 254:
+      ADVANCE_MAP(
+        'A', 302,
+        'a', 302,
+        'B', 327,
+        'b', 327,
+        'O', 332,
+        'o', 332,
+        'T', 309,
+        't', 309,
+        'W', 287,
+        'w', 287,
+      );
+      if (set_contains(sym_string_character_set_2, 19, lookahead)) ADVANCE(254);
+      END_STATE();
+    case 255:
       if (lookahead == 'D' ||
-          lookahead == 'd') ADVANCE(144);
+          lookahead == 'd') ADVANCE(238);
       END_STATE();
-    case 158:
+    case 256:
       if (lookahead == 'D' ||
-          lookahead == 'd') ADVANCE(146);
+          lookahead == 'd') ADVANCE(162);
       END_STATE();
-    case 159:
+    case 257:
       if (lookahead == 'D' ||
-          lookahead == 'd') ADVANCE(149);
+          lookahead == 'd') ADVANCE(240);
       END_STATE();
-    case 160:
+    case 258:
       if (lookahead == 'D' ||
-          lookahead == 'd') ADVANCE(151);
+          lookahead == 'd') ADVANCE(170);
       END_STATE();
-    case 161:
+    case 259:
       if (lookahead == 'D' ||
-          lookahead == 'd') ADVANCE(153);
+          lookahead == 'd') ADVANCE(247);
       END_STATE();
-    case 162:
+    case 260:
       if (lookahead == 'D' ||
-          lookahead == 'd') ADVANCE(155);
+          lookahead == 'd') ADVANCE(251);
       END_STATE();
-    case 163:
+    case 261:
+      if (lookahead == 'D' ||
+          lookahead == 'd') ADVANCE(245);
+      END_STATE();
+    case 262:
+      if (lookahead == 'D' ||
+          lookahead == 'd') ADVANCE(249);
+      END_STATE();
+    case 263:
       if (lookahead == 'E' ||
-          lookahead == 'e') ADVANCE(138);
+          lookahead == 'e') ADVANCE(234);
       END_STATE();
-    case 164:
+    case 264:
       if (lookahead == 'E' ||
-          lookahead == 'e') ADVANCE(186);
+          lookahead == 'e') ADVANCE(298);
       END_STATE();
-    case 165:
+    case 265:
       if (lookahead == 'E' ||
-          lookahead == 'e') ADVANCE(139);
+          lookahead == 'e') ADVANCE(235);
       END_STATE();
-    case 166:
+    case 266:
       if (lookahead == 'E' ||
-          lookahead == 'e') ADVANCE(185);
+          lookahead == 'e') ADVANCE(295);
       END_STATE();
-    case 167:
+    case 267:
       if (lookahead == 'E' ||
-          lookahead == 'e') ADVANCE(158);
+          lookahead == 'e') ADVANCE(297);
       END_STATE();
-    case 168:
+    case 268:
       if (lookahead == 'E' ||
-          lookahead == 'e') ADVANCE(187);
+          lookahead == 'e') ADVANCE(300);
       END_STATE();
-    case 169:
+    case 269:
       if (lookahead == 'E' ||
-          lookahead == 'e') ADVANCE(188);
+          lookahead == 'e') ADVANCE(257);
       END_STATE();
-    case 170:
+    case 270:
       if (lookahead == 'E' ||
-          lookahead == 'e') ADVANCE(159);
+          lookahead == 'e') ADVANCE(299);
       END_STATE();
-    case 171:
+    case 271:
       if (lookahead == 'E' ||
-          lookahead == 'e') ADVANCE(160);
+          lookahead == 'e') ADVANCE(301);
       END_STATE();
-    case 172:
+    case 272:
       if (lookahead == 'E' ||
-          lookahead == 'e') ADVANCE(140);
+          lookahead == 'e') ADVANCE(259);
       END_STATE();
-    case 173:
+    case 273:
       if (lookahead == 'E' ||
-          lookahead == 'e') ADVANCE(141);
+          lookahead == 'e') ADVANCE(260);
       END_STATE();
-    case 174:
+    case 274:
+      if (lookahead == 'E' ||
+          lookahead == 'e') ADVANCE(236);
+      END_STATE();
+    case 275:
+      if (lookahead == 'E' ||
+          lookahead == 'e') ADVANCE(237);
+      END_STATE();
+    case 276:
       if (lookahead == 'H' ||
-          lookahead == 'h') ADVANCE(164);
+          lookahead == 'h') ADVANCE(160);
       END_STATE();
-    case 175:
-      if (lookahead == 'H' ||
-          lookahead == 'h') ADVANCE(166);
-      END_STATE();
-    case 176:
+    case 277:
       if (lookahead == 'H' ||
           lookahead == 'h') ADVANCE(168);
       END_STATE();
-    case 177:
+    case 278:
       if (lookahead == 'H' ||
-          lookahead == 'h') ADVANCE(169);
+          lookahead == 'h') ADVANCE(264);
       END_STATE();
-    case 178:
+    case 279:
+      if (lookahead == 'H' ||
+          lookahead == 'h') ADVANCE(266);
+      END_STATE();
+    case 280:
+      if (lookahead == 'H' ||
+          lookahead == 'h') ADVANCE(266);
+      if (lookahead == 'O' ||
+          lookahead == 'o') ADVANCE(160);
+      END_STATE();
+    case 281:
+      if (lookahead == 'H' ||
+          lookahead == 'h') ADVANCE(267);
+      END_STATE();
+    case 282:
+      if (lookahead == 'H' ||
+          lookahead == 'h') ADVANCE(267);
+      if (lookahead == 'O' ||
+          lookahead == 'o') ADVANCE(168);
+      END_STATE();
+    case 283:
+      if (lookahead == 'H' ||
+          lookahead == 'h') ADVANCE(268);
+      END_STATE();
+    case 284:
+      if (lookahead == 'H' ||
+          lookahead == 'h') ADVANCE(270);
+      END_STATE();
+    case 285:
+      if (lookahead == 'H' ||
+          lookahead == 'h') ADVANCE(271);
+      END_STATE();
+    case 286:
+      if (lookahead == 'I' ||
+          lookahead == 'i') ADVANCE(318);
+      END_STATE();
+    case 287:
+      if (lookahead == 'I' ||
+          lookahead == 'i') ADVANCE(319);
+      END_STATE();
+    case 288:
       if (lookahead == 'L' ||
-          lookahead == 'l') ADVANCE(179);
+          lookahead == 'l') ADVANCE(289);
       END_STATE();
-    case 179:
+    case 289:
       if (lookahead == 'L' ||
-          lookahead == 'l') ADVANCE(193);
+          lookahead == 'l') ADVANCE(308);
       END_STATE();
-    case 180:
+    case 290:
       if (lookahead == 'L' ||
-          lookahead == 'l') ADVANCE(195);
+          lookahead == 'l') ADVANCE(311);
       END_STATE();
-    case 181:
+    case 291:
       if (lookahead == 'L' ||
-          lookahead == 'l') ADVANCE(196);
+          lookahead == 'l') ADVANCE(312);
       END_STATE();
-    case 182:
+    case 292:
       if (lookahead == 'L' ||
-          lookahead == 'l') ADVANCE(180);
+          lookahead == 'l') ADVANCE(290);
       END_STATE();
-    case 183:
+    case 293:
       if (lookahead == 'L' ||
-          lookahead == 'l') ADVANCE(181);
+          lookahead == 'l') ADVANCE(291);
       END_STATE();
-    case 184:
+    case 294:
       if (lookahead == 'N' ||
-          lookahead == 'n') ADVANCE(157);
+          lookahead == 'n') ADVANCE(255);
       END_STATE();
-    case 185:
+    case 295:
       if (lookahead == 'N' ||
-          lookahead == 'n') ADVANCE(96);
+          lookahead == 'n') ADVANCE(160);
       END_STATE();
-    case 186:
+    case 296:
       if (lookahead == 'N' ||
-          lookahead == 'n') ADVANCE(142);
+          lookahead == 'n') ADVANCE(256);
       END_STATE();
-    case 187:
+    case 297:
       if (lookahead == 'N' ||
-          lookahead == 'n') ADVANCE(143);
+          lookahead == 'n') ADVANCE(168);
       END_STATE();
-    case 188:
+    case 298:
       if (lookahead == 'N' ||
-          lookahead == 'n') ADVANCE(148);
+          lookahead == 'n') ADVANCE(244);
       END_STATE();
-    case 189:
+    case 299:
       if (lookahead == 'N' ||
-          lookahead == 'n') ADVANCE(161);
+          lookahead == 'n') ADVANCE(243);
       END_STATE();
-    case 190:
+    case 300:
       if (lookahead == 'N' ||
-          lookahead == 'n') ADVANCE(162);
+          lookahead == 'n') ADVANCE(177);
       END_STATE();
-    case 191:
+    case 301:
+      if (lookahead == 'N' ||
+          lookahead == 'n') ADVANCE(242);
+      END_STATE();
+    case 302:
+      if (lookahead == 'N' ||
+          lookahead == 'n') ADVANCE(258);
+      END_STATE();
+    case 303:
+      if (lookahead == 'N' ||
+          lookahead == 'n') ADVANCE(261);
+      END_STATE();
+    case 304:
+      if (lookahead == 'N' ||
+          lookahead == 'n') ADVANCE(262);
+      END_STATE();
+    case 305:
       if (lookahead == 'O' ||
-          lookahead == 'o') ADVANCE(178);
+          lookahead == 'o') ADVANCE(288);
       END_STATE();
-    case 192:
+    case 306:
       if (lookahead == 'O' ||
-          lookahead == 'o') ADVANCE(201);
+          lookahead == 'o') ADVANCE(317);
       END_STATE();
-    case 193:
+    case 307:
       if (lookahead == 'O' ||
-          lookahead == 'o') ADVANCE(205);
+          lookahead == 'o') ADVANCE(160);
       END_STATE();
-    case 194:
+    case 308:
       if (lookahead == 'O' ||
-          lookahead == 'o') ADVANCE(202);
+          lookahead == 'o') ADVANCE(323);
       END_STATE();
-    case 195:
+    case 309:
       if (lookahead == 'O' ||
-          lookahead == 'o') ADVANCE(206);
+          lookahead == 'o') ADVANCE(168);
       END_STATE();
-    case 196:
+    case 310:
       if (lookahead == 'O' ||
-          lookahead == 'o') ADVANCE(207);
+          lookahead == 'o') ADVANCE(320);
       END_STATE();
-    case 197:
+    case 311:
       if (lookahead == 'O' ||
-          lookahead == 'o') ADVANCE(182);
+          lookahead == 'o') ADVANCE(324);
       END_STATE();
-    case 198:
+    case 312:
       if (lookahead == 'O' ||
-          lookahead == 'o') ADVANCE(183);
+          lookahead == 'o') ADVANCE(325);
       END_STATE();
-    case 199:
+    case 313:
       if (lookahead == 'O' ||
-          lookahead == 'o') ADVANCE(203);
+          lookahead == 'o') ADVANCE(292);
       END_STATE();
-    case 200:
+    case 314:
       if (lookahead == 'O' ||
-          lookahead == 'o') ADVANCE(204);
+          lookahead == 'o') ADVANCE(293);
       END_STATE();
-    case 201:
+    case 315:
+      if (lookahead == 'O' ||
+          lookahead == 'o') ADVANCE(321);
+      END_STATE();
+    case 316:
+      if (lookahead == 'O' ||
+          lookahead == 'o') ADVANCE(322);
+      END_STATE();
+    case 317:
       if (lookahead == 'T' ||
-          lookahead == 't') ADVANCE(163);
+          lookahead == 't') ADVANCE(263);
       END_STATE();
-    case 202:
+    case 318:
       if (lookahead == 'T' ||
-          lookahead == 't') ADVANCE(165);
+          lookahead == 't') ADVANCE(276);
       END_STATE();
-    case 203:
+    case 319:
       if (lookahead == 'T' ||
-          lookahead == 't') ADVANCE(172);
+          lookahead == 't') ADVANCE(277);
       END_STATE();
-    case 204:
+    case 320:
       if (lookahead == 'T' ||
-          lookahead == 't') ADVANCE(173);
+          lookahead == 't') ADVANCE(265);
       END_STATE();
-    case 205:
+    case 321:
+      if (lookahead == 'T' ||
+          lookahead == 't') ADVANCE(274);
+      END_STATE();
+    case 322:
+      if (lookahead == 'T' ||
+          lookahead == 't') ADVANCE(275);
+      END_STATE();
+    case 323:
       if (lookahead == 'W' ||
-          lookahead == 'w') ADVANCE(167);
+          lookahead == 'w') ADVANCE(269);
       END_STATE();
-    case 206:
+    case 324:
       if (lookahead == 'W' ||
-          lookahead == 'w') ADVANCE(170);
+          lookahead == 'w') ADVANCE(272);
       END_STATE();
-    case 207:
+    case 325:
       if (lookahead == 'W' ||
-          lookahead == 'w') ADVANCE(171);
+          lookahead == 'w') ADVANCE(273);
       END_STATE();
-    case 208:
+    case 326:
       if (lookahead == 'Y' ||
-          lookahead == 'y') ADVANCE(142);
+          lookahead == 'y') ADVANCE(160);
       END_STATE();
-    case 209:
+    case 327:
       if (lookahead == 'Y' ||
-          lookahead == 'y') ADVANCE(143);
+          lookahead == 'y') ADVANCE(168);
       END_STATE();
-    case 210:
+    case 328:
       if (lookahead == 'Y' ||
-          lookahead == 'y') ADVANCE(148);
+          lookahead == 'y') ADVANCE(244);
       END_STATE();
-    case 211:
-      if (('0' <= lookahead && lookahead <= '9')) ADVANCE(237);
+    case 329:
+      if (lookahead == 'Y' ||
+          lookahead == 'y') ADVANCE(243);
       END_STATE();
-    case 212:
-      if (('0' <= lookahead && lookahead <= '9')) ADVANCE(233);
+    case 330:
+      if (lookahead == 'Y' ||
+          lookahead == 'y') ADVANCE(242);
       END_STATE();
-    case 213:
-      if (('0' <= lookahead && lookahead <= '9')) ADVANCE(232);
+    case 331:
+      if (lookahead == 'F' ||
+          lookahead == 'R' ||
+          lookahead == 'f' ||
+          lookahead == 'r') ADVANCE(160);
       END_STATE();
-    case 214:
-      if (('0' <= lookahead && lookahead <= '9')) ADVANCE(212);
+    case 332:
+      if (lookahead == 'F' ||
+          lookahead == 'R' ||
+          lookahead == 'f' ||
+          lookahead == 'r') ADVANCE(168);
       END_STATE();
-    case 215:
-      if (('0' <= lookahead && lookahead <= '9')) ADVANCE(213);
+    case 333:
+      if (('0' <= lookahead && lookahead <= '9')) ADVANCE(359);
       END_STATE();
-    case 216:
-      if (set_contains(sym_word_character_set_3, 677, lookahead)) ADVANCE(252);
+    case 334:
+      if (('0' <= lookahead && lookahead <= '9')) ADVANCE(355);
       END_STATE();
-    case 217:
+    case 335:
+      if (('0' <= lookahead && lookahead <= '9')) ADVANCE(354);
+      END_STATE();
+    case 336:
+      if (('0' <= lookahead && lookahead <= '9')) ADVANCE(334);
+      END_STATE();
+    case 337:
+      if (('0' <= lookahead && lookahead <= '9')) ADVANCE(335);
+      END_STATE();
+    case 338:
+      if (set_contains(sym_word_character_set_3, 677, lookahead)) ADVANCE(374);
+      END_STATE();
+    case 339:
       if (lookahead != 0 &&
           lookahead != '\n' &&
-          lookahead != '\r') ADVANCE(29);
+          lookahead != '\r') ADVANCE(39);
       END_STATE();
-    case 218:
+    case 340:
       if (lookahead != 0 &&
           lookahead != '\n' &&
-          lookahead != '\r') ADVANCE(128);
+          lookahead != '\r') ADVANCE(224);
       END_STATE();
-    case 219:
-      if (eof) ADVANCE(220);
+    case 341:
+      if (eof) ADVANCE(342);
       ADVANCE_MAP(
-        '\n', 221,
-        '(', 226,
-        ',', 230,
-        '.', 224,
-        ':', 225,
-        '"', 29,
-        0x201c, 29,
-        0x201d, 29,
-        '\'', 128,
-        0x2018, 128,
-        0x2019, 128,
+        '\n', 343,
+        '(', 348,
+        ',', 352,
+        '.', 346,
+        ':', 347,
+        '"', 39,
+        0x201c, 39,
+        0x201d, 39,
+        '\'', 224,
+        0x2018, 224,
+        0x2019, 224,
       );
-      if (lookahead == '\t' ||
-          lookahead == '\f' ||
-          lookahead == '\r' ||
-          lookahead == ' ') SKIP(219);
-      if (('0' <= lookahead && lookahead <= '9')) ADVANCE(235);
+      if (('0' <= lookahead && lookahead <= '9')) ADVANCE(357);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) SKIP(341);
       if (('!' <= lookahead && lookahead <= '&') ||
           ('*' <= lookahead && lookahead <= '@') ||
           ('[' <= lookahead && lookahead <= '^') ||
           lookahead == '`' ||
-          ('{' <= lookahead && lookahead <= '~')) ADVANCE(253);
-      if (set_contains(sym_word_character_set_1, 678, lookahead)) ADVANCE(252);
+          ('{' <= lookahead && lookahead <= '~') ||
+          lookahead == 0xd7) ADVANCE(375);
+      if (set_contains(sym_word_character_set_1, 678, lookahead)) ADVANCE(374);
       END_STATE();
-    case 220:
+    case 342:
       ACCEPT_TOKEN(ts_builtin_sym_end);
       END_STATE();
-    case 221:
+    case 343:
       ACCEPT_TOKEN(sym__newline);
       END_STATE();
-    case 222:
+    case 344:
       ACCEPT_TOKEN(sym_comment);
-      if (set_contains(sym_operator_character_set_1, 9, lookahead)) ADVANCE(222);
+      if (set_contains(sym_operator_character_set_1, 10, lookahead)) ADVANCE(344);
       if (lookahead != 0 &&
-          lookahead != '\n') ADVANCE(223);
+          lookahead != '\n') ADVANCE(345);
       END_STATE();
-    case 223:
+    case 345:
       ACCEPT_TOKEN(sym_comment);
       if (lookahead != 0 &&
-          lookahead != '\n') ADVANCE(223);
+          lookahead != '\n') ADVANCE(345);
       END_STATE();
-    case 224:
+    case 346:
       ACCEPT_TOKEN(anon_sym_DOT);
       END_STATE();
-    case 225:
+    case 347:
       ACCEPT_TOKEN(anon_sym_COLON);
       END_STATE();
-    case 226:
+    case 348:
       ACCEPT_TOKEN(anon_sym_LPAREN);
       END_STATE();
-    case 227:
+    case 349:
       ACCEPT_TOKEN(anon_sym_RPAREN);
       END_STATE();
-    case 228:
+    case 350:
       ACCEPT_TOKEN(sym_continuation);
-      if (lookahead == '\n') ADVANCE(228);
-      if (lookahead == '\r') ADVANCE(95);
-      if (lookahead == '#') ADVANCE(98);
-      if (lookahead == '\t' ||
-          lookahead == ' ') ADVANCE(228);
+      if (lookahead == '\n') ADVANCE(350);
+      if (lookahead == '\r') ADVANCE(350);
+      if (lookahead == '#') ADVANCE(178);
       if (lookahead == 'N' ||
-          lookahead == 'n') ADVANCE(194);
+          lookahead == 'n') ADVANCE(310);
+      if (set_contains(sym_continuation_character_set_4, 13, lookahead)) ADVANCE(350);
       END_STATE();
-    case 229:
+    case 351:
       ACCEPT_TOKEN(sym_continuation);
       if (lookahead == '\t' ||
-          lookahead == ' ') ADVANCE(229);
+          lookahead == ' ') ADVANCE(351);
       END_STATE();
-    case 230:
+    case 352:
       ACCEPT_TOKEN(sym_comma);
       END_STATE();
-    case 231:
+    case 353:
       ACCEPT_TOKEN(sym_comma);
-      if (lookahead == '\n') ADVANCE(228);
-      if (lookahead == '\r') ADVANCE(95);
-      if (lookahead == '\t' ||
-          lookahead == ' ') ADVANCE(96);
+      if (lookahead == '\n') ADVANCE(350);
+      if (lookahead == '\r') ADVANCE(177);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(177);
       END_STATE();
-    case 232:
+    case 354:
       ACCEPT_TOKEN(sym_clock);
       END_STATE();
-    case 233:
+    case 355:
       ACCEPT_TOKEN(sym_clock);
-      if (lookahead == ':') ADVANCE(215);
+      if (lookahead == ':') ADVANCE(337);
       END_STATE();
-    case 234:
+    case 356:
       ACCEPT_TOKEN(sym_number);
-      if (lookahead == '.') ADVANCE(211);
-      if (lookahead == ':') ADVANCE(214);
-      if (('0' <= lookahead && lookahead <= '9')) ADVANCE(236);
+      if (lookahead == '.') ADVANCE(333);
+      if (lookahead == ':') ADVANCE(336);
+      if (('0' <= lookahead && lookahead <= '9')) ADVANCE(358);
       END_STATE();
-    case 235:
+    case 357:
       ACCEPT_TOKEN(sym_number);
-      if (lookahead == '.') ADVANCE(211);
-      if (lookahead == ':') ADVANCE(214);
-      if (('0' <= lookahead && lookahead <= '9')) ADVANCE(234);
+      if (lookahead == '.') ADVANCE(333);
+      if (lookahead == ':') ADVANCE(336);
+      if (('0' <= lookahead && lookahead <= '9')) ADVANCE(356);
       END_STATE();
-    case 236:
+    case 358:
       ACCEPT_TOKEN(sym_number);
-      if (lookahead == '.') ADVANCE(211);
-      if (('0' <= lookahead && lookahead <= '9')) ADVANCE(236);
+      if (lookahead == '.') ADVANCE(333);
+      if (('0' <= lookahead && lookahead <= '9')) ADVANCE(358);
       END_STATE();
-    case 237:
+    case 359:
       ACCEPT_TOKEN(sym_number);
-      if (('0' <= lookahead && lookahead <= '9')) ADVANCE(237);
+      if (('0' <= lookahead && lookahead <= '9')) ADVANCE(359);
       END_STATE();
-    case 238:
+    case 360:
       ACCEPT_TOKEN(sym_word);
-      if (lookahead == '\n') ADVANCE(228);
-      if (lookahead == '\r') ADVANCE(95);
-      if (lookahead == '\t' ||
-          lookahead == ' ') ADVANCE(96);
+      if (lookahead == '\n') ADVANCE(350);
+      if (lookahead == '\r') ADVANCE(176);
       if (lookahead == '\'' ||
           lookahead == '-' ||
           lookahead == 0x2018 ||
-          lookahead == 0x2019) ADVANCE(216);
-      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(252);
+          lookahead == 0x2019) ADVANCE(338);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(176);
+      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(374);
       END_STATE();
-    case 239:
+    case 361:
       ACCEPT_TOKEN(sym_word);
-      if (lookahead == '\n') ADVANCE(228);
-      if (lookahead == '\r') ADVANCE(95);
-      if (lookahead == '\t' ||
-          lookahead == ' ') ADVANCE(97);
+      if (lookahead == '\n') ADVANCE(350);
+      if (lookahead == '\r') ADVANCE(177);
       if (lookahead == '\'' ||
           lookahead == '-' ||
           lookahead == 0x2018 ||
-          lookahead == 0x2019) ADVANCE(216);
-      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(252);
+          lookahead == 0x2019) ADVANCE(338);
+      if (set_contains(sym_continuation_character_set_3, 10, lookahead)) ADVANCE(177);
+      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(374);
       END_STATE();
-    case 240:
+    case 362:
       ACCEPT_TOKEN(sym_word);
-      if (lookahead == ':') ADVANCE(223);
+      if (lookahead == ':') ADVANCE(345);
       if (lookahead == '\'' ||
           lookahead == '-' ||
           lookahead == 0x2018 ||
-          lookahead == 0x2019) ADVANCE(216);
-      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(252);
+          lookahead == 0x2019) ADVANCE(338);
+      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(374);
       END_STATE();
-    case 241:
+    case 363:
       ACCEPT_TOKEN(sym_word);
       if (lookahead == 'D' ||
-          lookahead == 'd') ADVANCE(239);
+          lookahead == 'd') ADVANCE(360);
       if (lookahead == '\'' ||
           lookahead == '-' ||
           lookahead == 0x2018 ||
-          lookahead == 0x2019) ADVANCE(216);
-      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(252);
+          lookahead == 0x2019) ADVANCE(338);
+      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(374);
       END_STATE();
-    case 242:
+    case 364:
       ACCEPT_TOKEN(sym_word);
       if (lookahead == 'E' ||
-          lookahead == 'e') ADVANCE(240);
+          lookahead == 'e') ADVANCE(362);
       if (lookahead == '\'' ||
           lookahead == '-' ||
           lookahead == 0x2018 ||
-          lookahead == 0x2019) ADVANCE(216);
-      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(252);
+          lookahead == 0x2019) ADVANCE(338);
+      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(374);
       END_STATE();
-    case 243:
+    case 365:
       ACCEPT_TOKEN(sym_word);
       if (lookahead == 'H' ||
-          lookahead == 'h') ADVANCE(238);
+          lookahead == 'h') ADVANCE(361);
       if (lookahead == '\'' ||
           lookahead == '-' ||
           lookahead == 0x2018 ||
-          lookahead == 0x2019) ADVANCE(216);
-      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(252);
+          lookahead == 0x2019) ADVANCE(338);
+      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(374);
       END_STATE();
-    case 244:
+    case 366:
       ACCEPT_TOKEN(sym_word);
       if (lookahead == 'I' ||
-          lookahead == 'i') ADVANCE(249);
+          lookahead == 'i') ADVANCE(371);
       if (lookahead == '\'' ||
           lookahead == '-' ||
           lookahead == 0x2018 ||
-          lookahead == 0x2019) ADVANCE(216);
-      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(252);
+          lookahead == 0x2019) ADVANCE(338);
+      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(374);
       END_STATE();
-    case 245:
+    case 367:
       ACCEPT_TOKEN(sym_word);
       if (lookahead == 'N' ||
-          lookahead == 'n') ADVANCE(241);
+          lookahead == 'n') ADVANCE(363);
       if (lookahead == '\'' ||
           lookahead == '-' ||
           lookahead == 0x2018 ||
-          lookahead == 0x2019) ADVANCE(216);
-      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(252);
+          lookahead == 0x2019) ADVANCE(338);
+      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(374);
       END_STATE();
-    case 246:
+    case 368:
       ACCEPT_TOKEN(sym_word);
       if (lookahead == 'O' ||
-          lookahead == 'o') ADVANCE(248);
+          lookahead == 'o') ADVANCE(370);
       if (lookahead == '\'' ||
           lookahead == '-' ||
           lookahead == 0x2018 ||
-          lookahead == 0x2019) ADVANCE(216);
-      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(252);
+          lookahead == 0x2019) ADVANCE(338);
+      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(374);
       END_STATE();
-    case 247:
+    case 369:
       ACCEPT_TOKEN(sym_word);
       if (lookahead == 'O' ||
-          lookahead == 'o') ADVANCE(238);
+          lookahead == 'o') ADVANCE(361);
       if (lookahead == '\'' ||
           lookahead == '-' ||
           lookahead == 0x2018 ||
-          lookahead == 0x2019) ADVANCE(216);
-      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(252);
+          lookahead == 0x2019) ADVANCE(338);
+      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(374);
       END_STATE();
-    case 248:
+    case 370:
       ACCEPT_TOKEN(sym_word);
       if (lookahead == 'T' ||
-          lookahead == 't') ADVANCE(242);
+          lookahead == 't') ADVANCE(364);
       if (lookahead == '\'' ||
           lookahead == '-' ||
           lookahead == 0x2018 ||
-          lookahead == 0x2019) ADVANCE(216);
-      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(252);
+          lookahead == 0x2019) ADVANCE(338);
+      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(374);
       END_STATE();
-    case 249:
+    case 371:
       ACCEPT_TOKEN(sym_word);
       if (lookahead == 'T' ||
-          lookahead == 't') ADVANCE(243);
+          lookahead == 't') ADVANCE(365);
       if (lookahead == '\'' ||
           lookahead == '-' ||
           lookahead == 0x2018 ||
-          lookahead == 0x2019) ADVANCE(216);
-      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(252);
+          lookahead == 0x2019) ADVANCE(338);
+      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(374);
       END_STATE();
-    case 250:
+    case 372:
       ACCEPT_TOKEN(sym_word);
       if (lookahead == 'Y' ||
-          lookahead == 'y') ADVANCE(238);
+          lookahead == 'y') ADVANCE(361);
       if (lookahead == '\'' ||
           lookahead == '-' ||
           lookahead == 0x2018 ||
-          lookahead == 0x2019) ADVANCE(216);
-      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(252);
+          lookahead == 0x2019) ADVANCE(338);
+      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(374);
       END_STATE();
-    case 251:
+    case 373:
       ACCEPT_TOKEN(sym_word);
       if (lookahead == '\'' ||
           lookahead == '-' ||
           lookahead == 0x2018 ||
-          lookahead == 0x2019) ADVANCE(216);
+          lookahead == 0x2019) ADVANCE(338);
       if (lookahead == 'F' ||
           lookahead == 'R' ||
           lookahead == 'f' ||
-          lookahead == 'r') ADVANCE(238);
-      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(252);
+          lookahead == 'r') ADVANCE(361);
+      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(374);
       END_STATE();
-    case 252:
+    case 374:
       ACCEPT_TOKEN(sym_word);
       if (lookahead == '\'' ||
           lookahead == '-' ||
           lookahead == 0x2018 ||
-          lookahead == 0x2019) ADVANCE(216);
-      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(252);
+          lookahead == 0x2019) ADVANCE(338);
+      if (set_contains(sym_word_character_set_2, 774, lookahead)) ADVANCE(374);
       END_STATE();
-    case 253:
+    case 375:
       ACCEPT_TOKEN(sym_operator);
-      if (set_contains(sym_operator_character_set_1, 9, lookahead)) ADVANCE(253);
+      if (set_contains(sym_operator_character_set_1, 10, lookahead)) ADVANCE(375);
       END_STATE();
-    case 254:
+    case 376:
       ACCEPT_TOKEN(sym_string);
       END_STATE();
-    case 255:
+    case 377:
       ACCEPT_TOKEN(sym_string);
-      if (lookahead == '\n') ADVANCE(44);
-      if (lookahead == '\r') ADVANCE(43);
-      if (lookahead != 0) ADVANCE(68);
+      if (lookahead == '\n') ADVANCE(59);
+      if (lookahead == '\r') ADVANCE(50);
+      if (lookahead != 0) ADVANCE(90);
       END_STATE();
-    case 256:
+    case 378:
       ACCEPT_TOKEN(sym_string);
-      if (lookahead == '\n') ADVANCE(71);
-      if (lookahead == '\r') ADVANCE(69);
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(89);
-      if (lookahead != 0) ADVANCE(94);
+      if (lookahead == '\n') ADVANCE(103);
+      if (lookahead == '\r') ADVANCE(102);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(130);
+      if (lookahead != 0) ADVANCE(147);
       END_STATE();
-    case 257:
+    case 379:
       ACCEPT_TOKEN(sym_string);
-      if (lookahead == '\n') ADVANCE(71);
-      if (lookahead == '\r') ADVANCE(69);
-      if (lookahead != 0) ADVANCE(94);
+      if (lookahead == '\n') ADVANCE(103);
+      if (lookahead == '\r') ADVANCE(102);
+      if (lookahead != 0) ADVANCE(147);
       END_STATE();
-    case 258:
+    case 380:
       ACCEPT_TOKEN(sym_string);
-      if (set_contains(sym_string_character_set_1, 771, lookahead)) ADVANCE(130);
+      if (lookahead == '\n') ADVANCE(62);
+      if (lookahead == '\r') ADVANCE(159);
+      if (lookahead != 0) ADVANCE(165);
+      END_STATE();
+    case 381:
+      ACCEPT_TOKEN(sym_string);
+      if (lookahead == '\n') ADVANCE(106);
+      if (lookahead == '\r') ADVANCE(167);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(144);
+      if (lookahead != 0) ADVANCE(173);
+      END_STATE();
+    case 382:
+      ACCEPT_TOKEN(sym_string);
+      if (lookahead == '\n') ADVANCE(106);
+      if (lookahead == '\r') ADVANCE(167);
+      if (lookahead != 0) ADVANCE(173);
+      END_STATE();
+    case 383:
+      ACCEPT_TOKEN(sym_string);
+      if (set_contains(sym_string_character_set_3, 771, lookahead)) ADVANCE(226);
       END_STATE();
     default:
       return false;
@@ -3492,21 +5020,21 @@ static const TSLexMode ts_lex_modes[STATE_COUNT] = {
   [1] = {.lex_state = 0},
   [2] = {.lex_state = 0},
   [3] = {.lex_state = 0},
-  [4] = {.lex_state = 219},
-  [5] = {.lex_state = 219},
-  [6] = {.lex_state = 219},
-  [7] = {.lex_state = 219},
-  [8] = {.lex_state = 135},
-  [9] = {.lex_state = 135},
-  [10] = {.lex_state = 135},
+  [4] = {.lex_state = 341},
+  [5] = {.lex_state = 341},
+  [6] = {.lex_state = 341},
+  [7] = {.lex_state = 341},
+  [8] = {.lex_state = 231},
+  [9] = {.lex_state = 231},
+  [10] = {.lex_state = 231},
   [11] = {.lex_state = 0},
-  [12] = {.lex_state = 135},
-  [13] = {.lex_state = 135},
-  [14] = {.lex_state = 219},
-  [15] = {.lex_state = 219},
-  [16] = {.lex_state = 219},
-  [17] = {.lex_state = 135},
-  [18] = {.lex_state = 135},
+  [12] = {.lex_state = 231},
+  [13] = {.lex_state = 231},
+  [14] = {.lex_state = 341},
+  [15] = {.lex_state = 341},
+  [16] = {.lex_state = 341},
+  [17] = {.lex_state = 231},
+  [18] = {.lex_state = 231},
   [19] = {.lex_state = 0},
   [20] = {.lex_state = 0},
   [21] = {.lex_state = 0},
