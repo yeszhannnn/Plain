@@ -17,7 +17,7 @@ MAX_CONTENT = 1024 * 1024 * 1024
 MAX_ENTRIES = 100_000
 TARGETS = {"aarch64-macos": ".tar.gz", "x86_64-macos": ".tar.gz", "x86_64-windows": ".zip", "aarch64-windows": ".zip"}
 TAG = r"v(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})"
-HOME = "https://github.com/unindexed0/Plain"
+HOME = "https://github.com/yeszhannnn/Plain"
 
 
 class ManifestError(ValueError):

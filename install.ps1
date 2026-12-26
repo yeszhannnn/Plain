@@ -65,7 +65,7 @@ function Get-PlainWindowsArchitecture([string]$ProcessArchitecture, [string]$Nat
     } elseif ($hasExpectedCurrentVersion) {
         throw 'ExpectedCurrentVersion is only valid with Update.'
     }
-    $repo = if ($env:PLAIN_REPO) { $env:PLAIN_REPO } else { 'unindexed0/Plain' }
+    $repo = if ($env:PLAIN_REPO) { $env:PLAIN_REPO } else { 'yeszhannnn/Plain' }
     $version = $env:PLAIN_VERSION
     if (-not $repo -and (-not $version -or -not $env:PLAIN_DOWNLOAD)) {
         throw 'Use the installer from a Plain release or set PLAIN_REPO to its GitHub repository.'

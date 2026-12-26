@@ -9,7 +9,7 @@
 # PLAIN_NO_MODIFY_PATH=1 leaves PATH alone; PLAIN_DOWNLOAD is another place with the same files (a mirror).
 set -eu
 
-REPO="${PLAIN_REPO:-unindexed0/Plain}"
+REPO="${PLAIN_REPO:-yeszhannnn/Plain}"
 HOME_DIR="${PLAIN_HOME:-$HOME/.plain}"
 BIN="${PLAIN_INSTALL_DIR:-$HOME/.local/bin}"
 update=no
