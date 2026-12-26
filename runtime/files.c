@@ -119,26 +119,48 @@ void pl_file_delete(const char *path) {
     if (pl_file_exists(path) && remove(nz(path)) != 0) pl_fail_kind("file", "I can't delete the file \"%s\".", nz(path));
 }
 
-/* Stage beside the destination. link never replaces an existing entry.
+/* Stage beside the destination. Publication never replaces an existing entry.
  * Close everything before pl_fail_kind can unwind to a Plain handler. */
 void pl_file_copy(const char *src, const char *dst, int64_t size, int64_t limit) {
-#if !defined(_WIN32) && !defined(__wasi__)
+#ifndef __wasi__
     if (size > 0 && size <= 1048576 && limit >= 0) {
         FILE *in = fopen(nz(src), "rb");
         dst = nz(dst);
-        const char *slash = strrchr(dst, '/');
-        size_t dir = slash ? (size_t)(slash - dst + 1) : 0;
         static const char pattern[] = ".plain-copy-XXXXXX";
-        char *tmp = malloc(dir + sizeof pattern);
+#ifdef _WIN32
+        /* Appending to the full destination keeps the stage on its volume
+         * and in its directory, including drive-relative paths. */
+        size_t prefix = strlen(dst);
+#else
+        const char *slash = strrchr(dst, '/');
+        size_t prefix = slash ? (size_t)(slash - dst + 1) : 0;
+#endif
+        char *tmp = prefix <= SIZE_MAX - sizeof pattern ? malloc(prefix + sizeof pattern) : NULL;
         unsigned char *buf = malloc((size_t)size);
         int ok = 0;
         if (in && tmp && buf) {
-            memcpy(tmp, dst, dir);
-            memcpy(tmp + dir, pattern, sizeof pattern);
+            memcpy(tmp, dst, prefix);
+#ifdef _WIN32
+            int fd = -1;
+            for (int attempt = 0; attempt < 16; ++attempt) {
+                memcpy(tmp + prefix, pattern, sizeof pattern);
+                if (_mktemp_s(tmp, prefix + sizeof pattern)) break;
+                fd = _open(tmp, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY | _O_NOINHERIT,
+                           _S_IREAD | _S_IWRITE);
+                if (fd >= 0 || errno != EEXIST) break;
+            }
+#else
+            memcpy(tmp + prefix, pattern, sizeof pattern);
             int fd = mkstemp(tmp);
+#endif
             if (fd >= 0) {
+#ifdef _WIN32
+                FILE *out = _fdopen(fd, "wb");
+                if (!out) _close(fd);
+#else
                 FILE *out = fdopen(fd, "wb");
                 if (!out) close(fd);
+#endif
                 else {
                     ok = 1;
                     while (limit) {
@@ -159,8 +181,14 @@ void pl_file_copy(const char *src, const char *dst, int64_t size, int64_t limit)
                 }
                 if (fclose(in)) ok = 0;
                 in = NULL;
+#ifdef _WIN32
+                /* Same-volume rename without REPLACE_EXISTING or COPY_ALLOWED. */
+                if (ok) ok = MoveFileExA(tmp, dst, 0) != 0;
+                if (!ok) remove(tmp);
+#else
                 if (ok) ok = link(tmp, dst) == 0;
                 unlink(tmp);
+#endif
             }
         }
         if (in) fclose(in);

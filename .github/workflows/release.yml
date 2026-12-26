@@ -274,6 +274,8 @@ jobs:
           . ./install.ps1
           $reported = plain --version
           if ($LASTEXITCODE -ne 0) { throw 'Plain is not available on PATH' }
+          python tests/windows_file_blocks.py (Get-Command plain.exe).Source
+          if ($LASTEXITCODE -ne 0) { throw 'The native file copy checks failed.' }
           & ./tests/windows_update_guard.ps1 -Plain (Get-Command plain.exe).Source
           & ./tests/windows_update_swap.ps1 -Plain (Get-Command plain.exe).Source
           python tests/windows_update_rendezvous.py (Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe')
