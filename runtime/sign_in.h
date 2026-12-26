@@ -280,13 +280,13 @@ static const char *openid_person(SignIn *s, Buf *form, const char *client, const
     const char *token = reply ? text_in(s, reply, "id_token") : NULL;
     J *claims = token ? claims_of(s, token) : NULL;
     if (!claims) return NULL;
-    const char *issuer = text_in(s, claims, "iss"), *said = text_in(s, claims, "nonce"), *subject = text_in(s, claims, "sub");
-    if (!issuer || !said || !subject) return NULL;
+    const char *issuer = text_in(s, claims, "iss"), *echoed = text_in(s, claims, "nonce"), *subject = text_in(s, claims, "sub");
+    if (!issuer || !echoed || !subject) return NULL;
     J *aud = jget(claims, "aud"), *azp = jget(claims, "azp"), *ends = jget(claims, "exp");
     int ours = aud && aud->type == J_STR ? !strcmp(aud->s, client) : has_text(aud, client);
     if (ours && aud->type == J_ARR && aud->len > 1) ours = azp && azp->type == J_STR && !strcmp(azp->s, client);
     double until = ends && ends->type == J_NUM ? (ends->is_float ? ends->d : (double)ends->i) : 0;
-    if (strcmp(issuer, s->issuer) || !ours || until < (double)time(NULL) - 60 || strcmp(said, nonce))
+    if (strcmp(issuer, s->issuer) || !ours || until < (double)time(NULL) - 60 || strcmp(echoed, nonce))
         return refuse(s, "the ID token is for something else");
     *email = confirmed(claims);
     J *more = jget(found, "userinfo_endpoint");
