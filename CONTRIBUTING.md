@@ -70,7 +70,8 @@ meaning stays the same within an edition.
    example and on every program in `BAD_PROGRAMS`; add your wrong programs there.
 3. Add an example to `examples/` with a `.expected` file if the feature is new, and describe it in
    `SPEC.md` (and in `AGENTS.md` if an agent would use it).
-4. Run everything: `python3 -m unittest discover tests`.
+4. Run everything: `python3 -m unittest discover tests`. Whole programs with a real browser, database or editor are
+   checked by `python3 tests/acceptance.py`, which says what it needs; a new script of that kind goes in its list.
 
 A new phrase must not make any existing sentence read differently and must never be the only way to
 say something ambiguous. If two readings are possible, the compiler must report both; it never picks
