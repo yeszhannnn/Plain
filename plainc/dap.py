@@ -286,8 +286,13 @@ class Session:
                 or not isinstance(argv, list) or len(argv) > 128
                 or any(not isinstance(a, str) or "\0" in a for a in argv) or type(first) is not bool):
             raise ProtocolError("Launch requires a local .eng program and optional cwd, string args and stopOnEntry.")
-        directory = Path(cwd).resolve(strict=True) if cwd else Path.cwd()
-        path = (directory / requested).resolve(strict=True)
+        try:
+            directory = Path(cwd).resolve(strict=True) if cwd else Path.cwd()
+            path = (directory / requested).resolve(strict=True)
+        except RuntimeError as error:
+            # Python versions before 3.13 report symlink loops in resolve()
+            # as RuntimeError, not OSError. Reject this launch, not the session.
+            raise ProtocolError("Could not resolve the launch path or working directory.") from error
         if path.suffix != ".eng" or not path.is_file():
             raise ProtocolError("Launch requires a local .eng program.")
         program = compile_file(str(path))

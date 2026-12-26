@@ -184,6 +184,31 @@ class DebugAdapter(unittest.TestCase):
                     client.request("disconnect", {"terminateDebuggee": True})
                     self.assertEqual(client.process.wait(timeout=5), 0)
 
+    def test_invalid_link_launch_does_not_close_the_adapter(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            loop = Path(temporary) / "loop.eng"
+            try:
+                loop.symlink_to(loop.name)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks unavailable")
+            for driver in drivers():
+                with self.subTest(driver=driver):
+                    client = Client(driver)
+                    self.addCleanup(client.close)
+                    client.request("initialize")
+                    main = FIXTURE / "main.eng"
+                    for wrong in ({"program": str(loop)}, {"program": str(main), "cwd": str(loop)}):
+                        response = client.request("launch", wrong, ok=False)
+                        self.assertTrue(response)
+                        self.assertIsNone(client.process.poll())
+                    client.request("launch", {"program": str(main)})
+                    client.event("initialized")
+                    self.assertTrue(self.break_at(client, main, [2])[0]["verified"])
+                    client.request("configurationDone")
+                    self.assertEqual(client.event("stopped")["reason"], "breakpoint")
+                    client.request("disconnect", {"terminateDebuggee": True})
+                    self.assertEqual(client.process.wait(timeout=5), 0)
+
     def test_uncaught_error_keeps_imported_frame_and_locals(self):
         for driver in drivers():
             with self.subTest(driver=driver), tempfile.TemporaryDirectory() as temporary:
