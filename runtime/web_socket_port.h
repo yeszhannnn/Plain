@@ -76,6 +76,16 @@ static inline void pl_socket_close(pl_socket fd) {
 #endif
 }
 
+/* Interrupt a blocked read or handshake without closing the descriptor.
+ * The connection's owner remains responsible for close and TLS cleanup. */
+static inline void pl_socket_interrupt(pl_socket fd) {
+#ifdef _WIN32
+    shutdown(fd, SD_BOTH);
+#else
+    shutdown(fd, SHUT_RDWR);
+#endif
+}
+
 static inline int pl_socket_nonblocking(pl_socket fd, int enabled) {
 #ifdef _WIN32
     u_long mode = enabled != 0;

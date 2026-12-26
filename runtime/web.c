@@ -117,8 +117,12 @@ typedef struct Arrived {
     double started;
     Buf data;
     struct Arrived *next;
+    struct Arrived *reading_next;
 } Arrived;
 static Arrived *first_arrived, *last_arrived;
+/* Connections still being read (including TLS handshakes and early replies).
+ * All entries and their socket lifetimes are protected by mu. */
+static Arrived *first_reading;
 static int reading, sending;
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t arrived_cv = PTHREAD_COND_INITIALIZER, sent_cv = PTHREAD_COND_INITIALIZER,
@@ -937,12 +941,12 @@ static ssize_t receive(pl_socket fd, SSL *ssl, char *into, size_t n) {
     return got;
 }
 
+/* Reader owns close; keep the socket registered even during early replies. */
 static void refuse_connection(pl_socket fd, SSL *ssl, const char *status_line, const char *extra) {
     char reply[256];
     int n = snprintf(reply, sizeof reply, "HTTP/1.1 %s\r\nContent-Length: 0\r\nConnection: close\r\n%s\r\n",
                      status_line, extra);
     send_all(fd, ssl, reply, (size_t)n);
-    close_connection(fd, ssl);
 }
 
 static int within_rate(uint32_t address) {
@@ -989,15 +993,23 @@ static void redirect_to_https(pl_socket fd, const char *request, double started)
     destination[copy] = 0;
     record_request(verb, destination, 308, 0, started);
     send_all(fd, NULL, reply.p, reply.n);
-    close_connection(fd, NULL);
+}
+
+/* Called with mu held; the owner must unregister before closing its socket,
+ * so the accept thread can never interrupt a recycled descriptor. */
+static void untrack_reader(Arrived *a) {
+    Arrived **link = &first_reading;
+    while (*link && *link != a) link = &(*link)->reading_next;
+    if (*link) *link = a->reading_next;
+    a->reading_next = NULL;
 }
 
 /* a whole request: the head, and as much body as Content-Length says (a visitor gets 15 seconds) */
-static void read_request(Arrived *a) {
+/* 1 means ownership moved to the admitted-request queue; 0 leaves it with
+ * receive_request for cleanup. */
+static int read_request(Arrived *a) {
     if (pl_socket_timeout(a->fd, 15000)) {
-        close_connection(a->fd, NULL);
-        GC_FREE(a);
-        return;
+        return 0;
     }
     if (tls_context) {
         unsigned char first;
@@ -1005,9 +1017,7 @@ static void read_request(Arrived *a) {
         do n = pl_socket_receive(a->fd, &first, 1, 1);
         while (n < 0 && pl_socket_last_error() == PL_SOCKET_INTERRUPTED);
         if (n <= 0) {
-            close_connection(a->fd, NULL);
-            GC_FREE(a);
-            return;
+            return 0;
         }
         if (first == 0x16) {
             a->ssl = pl_tls.new_connection(tls_context);
@@ -1017,17 +1027,14 @@ static void read_request(Arrived *a) {
                 while (ok < 0 && errno == EINTR && pl_tls.error(a->ssl, ok) == 5);
             }
             if (ok != 1) {
-                close_connection(a->fd, a->ssl);
-                GC_FREE(a);
-                return;
+                return 0;
             }
         }
     }
     if (!within_rate(a->address)) {
         record_request("", "", 429, 0, a->started);
         refuse_connection(a->fd, a->ssl, "429 Too Many Requests", "Retry-After: 1\r\n");
-        GC_FREE(a);
-        return;
+        return 0;
     }
     char chunk[8192];
     char *end = NULL;
@@ -1042,15 +1049,12 @@ static void read_request(Arrived *a) {
             record_request("", "", 431, 0, a->started);
             refuse_connection(a->fd, a->ssl, "431 Request Header Fields Too Large", "");
         }
-        else close_connection(a->fd, a->ssl);
-        GC_FREE(a);
-        return;
+        return 0;
     }
     size_t head = (size_t)(end - a->data.p) + 4, want = 0;
     if (tls_context && !a->ssl && head <= 65536) {
         redirect_to_https(a->fd, a->data.p, a->started);
-        GC_FREE(a);
-        return;
+        return 0;
     }
     int length = 0, invalid = 0;
     for (char *p = a->data.p; p < end; p = strstr(p, "\r\n") + 2) {
@@ -1071,8 +1075,7 @@ static void read_request(Arrived *a) {
         record_request("", "", invalid ? 400 : head > 65536 ? 431 : 413, 0, a->started);
         refuse_connection(a->fd, a->ssl, invalid ? "400 Bad Request" : head > 65536 ?
                           "431 Request Header Fields Too Large" : "413 Content Too Large", "");
-        GC_FREE(a);
-        return;
+        return 0;
     }
     while (a->data.n - head < want) {
         ssize_t got = receive(a->fd, a->ssl, chunk, sizeof chunk);
@@ -1080,20 +1083,31 @@ static void read_request(Arrived *a) {
         buf_put(&a->data, chunk, (size_t)got);
     }
     if (a->data.n - head < want) {
-        close_connection(a->fd, a->ssl);
-        GC_FREE(a);
-        return;
+        return 0;
     }
     pthread_mutex_lock(&mu);
+    if (stopped) {
+        pthread_mutex_unlock(&mu);
+        return 0;
+    }
+    untrack_reader(a);
     if (last_arrived) last_arrived->next = a;
     else first_arrived = a;
     last_arrived = a;
     pthread_cond_signal(&arrived_cv);
     pthread_mutex_unlock(&mu);
+    return 1;
 }
 
 static void *receive_request(void *arg) {
-    read_request(arg);
+    Arrived *a = arg;
+    if (!read_request(a)) {
+        pthread_mutex_lock(&mu);
+        untrack_reader(a);
+        pthread_mutex_unlock(&mu);
+        close_connection(a->fd, a->ssl);
+        GC_FREE(a);
+    }
     pthread_mutex_lock(&mu);
     reading--;
     if (stopped) pthread_cond_broadcast(&arrived_cv);
@@ -1115,22 +1129,29 @@ static void accept_loop(void) {
         a->address = addr.sin_addr.s_addr;
         a->started = monotonic_seconds();
         pthread_mutex_lock(&mu);
+        a->reading_next = first_reading;
+        first_reading = a;
         reading++;
         pthread_mutex_unlock(&mu);
         pthread_t t;
         if (pthread_create(&t, NULL, receive_request, a) == 0) pthread_detach(t);
         else {
-            close_connection(fd, NULL);
-            GC_FREE(a);
             pthread_mutex_lock(&mu);
+            untrack_reader(a);
             reading--;
             pthread_mutex_unlock(&mu);
+            close_connection(fd, NULL);
+            GC_FREE(a);
         }
     }
     pl_socket_close(server);
     server = PL_SOCKET_INVALID;
     pthread_mutex_lock(&mu);
     stopped = 1;
+    /* No new requests are admitted. Interrupt incomplete readers only;
+     * already queued rules and their senders retain their sockets and drain. */
+    for (Arrived *a = first_reading; a; a = a->reading_next)
+        pl_socket_interrupt(a->fd);
     pthread_cond_broadcast(&arrived_cv);
     pthread_cond_broadcast(&stop_cv);
     pthread_mutex_unlock(&mu);
