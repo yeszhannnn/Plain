@@ -935,7 +935,7 @@ void pl_web_start(int n, const char **names, const char **descs) {
 static void send_all(pl_socket fd, SSL *ssl, const char *s, size_t n) {
     while (n) {
         ssize_t w = ssl ? pl_tls.write(ssl, s, (int)n) : pl_socket_send(fd, s, n);
-        if (w < 0 && errno == EINTR && (!ssl || pl_tls.error(ssl, (int)w) == 5)) continue;
+        if (w < 0 && (ssl ? errno == EINTR && pl_tls.error(ssl, (int)w) == 5 : pl_socket_last_error() == PL_SOCKET_INTERRUPTED)) continue;
         if (w <= 0) return;
         s += w, n -= (size_t)w;
     }
@@ -945,7 +945,7 @@ static void send_all(pl_socket fd, SSL *ssl, const char *s, size_t n) {
 static ssize_t receive(pl_socket fd, SSL *ssl, char *into, size_t n) {
     ssize_t got;
     do got = ssl ? pl_tls.read(ssl, into, (int)n) : pl_socket_receive(fd, into, n, 0);
-    while (got < 0 && errno == EINTR && (!ssl || pl_tls.error(ssl, (int)got) == 5));
+    while (got < 0 && (ssl ? errno == EINTR && pl_tls.error(ssl, (int)got) == 5 : pl_socket_last_error() == PL_SOCKET_INTERRUPTED));
     return got;
 }
 
@@ -1015,7 +1015,7 @@ static void read_request(Arrived *a) {
         unsigned char first;
         ssize_t n;
         do n = pl_socket_receive(a->fd, &first, 1, 1);
-        while (n < 0 && errno == EINTR);
+        while (n < 0 && pl_socket_last_error() == PL_SOCKET_INTERRUPTED);
         if (n <= 0) {
             close_connection(a->fd, NULL);
             GC_FREE(a);
@@ -1386,8 +1386,9 @@ static void live_send(const char *msg) {
     for (int i = 0; i < nwatchers;) {
         Watcher wire = watchers[i];
         ssize_t w = wire.ssl ? pl_tls.write(wire.ssl, msg, (int)n) :
-                               send(wire.fd, msg, n, MSG_NOSIGNAL | MSG_DONTWAIT);
-        if (w == (ssize_t)n || (!wire.ssl && w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))) {
+                               pl_socket_send(wire.fd, msg, n);
+        int error = !wire.ssl && w < 0 ? pl_socket_last_error() : PL_SOCKET_OK;
+        if (w == (ssize_t)n || error == PL_SOCKET_AGAIN || error == PL_SOCKET_INTERRUPTED) {
             i++;
             continue;
         }
@@ -1442,7 +1443,14 @@ static void live_watch(void) {
              rq->ssl ? "Strict-Transport-Security: max-age=31536000\r\n" : "",
              (long long)__atomic_load_n(&live_version, __ATOMIC_SEQ_CST));
     send_all(client, rq->ssl, head, strlen(head));
-    if (rq->ssl) fcntl(client, F_SETFL, O_NONBLOCK);
+    /* Streaming owns the socket exclusively after the initial blocking response.
+       Never publish a watcher that could block while live_send holds mu. */
+    if (pl_socket_nonblocking(client, 1) < 0) {
+        close_connection(client, rq->ssl);
+        client = PL_SOCKET_INVALID;
+        handled = 1;
+        return;
+    }
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     pthread_once(&once, start_pings);
     pthread_mutex_lock(&mu);
