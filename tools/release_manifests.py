@@ -9,7 +9,7 @@ import stat
 import tarfile
 from urllib.parse import urlsplit
 import zipfile
-from windows_release_zip import check_member_name, check_member_tree
+from windows_release_zip import check_zip_directory, check_member_name, check_member_tree
 
 MAX_ARCHIVE = 512 * 1024 * 1024
 MAX_CONTENT = 1024 * 1024 * 1024
@@ -75,6 +75,8 @@ def archive_entries(stream, windows):
                 permitted = (kind in (0, stat.S_IFDIR if member.is_dir() else stat.S_IFREG)
                              and member.orig_filename == member.filename
                              and not (member.flag_bits & 1))
+                if permitted and member.is_dir():
+                    check_zip_directory(archive, member)
                 yield (member.filename.removesuffix("/"), member.is_dir(), permitted,
                        member.file_size, member.external_attr >> 16)
     else:
@@ -103,6 +105,7 @@ def check_layout(stream, folder, windows):
         total += size
         demand(i <= MAX_ENTRIES and total <= MAX_CONTENT, "archive member inventory exceeds bounded layout")
         demand(permitted, "archive contains an unsupported member or path")
+        demand(not directory or size == 0, "archive directory carries file data")
         check_member_name(path, folder, windows)
         paths.append((path, directory))
         key = path.lower()

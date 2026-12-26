@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from zipfile import ZipFile, ZipInfo
+from zipfile import ZipFile, ZipInfo, BadZipFile
 from xml.etree import ElementTree as X
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
 from windows_msi_source import generate
@@ -75,6 +75,29 @@ class SourceTests(unittest.TestCase):
             args=self.fixture(t)
             with self.assertRaisesRegex(ValueError, "checksum mismatch"): generate(*args[:5], "0"*64)
             self.assertFalse(args[2].exists())
+
+    def test_zip_directory_header_and_payload(self):
+        for variant in ("valid", "local-name", "directory-data"):
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as t:
+                args=self.fixture(t)
+                archive, stage, out=args[:3]
+                (stage/"docs").mkdir()
+                name=stage.name+"/docs/"
+                with ZipFile(archive,"a") as z:
+                    z.writestr(name,b"hidden" if variant=="directory-data" else b"")
+                if variant=="local-name":
+                    raw=archive.read_bytes()
+                    self.assertEqual(raw.count(name.encode()),2)
+                    archive.write_bytes(raw.replace(name.encode(),(stage.name+"/../x/").encode(),1))
+                pin=hashlib.sha256(archive.read_bytes()).hexdigest()
+                archive.with_suffix(".zip.sha256").write_text(pin+"  "+archive.name+"\n")
+                if variant=="valid":
+                    generate(*args[:5],pin)
+                    self.assertTrue(out.is_file())
+                else:
+                    with self.assertRaises((ValueError,BadZipFile)):
+                        generate(*args[:5],pin)
+                    self.assertFalse(out.exists())
 
     def test_rejections(self):
         for bad in ("../escape","BIN/other","bin/CON.txt","bad//path","bin/plain.exe","bin/plain.exe/child"):

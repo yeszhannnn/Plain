@@ -118,6 +118,30 @@ class ReleaseSet(unittest.TestCase):
                 with self.subTest(inventory=inventory), self.assertRaises(ValueError):
                     inspect(TAG,"x86_64-windows",path,inventory=inventory)
 
+    def test_zip_directory_header_and_payload(self):
+        root_name=f"plain-{TAG}-x86_64-windows"
+        for variant in ("valid", "local-name", "directory-data"):
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as tmp:
+                path=package(Path(tmp),"x86_64-windows","zip",lambda rows:
+                             rows+[(root_name+"/docs/",b"hidden" if variant=="directory-data" else b"")])
+                if variant == "local-name":
+                    # Keep the safe central name but replace the same-length
+                    # local name with a different, traversal-shaped name.
+                    raw=path.read_bytes()
+                    name=(root_name+"/docs/").encode()
+                    replacement=(root_name+"/../x/").encode()
+                    self.assertEqual(len(name),len(replacement))
+                    self.assertEqual(raw.count(name),2)
+                    path.write_bytes(raw.replace(name,replacement,1))
+                path.with_name(path.name+".sha256").write_text(
+                    f"{hashlib.sha256(path.read_bytes()).hexdigest()} *{path.name}\n")
+                for inventory in (False,True):
+                    if variant == "valid":
+                        inspect(TAG,"x86_64-windows",path,inventory=inventory)
+                    else:
+                        with self.assertRaises((ValueError, zipfile.BadZipFile)):
+                            inspect(TAG,"x86_64-windows",path,inventory=inventory)
+
     def test_hash_and_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=package(Path(tmp),"x86_64-windows","zip")

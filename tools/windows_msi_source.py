@@ -8,7 +8,7 @@ from pathlib import Path, PureWindowsPath
 import re
 import stat
 from release_set import check_binary
-from windows_release_zip import check_member_name, check_member_tree, MAX_ARCHIVE, MAX_TAR, MAX_ENTRIES
+from windows_release_zip import check_zip_directory, check_member_name, check_member_tree, MAX_ARCHIVE, MAX_TAR, MAX_ENTRIES
 import uuid
 from zipfile import ZipFile
 from xml.etree import ElementTree as X
@@ -66,6 +66,7 @@ def generate(archive, root, dest, version, arch, trusted_sha):
                 mode=stat.S_IFMT(info.external_attr>>16)
                 if name.casefold() in seen or mode not in (0,stat.S_IFDIR if info.is_dir() else stat.S_IFREG) or info.orig_filename!=info.filename or info.flag_bits & 1:
                     raise ValueError("unsupported ZIP member "+name)
+                if info.is_dir(): check_zip_directory(z, info)
                 seen.add(name.casefold())
                 entries.append((name,info.is_dir()))
                 path=name[len(prefix):]

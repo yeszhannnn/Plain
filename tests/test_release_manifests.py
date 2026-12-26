@@ -244,6 +244,26 @@ class ReleaseManifests(unittest.TestCase):
         self.assertIn("unsupported member", self.run_manifest(1)["error"])
         self.assertFalse(self.output.exists())
 
+    def test_digest_matching_directory_zip_member(self):
+        target="x86_64-windows"
+        folder=f"plain-{TAG}-{target}"
+        path=self.artifacts/(folder+".zip")
+        original=path.read_bytes()
+        for variant in ("valid","local-name","directory-data"):
+            with self.subTest(variant=variant):
+                path.write_bytes(original)
+                name=folder+"/docs/"
+                with zipfile.ZipFile(path,"a") as z:
+                    z.writestr(name,b"hidden" if variant=="directory-data" else b"")
+                if variant=="local-name":
+                    raw=path.read_bytes()
+                    self.assertEqual(raw.count(name.encode()),2)
+                    path.write_bytes(raw.replace(name.encode(),(folder+"/../x/").encode(),1))
+                self.expected["sha256"][target]=hashlib.sha256(path.read_bytes()).hexdigest()
+                self.save()
+                self.run_manifest(0 if variant=="valid" else 1,"--dry-run")
+                self.assertFalse(self.output.exists())
+
     def test_never_replaces_an_existing_destination(self):
         self.output.mkdir()
         existing = self.output / "keep.txt"

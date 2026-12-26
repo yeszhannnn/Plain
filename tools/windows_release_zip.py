@@ -27,6 +27,16 @@ def check_member_name(name: str, root: str, windows: bool) -> None:
             raise ValueError(f"reserved Windows member name: {name!r}")
 
 
+def check_zip_directory(archive, member) -> None:
+    # Directory entries carry no content, but must still have a matching local
+    # ZIP header. Opening checks the local name even when the inventory skips it.
+    if member.file_size != 0 or member.CRC != 0:
+        raise ValueError("ZIP directory carries file data or bad CRC")
+    with archive.open(member) as stream:
+        if stream.read(1):
+            raise ValueError("ZIP directory carries file data")
+
+
 def check_member_tree(entries) -> None:
     # Include implicit parent paths, not just explicitly listed directories.
     # Case-insensitive extraction must not alias differently spelled paths.

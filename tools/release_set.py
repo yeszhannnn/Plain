@@ -11,7 +11,7 @@ import tempfile
 import zipfile
 
 from release_version import TARGETS, demand, digest, exe_name, from_tag, metadata
-from windows_release_zip import MAX_ARCHIVE, MAX_TAR, MAX_ENTRIES, check_member_name, check_member_tree
+from windows_release_zip import MAX_ARCHIVE, MAX_TAR, MAX_ENTRIES, check_zip_directory, check_member_name, check_member_tree
 
 
 def unique_json(pairs):
@@ -56,6 +56,12 @@ def inspect_members(archive, tag, target, root, iszip, inventory=False):
         check_member_name(name, root, target.endswith("-windows"))
         demand(len(entries) < MAX_ENTRIES and name.lower() not in entries and regular and
                0 <= length <= MAX_TAR, "duplicate, unsupported or oversized archive entry")
+        if directory:
+            demand(length == 0, "archive directory carries file data")
+            if iszip:
+                # Inventory comparisons omit empty directories, but their local
+                # ZIP headers must agree with the validated central names.
+                check_zip_directory(archive, row)
         size += length
         demand(size <= MAX_TAR, "expanded archive exceeds limit")
         entries[name.lower()] = (name, directory, length, row)
