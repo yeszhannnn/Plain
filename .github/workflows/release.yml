@@ -23,6 +23,7 @@ on:
       - compiler-rs/src/update.rs
       - compiler-rs/src/windows_update.ps1
       - tests/windows_update_guard.ps1
+      - tests/windows_update_swap.ps1
       - tests/windows_update_rendezvous.py
       - tools/release_version.py
       - tools/release_set.py
@@ -273,6 +274,7 @@ jobs:
           $reported = plain --version
           if ($LASTEXITCODE -ne 0) { throw 'Plain is not available on PATH' }
           & ./tests/windows_update_guard.ps1 -Plain (Get-Command plain.exe).Source
+          & ./tests/windows_update_swap.ps1 -Plain (Get-Command plain.exe).Source
           python tests/windows_update_rendezvous.py (Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe')
           if ($LASTEXITCODE -ne 0) { throw 'The update helper rendezvous failed.' }
           if ($env:VERSION -ne 'dev' -and $reported -notlike "plain $($env:VERSION.Substring(1)) *") {

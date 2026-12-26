@@ -92,6 +92,7 @@ function Get-PlainWindowsArchitecture([string]$ProcessArchitecture, [string]$Nat
     New-Item -ItemType Directory -Path $lock | Out-Null
     $work = Join-Path $parent ('.plain-stage-' + [Guid]::NewGuid().ToString('N'))
     $backup = Join-Path $work 'previous'
+    $published = $false
     try {
         if ($Update) {
             Assert-PlainInstalledVersion $install $ExpectedCurrentVersion
@@ -162,6 +163,7 @@ function Get-PlainWindowsArchitecture([string]$ProcessArchitecture, [string]$Nat
         try {
             Set-Content -LiteralPath (Join-Path $bundle '.plain-install') -Encoding Ascii -Value $version
             [IO.Directory]::Move($bundle, $install)
+            $published = $true
         } catch {
             if (Test-Path -LiteralPath $backup) { [IO.Directory]::Move($backup, $install) }
             throw
@@ -179,7 +181,9 @@ function Get-PlainWindowsArchitecture([string]$ProcessArchitecture, [string]$Nat
         Write-Host "Installed $reported in $bin"
         Write-Host 'In another terminal, open a new session to use plain.'
     } finally {
-        if (-not (Test-Path -LiteralPath $backup) -or (Test-Path -LiteralPath $install)) {
+        # An unrelated destination may appear while rollback is failing. Its
+        # existence does not prove that the staged installation was published.
+        if (-not (Test-Path -LiteralPath $backup) -or $published) {
             if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
         } else {
             Write-Warning "Previous installation kept at $backup"
