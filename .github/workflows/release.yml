@@ -25,6 +25,8 @@ on:
       - tests/windows_update_guard.ps1
       - tests/windows_update_rendezvous.py
       - tools/release_version.py
+      - tools/release_set.py
+      - tests/test_release_set.py
       - tools/windows_release_zip.py
       - tools/release_manifests.py
       - tests/test_windows_release_zip.py
@@ -335,11 +337,34 @@ jobs:
     needs: [build, build-windows, verify-macos-arm64]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          path: dist
-          merge-multiple: true
+          path: inputs
+      - name: Validate all six targets and stage eight distinct archives
+        run: python3 tools/release_set.py "$VERSION" stage inputs
+      # Collection-workflow provenance, not separate platform code signatures.
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
+      - name: Verify archived bytes against the exact tag workflow and source commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for file in dist/*.tar.gz dist/*.zip; do
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" \
+              --deny-self-hosted-runners --predicate-type https://slsa.dev/provenance/v1
+          done
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}

@@ -47,8 +47,16 @@ the target and the SHA-256 of the packaged executable in `release.json`. Then CI
 checks the exact exported tar/sidecar on the target OS and architecture, compares the
 embedded metadata and executable digest, and runs **that archive's** `plain --version`.
 Apple silicon validation runs on an ARM runner after the existing cross-build.
-Publication depends on all these gates. Archive SHA-256 is an integrity check from
-the same workflow, not a signature or independent authenticity claim.
+Publication depends on all these gates. The release collector checks exactly six
+targets and eight archives (Windows tar and ZIP for each architecture), each
+checksum, archive layout, binary architecture and packaged metadata. Windows ZIP
+file contents must exactly match the corresponding TAR. It then
+attests the collected archive bytes with the tagged release workflow and checks
+the signed provenance against the repository, workflow, tag and source commit
+before publication. Archive SHA-256 by itself is an integrity check, not a
+signature. The collection-workflow attestation is not a separate native platform
+code signature. The hosted attestation path still needs a successful release run.
+Platform code signing and native acceptance remain distinct gates.
 
 Example with a *trusted* packaged Linux x64 bundle:
 
