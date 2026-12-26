@@ -3593,6 +3593,7 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
     }
     parts.push(profile.unwrap_or("default"));
     if http_probe { parts.push("private-http-v2"); }
+    if redis { parts.push("workspace-redis-runtime-v1"); }
     if mfa { parts.push("private-account-runtime-v1"); }
     if web && !bot { parts.push("web-memory-only-v1"); }
     parts.extend(flags.runtime.iter().copied());
@@ -3656,6 +3657,7 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
             cmd.args(&flags.runtime).args(mode.flags());
             if !mysql.is_empty() { cmd.arg("-DPLAIN_MYSQL_PREVIEW").arg("-I").arg(&include); }
             if http_probe && matches!(name, "core.c" | "net.c") { cmd.arg("-DPL_HTTP_PRIVATE"); }
+            if redis && name == "db.c" { cmd.arg("-DPLAIN_WORKSPACE_REDIS_RUNTIME"); }
             if mfa { cmd.arg("-DPL_ACCOUNT_RUNTIME"); }
             if web && !bot && name == "telegram.c" { cmd.arg("-DPLAIN_WEB_MEMORY_ONLY"); }
             cmd.args(["-c", "-DPLAIN_TELEGRAM"]).arg(cache.join(name)).arg("-o").arg(&tmp);

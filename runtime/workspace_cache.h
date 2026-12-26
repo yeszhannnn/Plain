@@ -1,7 +1,9 @@
 /* The protected workspace routes are the only callers. No requester supplies SQL or a filename. */
 #define WS_TABLE "_plain_workspace_status_v1"
 static const char ws_domain[]="plain-workspace-cache-v1";
-extern char *pl_redis_workspace(int,const char *,const char *,const char *,const char *) __attribute__((weak));
+#ifdef PLAIN_WORKSPACE_REDIS_RUNTIME
+extern char *pl_redis_workspace(int,const char *,const char *,const char *,const char *);
+#endif
 
 static void ws_digest(const char *text,char out[65]){
     pl_hmac_sha256_hex(ws_domain,sizeof(ws_domain)-1,text,strlen(text),out);
@@ -42,8 +44,13 @@ static int ws_meta(sqlite3 *db,const char *scope,char revision[33],char digest[6
     sqlite3_finalize(st);return ok;
 }
 static char *ws_redis(int op,const char *key,const char *value){
+#ifdef PLAIN_WORKSPACE_REDIS_RUNTIME
     const char *endpoint=getenv("PLAIN_WORKSPACE_REDIS"),*password=getenv("PLAIN_WORKSPACE_REDIS_PASSWORD");
-    return endpoint&&*endpoint&&pl_redis_workspace?pl_redis_workspace(op,endpoint,key,value,password?password:""):NULL;
+    return endpoint&&*endpoint?pl_redis_workspace(op,endpoint,key,value,password?password:""):NULL;
+#else
+    (void)op; (void)key; (void)value;
+    return NULL; /* SQLite is authoritative in builds without Redis. */
+#endif
 }
 char *pl_workspace_status(const char *file,const char *ns,const char *api,const char *space,
                           const char *owner,const char *id,const char *seed,const char *value){

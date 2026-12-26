@@ -2352,6 +2352,8 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None,
         with open(os.path.join(RUNTIME_DIR, "http_preview.inc"), "rb") as f:
             h.update(b"private-http-v2\0" + f.read())
     _, runtime_flags, _ = native_flags(profile)
+    if redis:
+        h.update(b"workspace-redis-runtime-v1\0")
     if mfa:
         runtime_flags.append("-DPL_ACCOUNT_RUNTIME")
     if web and not bot:
@@ -2382,6 +2384,8 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None,
         if not os.path.exists(obj):
             tmp = obj + f".{os.getpid()}.tmp"
             private_flags = ["-DPL_HTTP_PRIVATE"] if _http_probe and name in ("core.c", "net.c") else []
+            if redis and name == "db.c":
+                private_flags.append("-DPLAIN_WORKSPACE_REDIS_RUNTIME")
             subprocess.run(["clang", *runtime_flags, *private_flags, "-c", "-DPLAIN_TELEGRAM", os.path.join(RUNTIME_DIR, name),
                             "-o", tmp], check=True)
             os.replace(tmp, obj)
