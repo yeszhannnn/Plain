@@ -1,0 +1,10 @@
+a ticket has a code (text) and a fee (decimal).
+a voucher has a fee (decimal).
+a receipt has a label and a fee (decimal).
+an entry is either a ticket, a voucher or a receipt.
+to describe a ticket, say "ticket ending" and then (letters 3 to 6 of the code of the ticket).
+to describe a voucher, say "voucher".
+to describe a receipt, say "receipt" and then the label of the receipt.
+set entries to (a new ticket with code "AB1234" and fee 12.5) and
+  (a new voucher with fee 3.0) and (a new receipt with label "blue" and fee 100.0).
+for every entry in entries, describe entry.

@@ -40,10 +40,10 @@ python3 tools/playground.py --local --port 8000 --offline-assets build/offline
 Open http://localhost:8000/offline/ and wait for **Ready offline** before disconnecting.
 The normal playground is unchanged, and the offline route is not enabled by default.
 Check and Explain work with all fourteen examples. Run works with Hello Plain, FizzBuzz,
-Functions, Parallel, AnyJSON, Exact, and Money. The preview supports single-file whole-number
+Functions, Parallel, AnyJSON, Exact, Money, and Choices. The preview supports single-file whole-number
 and selected list, function, exact-number, money, JSON lookup, and read-only record programs,
-including optional whole-number and text fields and flat record JSON conversion. The full
-Choices example still requires unsupported kind dispatch. Parallel maps execute in order
+including optional whole-number and text fields, flat record JSON conversion, and
+commands dispatched over flat choices of record kinds. Parallel maps execute in order
 on one worker. There is no file, network, foreign-code, or interactive input access.
 The compiler has a 32 MiB WebAssembly memory ceiling, and Stop and timeout terminate the worker.
 

@@ -654,6 +654,7 @@ struct Fault {
 
 struct CoreRun<'a> {
     types: &'a Types,
+    command_depth: std::cell::Cell<u32>,
     line: std::cell::Cell<u32>,
     output_limit: std::cell::Cell<bool>,
     // Unsupported operations and preview resource limits never populate this.
@@ -662,6 +663,32 @@ struct CoreRun<'a> {
 }
 
 impl CoreRun<'_> {
+fn flat_leaf(&self, kind: &crate::core::Kind) -> bool {
+    kind.members.is_empty() && (kind.parent.is_empty() || self.types.kinds().get(&kind.parent)
+        .is_some_and(|root| root.parent.is_empty() && root.fields.is_empty() && root.members.contains(&kind.name)))
+}
+fn accepts_kind(&self, actual: &crate::core::Kind, wanted: &crate::core::Kind) -> bool {
+    self.flat_leaf(actual) && (std::rc::Rc::ptr_eq(actual, wanted)
+        || (wanted.parent.is_empty() && wanted.fields.is_empty() && wanted.members.contains(&actual.name)
+            && actual.parent == wanted.name))
+}
+fn local_key(&self, e: &E) -> Option<String> {
+    let Ex::Var(v) = &e.k else { return None; };
+    if self.command_depth.get() > 0 && v.scope != "local" { return None; }
+    Some(v.name.clone())
+}
+fn command_arg(&self, value: Datum, ty: &Ty) -> Option<Datum> {
+    let Ty::C(con) = ty else { return None; };
+    match (&value, con.name.as_str()) {
+        (Int(_), "Int") | (Text(_), "Text") | (Decimal(_), "Float") => Some(value),
+        (Record(actual, _), name) if name.starts_with("Kind:") => {
+            let wanted = self.types.kinds().get(&name[5..])?;
+            self.accepts_kind(actual, wanted).then_some(value)
+        }
+        _ => None,
+    }
+}
+
 fn raise<T>(&self, kind: &str, message: impl Into<String>) -> Option<T> {
     self.pending_fault.replace(Some(Fault {
         line: self.line.get(),
@@ -906,19 +933,30 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
         }
         Ex::Nothing => Nothing,
         Ex::Num(n)=>Int(*n), Ex::Text(t)=>Text(t.clone()),
-        Ex::Var(v)=>f.get(&v.name)?.clone(),
+        Ex::Var(_)=>f.get(&self.local_key(e)?)?.clone(),
         Ex::ListLit(xs)=>List(xs.iter().map(|x|self.eval(x,f)).collect::<Option<_>>()?),
         // Plain records with initialized scalar fields and absent optional Int/Text.
-        // No inheritance, field mutation, or command dispatch here.
-        Ex::New(kind, values) if kind.parent.is_empty() && kind.members.is_empty() => {
+        // No inheritance or field mutation here.
+        Ex::New(kind, values) if self.flat_leaf(kind) => {
             let mut fields = Frame::new();
             let specs = kind.field_specs.borrow();
             for (field, value) in values {
                 if !kind.fields.contains(field) { return None; }
                 let value = self.eval(value, f)?;
+                if !kind.parent.is_empty() {
+                    // A sum member is new in this preview. Keep its scalar field
+                    // values typed rather than silently skipping native coercions.
+                    let ty = self.types.kind_fields(kind).into_iter().find(|(name, _)| name == field)?.1;
+                    let Ty::C(con) = ty else { return None; };
+                    if !matches!((&value, con.name.as_str()), (Int(_), "Int") | (Text(_), "Text") | (Decimal(_), "Float")) {
+                        return None;
+                    }
+                }
                 let optional = matches!(specs.get(field), Some(crate::core::Spec::Maybe(spec))
                     if matches!(spec.as_ref(), crate::core::Spec::Int | crate::core::Spec::Text));
-                if !(matches!(value, Int(_) | Text(_) | Money(..)) || optional && matches!(value, Nothing))
+                if !(matches!(value, Int(_) | Text(_) | Money(..))
+                    || matches!(value, Decimal(n) if n.is_finite()) && matches!(specs.get(field), Some(crate::core::Spec::Float))
+                    || optional && matches!(value, Nothing))
                     || fields.insert(field.clone(), value).is_some() { return None; }
             }
             for field in &kind.fields {
@@ -941,6 +979,37 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
                 (value @ Int(_), Int(_)) | (value @ Text(_), Text(_)) => value,
                 _ => return None,
             }
+        }
+        Ex::IsKind(object, kind) => {
+            match self.eval(object, f)? {
+                Record(actual, _) if self.flat_leaf(&actual) => {
+                    Int(i64::from(self.accepts_kind(&actual, kind)))
+                }
+                Nothing => Int(0),
+                _ => return None,
+            }
+        }
+        Ex::FromJson(object, crate::core::Spec::Kind(kind), cast)
+            if cast.get() && self.flat_leaf(kind) => {
+            let value = self.eval(object, f)?;
+            if !matches!(&value, Record(actual, _) if std::rc::Rc::ptr_eq(actual, kind)) { return None; }
+            value
+        }
+        Ex::Builtin(name, args) if name == "kind_name" && args.len() == 1 => {
+            match self.eval(&args[0], f)? {
+                Record(kind, _) if self.flat_leaf(&kind) => Text(kind.name.clone()),
+                Nothing => Text("nothing".into()),
+                _ => return None,
+            }
+        }
+        Ex::Slice(text, first, last) => {
+            let Text(text) = self.eval(text, f)? else { return None; };
+            let first = number(self.eval(first, f)?)?.max(1);
+            let last = number(self.eval(last, f)?)?;
+            if !text.is_ascii() || text.contains('\0') { return None; }
+            let end = last.min(text.len() as i64);
+            Text(if first <= end { text[(first - 1) as usize .. end as usize].to_owned() }
+                else { String::new() })
         }
         Ex::Field { obj, field, kind, .. } => {
             let Record(actual, fields) = self.eval(obj, f)? else { return None; };
@@ -1074,12 +1143,36 @@ fn glue(&self, parts: &[E], f: &mut Frame, limit: usize) -> Option<String> {
     Some(line)
 }
 
+// Execute checked, output-capable commands in their own frame. Family bodies
+// already contain checked kind tests and casts, so use those rather than
+// reimplementing overload resolution from source names.
+fn command(&self, expr: &E, caller: &mut Frame, out: &mut String) -> Option<()> {
+    let Ex::Call { func, args } = &expr.k else { return None; };
+    let fun = func.borrow();
+    if fun.returns || fun.params.len() != args.len() { return None; }
+    let mut frame = Frame::new();
+    let param_types = self.types.param_types(&fun);
+    if param_types.len() != fun.params.len() { return None; }
+    for ((param, arg), ty) in fun.params.iter().zip(args).zip(param_types) {
+        frame.insert(param.clone(), self.command_arg(self.eval(arg, caller)?, &ty)?);
+    }
+    let line = self.line.get();
+    let depth = self.command_depth.get();
+    if depth >= 32 { return None; }
+    self.command_depth.set(depth + 1);
+    let result = self.block(&fun.body.borrow(), &mut frame, out, true);
+    self.command_depth.set(depth);
+    self.line.set(line);
+    match result { Some(None) => Some(()), _ => None }
+}
+
 fn block(&self, body:&[S],f:&mut Frame,out:&mut String,console:bool)->Option<Option<Datum>>{
     for s in body{
         self.line.set(s.line);
         match &s.k{
             St::FuncDef(_)=>{},
-            St::Assign{target,expr}=>{let d=self.eval(expr,f)?;f.insert(key(target)?,d);}
+            St::CallStmt(expr) if console => self.command(expr, f, out)?,
+            St::Assign{target,expr}=>{let d=self.eval(expr,f)?;f.insert(self.local_key(target)?,d);}
             St::AddTo{target,expr,..}=>{
                 let a = self.eval(target, f)?;
                 let b = self.eval(expr, f)?;
@@ -1088,7 +1181,7 @@ fn block(&self, body:&[S],f:&mut Frame,out:&mut String,console:bool)->Option<Opt
                 } else {
                     Int(number(a)?.wrapping_add(number(b)?))
                 };
-                f.insert(key(target)?, value);
+                f.insert(self.local_key(target)?, value);
             }
             St::Print(parts) if console => {
                 let line = self.glue(parts, f, MAX_CONSOLE_OUTPUT - out.len())?;
@@ -1110,7 +1203,7 @@ fn block(&self, body:&[S],f:&mut Frame,out:&mut String,console:bool)->Option<Opt
             }
             St::ForEach{var,items,body,..}=>{
                 for d in list(self.eval(items,f)?)?{
-                    f.insert(key(var)?,d);
+                    f.insert(self.local_key(var)?,d);
                     if let Some(d)=self.block(&body.borrow(),f,out,console)?{return Some(Some(d))}
                 }
             }
@@ -1139,7 +1232,7 @@ fn block(&self, body:&[S],f:&mut Frame,out:&mut String,console:bool)->Option<Opt
 
 fn interpret(body: &[S], types: &Types) -> Option<Value> {
     let mut out = String::new();
-    let run = CoreRun { types, line: Default::default(), output_limit: Default::default(), pending_fault: Default::default(), caught_fault: Default::default() };
+    let run = CoreRun { types, command_depth: Default::default(), line: Default::default(), output_limit: Default::default(), pending_fault: Default::default(), caught_fault: Default::default() };
     if run.block(body, &mut Frame::new(), &mut out, true).is_some() {
         Some(json!({"ok": true, "console": out}))
     } else {
