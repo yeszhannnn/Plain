@@ -35,3 +35,29 @@ class KeptSQLiteIdentifiers(unittest.TestCase):
                 self.assertEqual(row, (7, "new", "legacy", "distinct", 42))
                 names = [item[1] for item in db.execute("PRAGMA table_info(items)")]
                 self.assertEqual(names, ["_ID", "_OrDeR", "TIER", upper, lower, "extra"])
+
+    def test_failed_reload_preserves_cached_identity(self):
+        app = compile_source("say 1.\n", "case.eng")
+        vm = Interpreter(app.prog, app.types)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "items.db"
+            backup = path.with_suffix(".bak")
+            file = str(path)
+            with closing(sqlite3.connect(file, isolation_level=None)) as db:
+                db.execute("CREATE TABLE items (_id INTEGER PRIMARY KEY, _order REAL, name TEXT)")
+                db.execute("INSERT INTO items VALUES (41, 1, 'old')")
+            raw = vm.db_rows(file, "items")
+            vm.db_keep(file, "items", raw)
+            path.rename(backup)
+            path.mkdir()
+            try:
+                from plainc.interpreter import EngError
+                with self.assertRaises(EngError):
+                    vm.db_rows(file, "items")
+            finally:
+                path.rmdir()
+                backup.rename(path)
+            vm.db_keep(file, "items", '[{"name":"new"}]')
+            with closing(sqlite3.connect(file)) as db:
+                self.assertEqual(db.execute("SELECT _id,name FROM items ORDER BY _id").fetchall(),
+                                 [(41, "new")])

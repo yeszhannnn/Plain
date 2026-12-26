@@ -1703,11 +1703,11 @@ class Interpreter:
         import sqlite3
         q = '"' + table.replace('"', '""') + '"'
         rows = []
-        self.kept[(file, table)] = rows
         con = self.kept_open(file)
         try:
             if not con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE", (table,)).fetchall():
                 con.execute(f'CREATE TABLE {q} (_id INTEGER PRIMARY KEY, "_order" REAL NOT NULL)')
+                self.kept[(file, table)] = rows
                 return ""
             cur = con.execute(f'SELECT * FROM {q} ORDER BY "_order", _id')
             # SQLite folds ASCII case for identifiers. Only normalize our metadata.
@@ -1730,6 +1730,7 @@ class Interpreter:
                 out.append("{" + ", ".join(fields) + "}")
                 row = dict(zip(cols, r))
                 rows.append([row.get("_id", n), row.get("_order", n), None])
+            self.kept[(file, table)] = rows
             return "[" + ", ".join(out) + "]"
         except sqlite3.Error as err:
             self.fail_as("database", f"The database said: {err}.")

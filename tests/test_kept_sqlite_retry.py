@@ -83,6 +83,24 @@ class KeptSQLiteRetry(unittest.TestCase):
             self.assertTrue(all(span["name"] == "db.query" and span["parentSpanId"] == "2" * 16
                                 for span in spans))
 
+    def test_failed_reload_preserves_cached_identity(self):
+        fixture = Path(__file__).with_name("sqlite_kept_failed_reload.c")
+        runtime = ROOT / "runtime"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "failed-reload"
+            subprocess.run(
+                [os.environ.get("CC", "clang"), "-std=gnu11", "-O2", "-ffunction-sections",
+                 "-fdata-sections", "-Wl,--gc-sections", "-I", runtime, fixture,
+                 *(runtime / name for name in ("core.c", "json.c", "list.c", "crypto.c")),
+                 "-lgc", "-ldl", "-lm", "-pthread", "-o", executable],
+                check=True, timeout=30,
+            )
+            result = subprocess.run([executable, root / "case.db", root / "case.backup"],
+                                    capture_output=True, timeout=10)
+            self.assertEqual((result.returncode, result.stderr), (0, b""))
+            self.assertEqual(result.stdout, b"failed reload preserved identity\n")
+
     def test_kept_write_reads_live_schema_under_transaction(self):
         fixture = Path(__file__).with_name("sqlite_kept_live_schema.c")
         runtime = ROOT / "runtime"

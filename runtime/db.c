@@ -682,6 +682,17 @@ static void delete_row(Writing *w, int64_t id) {
     kept_step(w);
 }
 
+/* A failed reload must not discard identities from the last successful load.
+   Publish only after the whole new row set has been read. */
+static void publish_loaded_rows(const char *file, const char *table, Kept *incoming) {
+    Kept *k = kept_of(file, table);
+    for (int i = 0; i < k->n; i++) free(k->rows[i].json);
+    free(k->rows);
+    k->rows = incoming->rows;
+    k->n = incoming->n;
+    k->cap = incoming->cap;
+}
+
 /* The rows of the table, as a JSON list of things in their order; "" when the table is new (the program's own
    first things are kept then). */
 static char *db_rows(const char *file, const char *table) {
@@ -695,16 +706,17 @@ static char *db_rows(const char *file, const char *table) {
     }
     file = nz(file), table = nz(table);
     pthread_mutex_lock(&kept_lock);
-    Kept *k = kept_of(file, table);
-    for (int i = 0; i < k->n; i++) free(k->rows[i].json);
-    k->n = 0;
+    Kept incoming = {0};
     sqlite3 *h = kept_open(file);
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(h, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE", -1, &st, NULL) !=
         SQLITE_OK)
         kept_fail(h, st);
-    sqlite3_bind_text(st, 1, table, -1, SQLITE_TRANSIENT);
-    int found = sqlite3_step(st) == SQLITE_ROW;
+    if (sqlite3_bind_text(st, 1, table, -1, SQLITE_TRANSIENT) != SQLITE_OK)
+        kept_fail(h, st);
+    int existence = sqlite3_step(st);
+    if (existence != SQLITE_ROW && existence != SQLITE_DONE) kept_fail(h, st);
+    int found = existence == SQLITE_ROW;
     sqlite3_finalize(st);
     Buf sql = {0};
     if (!found) {
@@ -713,6 +725,7 @@ static char *db_rows(const char *file, const char *table) {
         buf_puts(&sql, " (_id INTEGER PRIMARY KEY, \"_order\" REAL NOT NULL)");
         kept_run(h, buf_take(&sql));
         cap_close(h);
+        publish_loaded_rows(file, table, &incoming);
         pthread_mutex_unlock(&kept_lock);
         return pl_strdup("");
     }
@@ -747,13 +760,17 @@ static char *db_rows(const char *file, const char *table) {
             else buf_put(&b, sqlite3_column_blob(st, c), (size_t)sqlite3_column_bytes(st, c));
         }
         buf_putc(&b, '}');
-        kept_row(k, idc >= 0 ? (int64_t)sqlite3_column_int64(st, idc) : rows,
+        kept_row(&incoming, idc >= 0 ? (int64_t)sqlite3_column_int64(st, idc) : rows,
                  orderc >= 0 ? sqlite3_column_double(st, orderc) : rows, NULL);
     }
-    if (rc != SQLITE_DONE) kept_fail(h, st);
+    if (rc != SQLITE_DONE) {
+        free(incoming.rows);
+        kept_fail(h, st);
+    }
     buf_putc(&b, ']');
     sqlite3_finalize(st);
     cap_close(h);
+    publish_loaded_rows(file, table, &incoming);
     pthread_mutex_unlock(&kept_lock);
     return buf_take(&b);
 }
