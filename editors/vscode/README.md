@@ -108,6 +108,9 @@ arguments if Plain is not on PATH. For the reference compiler, use the Python
 executable followed by the full path to `engc.py` and `dap`. The Rust launcher
 also needs Python and the matching reference compiler installed. No network
 debug port is used. Web apps and scheduled handlers are not supported.
+Shell commands and process-backed Python calls produce a debugger error before
+starting because the adapter cannot yet supervise their process trees.
+Use ordinary execution for these operations.
 
 For a clean-profile check, open the repository and
 `examples/debug_adapter/main.eng`. Set breakpoints on line 2 of that file
