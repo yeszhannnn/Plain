@@ -262,6 +262,7 @@ class Interpreter:
         self.ctx = {}
         self.bot = None
         self.debugger = None      # engc.py debug: called before every sentence
+        self.allow_subprocess_calls = True
         self.calls = []           # the commands and functions running: (header, line called from, name)
         self.debug_sites = None   # DAP opts into tracking source and storage of named caller frames
         self.parents = {k.name: k.parent for k in types.kinds.by_name.values()} if types.kinds else {}
@@ -1119,6 +1120,8 @@ class Interpreter:
             time.sleep(max(a * args[1] / 1000, 0))
             return 0
         if n in ("run", "run_output"):
+            if not self.allow_subprocess_calls:
+                self.fail_as("debugger", "Shell commands are not supported by the DAP adapter. Run this program normally instead.")
             self.out.flush()
             sys.stdout.flush()
             p = subprocess.run(a, shell=True, stdout=subprocess.PIPE if n == "run_output" else None)
@@ -1267,6 +1270,8 @@ class Interpreter:
             got = fn(*[v.encode("utf-8") if t.name == "Text" else v for v, t in zip(args, ft.args[1:])])
             rt = ft.args[0].name
             return (got or b"").decode("utf-8", "replace") if rt == "Text" else (got != 0) if rt == "Bool" else got
+        if not self.allow_subprocess_calls:
+            self.fail_as("debugger", "Python calls are not supported by the DAP adapter. Run this program normally instead.")
         data = "[" + ", ".join(json_text(v, t) for v, t in zip(args, ft.args[1:])) + "]"
         self.out.flush()
         archive = node.symbol.startswith("_plain_std_archive.")

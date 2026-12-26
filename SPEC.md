@@ -2811,7 +2811,11 @@ code. `say` output is a DAP output event, not a line on the protocol stream.
 
 This adapter is for command-line programs: it does not attach to a process,
 listen on a socket, evaluate expressions, mutate variables, forward terminal
-input or provide a sandbox. Launch only an authorized local program. A clean
+input or provide a sandbox. Shell commands and process-backed Python calls
+are refused with a debugger error before they start: terminating the
+adapter cannot yet supervise such external process trees. Ordinary
+execution and the interactive sentence debugger are unchanged. Launch only
+an authorized local program. A clean
 client can exercise the adapter against `examples/debug_adapter/main.eng`:
 place a breakpoint at line 3 of `leaf.eng`, inspect `subtotal` (9) and the
 caller in `outer.eng`, then continue to output 19. The CLI wire test is

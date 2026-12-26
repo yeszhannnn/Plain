@@ -249,6 +249,9 @@ class Session:
             self.it = Interpreter(self.program.prog, self.program.types, args, Output(self.wire), io.StringIO())
             self.it.debug_sites = []
             self.it.debugger = self
+            # The adapter can stop its interpreter, but cannot yet supervise
+            # process trees opened by shell commands or the Python bridge.
+            self.it.allow_subprocess_calls = False
             self.it.run()
         except EngError as error:
             code = 1
