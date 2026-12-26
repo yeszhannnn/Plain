@@ -299,7 +299,7 @@ jobs:
             $example = Join-Path $PWD.Path 'Plain sample app\hello.eng'
             $output = plain run $example
             $expected = "Hello, Windows`nCaught on Windows."
-            if ($LASTEXITCODE -ne 0 -or ($output -join "`n") -ne $expected) { throw 'plain run failed' }
+            if ($LASTEXITCODE -ne 0 -or ($output -join "`n") -ne $expected) { throw "plain run failed with $LASTEXITCODE`: $output" }
             plain build $example
             if ($LASTEXITCODE -ne 0) { throw 'plain build failed' }
             $machine = if ('${{ matrix.arch }}' -eq 'aarch64') { 0xaa64 } else { 0x8664 }
@@ -309,7 +309,7 @@ jobs:
               if ([BitConverter]::ToUInt16($bytes,0) -ne 0x5a4d -or [BitConverter]::ToUInt32($bytes,$offset) -ne 0x4550 -or [BitConverter]::ToUInt16($bytes,($offset+4)) -ne $machine) { throw "Wrong PE for $path" }
             }
             $output = & '.\Plain sample app\hello.exe'
-            if ($LASTEXITCODE -ne 0 -or ($output -join "`n") -ne $expected) { throw 'The native executable failed' }
+            if ($LASTEXITCODE -ne 0 -or ($output -join "`n") -ne $expected) { throw "The native executable failed with $LASTEXITCODE`: $output" }
           } finally { Pop-Location }
 
       - uses: actions/upload-artifact@v4

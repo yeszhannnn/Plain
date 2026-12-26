@@ -47,6 +47,32 @@ jobs:
           name: windows-examples
           path: windows-examples
 
+  acceptance:
+    name: Linux (whole programs with browsers, databases and servers)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install clang, the GC, PostgreSQL, Redis and what the browser playground is built with
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang clang-19 lld lld-19 libgc-dev libcurl4-openssl-dev libsqlite3-dev libssl-dev tzdata \
+            postgresql redis-server python3-pip
+          rustup target add wasm32-unknown-unknown
+          pip install --break-system-packages playwright authlib==1.6.5 fido2==1.2.0 pyotp==2.9.0 openpyxl
+          python3 -m playwright install --with-deps chromium
+          npm install --global tree-sitter-cli
+          curl -sSfL https://github.com/neovim/neovim/releases/download/v0.10.4/nvim-linux-x86_64.tar.gz -o nvim.tar.gz
+          echo "95aaa8e89473f5421114f2787c13ae0ec6e11ebbd1a13a1bd6fcf63420f8073f  nvim.tar.gz" | sha256sum -c -
+          tar xzf nvim.tar.gz -C "$HOME"
+          echo "$HOME/nvim-linux-x86_64/bin" >> "$GITHUB_PATH"
+      - name: Build plain
+        run: cargo build --release --manifest-path compiler-rs/Cargo.toml
+      - name: Run the acceptance checks
+        run: python3 tests/acceptance.py --require-all --except s3_upload_native.py
+
   windows:
     name: Windows (the examples, run on Windows)
     needs: linux

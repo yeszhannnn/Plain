@@ -18,7 +18,7 @@ mod locked_restore;
 #[cfg(target_os = "linux")]
 mod object_cache;
 mod modules;
-mod migration_preview;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))] mod migration_preview;
 mod packages;
 mod audit;
 mod package_docs;
