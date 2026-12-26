@@ -1241,6 +1241,20 @@ class JsonPathError(Exception):
 
 
 JSON_MAX_DEPTH = 500
+
+
+def json_too_deep(text):
+    depth = 0
+    for m in re.finditer(r'"(?:[^"\\]|\\.)*"|[\[\]{}]', text, re.DOTALL):
+        if m[0] in "[{":
+            depth += 1
+            if depth > JSON_MAX_DEPTH:
+                return True
+        elif m[0] in "]}":
+            depth -= 1
+    return False
+
+
 JSON_WANTS = ["text", "int", "float", "bool", "json", "items", "keys", "shape", "texts", "ints", "floats"]
 
 

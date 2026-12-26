@@ -118,9 +118,17 @@ static char *jstr(void) {
     return b.p;
 }
 
+/* A text from outside may be nested as deep as it is long; the stack is not. The same limit as a path's (jsonpath.c). */
+enum { JSON_MAX_DEPTH = 500 };
+static _Thread_local int jdepth, jtoo_deep;
+
 static J *jval(void) {
     jws();
     if (*jp == '{' || *jp == '[') {
+        if (jdepth >= JSON_MAX_DEPTH) {
+            jtoo_deep = 1;
+            return NULL;
+        }
         int obj = *jp == '{';
         char close = obj ? '}' : ']';
         J *j = jnew(obj ? J_OBJ : J_ARR);
@@ -143,7 +151,9 @@ static J *jval(void) {
                 }
                 jp++;
             }
+            jdepth++;
             J *v = jval();
+            jdepth--;
             if (!v) {
                 free(key);
                 break;
@@ -193,6 +203,7 @@ static J *jval(void) {
 
 J *jparse(const char *text) {
     jp = text;
+    jdepth = jtoo_deep = 0;
     return jval();
 }
 
@@ -459,6 +470,7 @@ int64_t pl_from_json(const char *text, const char *desc) {
     while (rest && (*rest == ' ' || *rest == '\n' || *rest == '\t' || *rest == '\r')) rest++;
     if (!root || (rest && *rest)) {
         jfree(root);
+        if (jtoo_deep) pl_fail_kind("json", "The JSON is nested more than %d deep.", JSON_MAX_DEPTH);
         pl_fail_kind("json", "The text is not valid JSON.");
     }
     int64_t v = pl_json_read(root, desc);

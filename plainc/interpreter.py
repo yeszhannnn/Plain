@@ -435,8 +435,11 @@ class Interpreter:
                           f'not a {e.spec[1].name}.')
             return o
         if isinstance(e, FromJson):
+            text = self.ev(e.expr)
+            if values.json_too_deep(text):
+                self.fail_as("json", f"The JSON is nested more than {values.JSON_MAX_DEPTH} deep.")
             try:
-                data = json.loads(self.ev(e.expr))
+                data = json.loads(text)
             except ValueError:
                 self.fail_as("json", "The text is not valid JSON.")
             return from_data(data, self.T(e))

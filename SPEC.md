@@ -2297,7 +2297,7 @@ set counts to page as a table of numbers.
 
 - `X as json` turns any value into JSON text. Fields of kinds are written with an underscore instead of a space: the field `first name` becomes the key `first_name`.
 - `text as <type>` reads JSON straight into a type: `a book`, `a list of books`, `a table of numbers`, `a number`, `a decimal`, `text`, `a list of texts`. When reading, a field's key fits with an underscore or with a space.
-- A missing key or a value of another type gives the zero of its type, not an error. Text that is not JSON is the runtime error `The text is not valid JSON.`
+- A missing key or a value of another type gives the zero of its type, not an error. Text that is not JSON is the runtime error `The text is not valid JSON.`, and text nested more than 500 deep is `The JSON is nested more than 500 deep.` (both of the kind `json`)
 
 The optional [structural format library](standard-formats/README.md) uses the existing
 Python function ABI for XML, YAML and TOML. It maps supported values to JSON text for
