@@ -1374,7 +1374,19 @@ static int budget_expire_queued(BgJob *j) {
 static void resume_due(void) {
     struct timespec now;
 #ifdef PLAIN_PRIVATE_TASK_DEADLINE
-    if (!timers || !budget_now(&now) || earlier(now, timers->wake_at)) return;
+    if (!timers) return;
+    if (!budget_now(&now)) {
+        /* A parked deadline cannot establish whether cancellation wins
+         * without its monotonic clock. Publish clock failure consistently
+         * before the cancellation path can withdraw it. */
+        for (BgJob *j = timers, *next; j; j = next) {
+            next = j->next;
+            if (j->budget_phase >= BUDGET_FIRST && timer_unlink_locked(j))
+                budget_finish(j, BUDGET_CLOCK);
+        }
+        return;
+    }
+    if (earlier(now, timers->wake_at)) return;
 #else
     if (!timers || !monotonic_now(&now) || earlier(now, timers->wake_at)) return;
 #endif

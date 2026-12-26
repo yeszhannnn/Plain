@@ -15,7 +15,7 @@ class TimerPool(unittest.TestCase):
         runtime = fixtures.parent / "runtime"
         sources = [runtime / (name + ".c") for name in ("map", "list", "crypto")]
         cases = (("timer_pool", 1, []), ("timer_pool", 1, ["clock", "failure"]),
-                 ("timer_cancel_joiners", 2, []))
+                 ("timer_cancel_joiners", 2, []), ("deadline_cancel_clock", 1, []))
         with tempfile.TemporaryDirectory() as folder:
             for name in dict.fromkeys(name for name, _, _ in cases):
                 subprocess.run(["cc", "-O2", "-ffunction-sections", "-fdata-sections",
