@@ -268,7 +268,7 @@ static void write_outbox(const Buf *message) {
     if (mkdir(".plain-outbox", 0700) && errno != EEXIST) pl_fail_kind("email", "%s", error);
     char filename[64];
     snprintf(filename, sizeof filename, ".plain-outbox/%s.eml", pl_new_id(""));
-    int fd = open(filename, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    int fd = pl_open(filename, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
     if (fd < 0) pl_fail_kind("email", "%s", error);
     size_t n = 0;
     while (n < message->n) {

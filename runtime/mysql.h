@@ -33,7 +33,9 @@ typedef struct {
     char neg;
     int kind, zone;
 } MyTime;
-_Static_assert(sizeof(MyBind) == 112 && sizeof(MyField) == 128, "MySQL's structures on a 64-bit computer");
+/* a long is 4 bytes on Windows and 8 elsewhere */
+_Static_assert(sizeof(MyBind) == (sizeof(long) == 4 ? 104 : 112) && sizeof(MyField) == (sizeof(long) == 4 ? 120 : 128),
+               "MySQL's structures on a 64-bit computer");
 
 enum { MY_FLOAT = 4, MY_DOUBLE = 5, MY_TIMESTAMP = 7, MY_LONGLONG = 8, MY_DATE = 10, MY_TIME = 11, MY_DATETIME = 12,
        MY_YEAR = 13, MY_BIT = 16, MY_JSON = 245, MY_DECIMAL = 246, MY_BLOB = 252, MY_STRING = 254 };
@@ -75,7 +77,8 @@ static void my_load(void) {
     static const char *const libs[] = {"libmysqlclient.so.24", "libmysqlclient.so.21", "libmariadb.so.3", "libmysqlclient.so",
                                        "libmysqlclient.24.dylib", "libmysqlclient.dylib", "libmariadb.3.dylib",
                                        "/opt/homebrew/opt/mysql-client/lib/libmysqlclient.dylib",
-                                       "/opt/homebrew/opt/mariadb-connector-c/lib/libmariadb.dylib", NULL};
+                                       "/opt/homebrew/opt/mariadb-connector-c/lib/libmariadb.dylib",
+                                       "libmariadb.dll", "libmysql.dll", NULL};
     static const char *const names[] = {
         "mysql_server_init", "mysql_get_client_version", "mysql_init", "mysql_options", "mysql_real_connect", "mysql_close",
         "mysql_error", "mysql_query", "mysql_ping", "mysql_reset_connection", "mysql_stmt_init", "mysql_stmt_prepare",

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "windows_port.h"
 #if defined(__linux__)
 #include <errno.h>
 #include <fcntl.h>
@@ -213,10 +214,17 @@ done:
 #endif
 
 static char *temp_with(const char *text) {
-    const char *dir = getenv("TMPDIR");
     Buf b = {0};
+#ifdef _WIN32
+    char dir[MAX_PATH];
+    DWORD length = GetTempPathA(sizeof dir, dir);
+    buf_puts(&b, length && length < sizeof dir ? dir : ".\\");
+    buf_puts(&b, "plain-py-XXXXXX");
+#else
+    const char *dir = getenv("TMPDIR");
     buf_puts(&b, dir && *dir ? dir : "/tmp");
     buf_puts(&b, "/plain-py-XXXXXX");
+#endif
     char *path = buf_take(&b);
     int fd = mkstemp(path);
     if (fd < 0) pl_fail_kind("python", "I can't make a temporary file to call Python.");
@@ -243,8 +251,32 @@ static char *read_all(const char *path) {
     FILE *f = fopen(path, "rb");
     while (f && (got = fread(chunk, 1, sizeof chunk, f)) > 0) buf_put(&b, chunk, got);
     if (f) fclose(f);
-    return buf_take(&b);
+    char *all = buf_take(&b);
+#ifdef _WIN32
+    char *to = all;                                     /* Python ends its lines with \r\n there */
+    for (const char *p = all; *p; p++) if (*p != '\r' || p[1] != '\n') *to++ = *p;
+    *to = 0;
+#endif
+    return all;
 }
+
+#ifdef _WIN32
+static int python_process(const char *python, const char *script, const char *name, const char *input, const char *output,
+                          const char *errors) {
+    const char *const words[] = {python, "-X", "utf8", script, name, NULL};     /* the text it reads and writes is UTF-8 */
+    const char *const files[] = {input, output, errors};
+    HANDLE h[3];
+    int opened = 0, code = -1;
+    for (; opened < 3; opened++) {
+        h[opened] = CreateFileA(files[opened], opened ? GENERIC_WRITE : GENERIC_READ,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        if (h[opened] == INVALID_HANDLE_VALUE) break;
+    }
+    if (opened == 3) code = pl_win_run(words, h[0], h[1], h[2], INFINITE);
+    while (opened) CloseHandle(h[--opened]);
+    return code;
+}
+#endif
 
 /* Reserved archive calls use a fixed argv and file actions, never shell syntax.
    The paths chosen by the Plain program are passed through JSON on stdin. */
@@ -300,10 +332,17 @@ int64_t pl_py_call(const char *name, int32_t n, char **args, const char *desc, c
         int status;
         if (standard_archive) {
             char *output = temp_with("");
-            status = archive_process(py && *py ? py : "python3", script, name, input, output, errs);
+            status = archive_process(py && *py ? py : PL_PYTHON, script, name, input, output, errs);
             buf_puts(&out, read_all(output));
             unlink(output);
         } else {
+#ifdef _WIN32
+            char *output = temp_with("");
+            fflush(stdout);
+            status = python_process(py && *py ? py : PL_PYTHON, script, name, input, output, errs);
+            buf_puts(&out, read_all(output));
+            unlink(output);
+#else
             Buf cmd = {0};
             buf_puts(&cmd, "\"");
             buf_puts(&cmd, py && *py ? py : "python3");
@@ -322,6 +361,7 @@ int64_t pl_py_call(const char *name, int32_t n, char **args, const char *desc, c
             size_t got;
             while (p && (got = fread(chunk, 1, sizeof chunk, p)) > 0) buf_put(&out, chunk, got);
             status = p ? pclose(p) : -1;
+#endif
         }
         char *err = read_all(errs);
         if (status != 0) {
@@ -334,6 +374,7 @@ int64_t pl_py_call(const char *name, int32_t n, char **args, const char *desc, c
                         break;
                     }
             unlink(script), unlink(input), unlink(errs);
+            if (!last && status == -1) last = "I can't start Python. Install Python 3, or name it in PLAIN_PYTHON.";
             pl_fail_kind("python", "The Python function \"%s\" failed: %s", name, last ? last : "no answer");
         }
         unlink(script), unlink(input), unlink(errs);

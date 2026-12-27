@@ -8,7 +8,10 @@
 #ifndef PL_LIBS_H
 #define PL_LIBS_H
 
+#include "windows_port.h"
+#ifndef _WIN32
 #include <dlfcn.h>
+#endif
 #include <stddef.h>
 #include <string.h>
 
@@ -79,6 +82,21 @@ static struct {
 } pl_curl;
 
 /* 1 when libcurl is there (call it once, before any other curl_ function). */
+#ifdef _WIN32
+#include "windows_http.h"
+static int pl_load_curl(void) {
+    pl_curl.global_init = pl_http_global_init;
+    pl_curl.easy_init = pl_http_init;
+    pl_curl.easy_setopt = pl_http_setopt;
+    pl_curl.easy_perform = pl_http_perform;
+    pl_curl.easy_getinfo = pl_http_getinfo;
+    pl_curl.easy_cleanup = pl_http_cleanup;
+    pl_curl.easy_strerror = pl_http_error;
+    pl_curl.slist_append = pl_http_append;
+    pl_curl.slist_free_all = pl_http_free_list;
+    return 1;
+}
+#else
 static int pl_load_curl(void) {
     static const char *const libraries[] = {"libcurl.so.4", "libcurl-gnutls.so.4", "libcurl.so",
                                             "/usr/lib/libcurl.4.dylib", "libcurl.4.dylib", "libcurl.dylib", NULL};
@@ -89,6 +107,7 @@ static int pl_load_curl(void) {
     if (!pl_bind_functions(h, names, (void **)&pl_curl)) return 0;
     return 1;
 }
+#endif
 
 #define PL_NO_CURL "This program reaches the network, which needs libcurl, and this computer doesn't have it. " \
                    "Install it (on Ubuntu or Debian: sudo apt install libcurl4)."
@@ -128,7 +147,8 @@ static struct {
 
 static int pl_load_tls(void) {
     static const char *const libraries[] = {"libssl.so.3", "libssl.so.1.1", "libssl.so", "libssl.3.dylib",
-                                            "libssl.1.1.dylib", "libssl.dylib", NULL};
+                                            "libssl.1.1.dylib", "libssl.dylib",
+                                            "libssl-3-x64.dll", "libssl-3-arm64.dll", "libssl-3.dll", NULL};
     static const char *const names[] = {"TLS_server_method", "SSL_CTX_new", "SSL_CTX_ctrl",
         "SSL_CTX_use_certificate_chain_file", "SSL_CTX_use_PrivateKey_file", "SSL_CTX_check_private_key",
         "SSL_new", "SSL_set_fd", "SSL_accept", "SSL_read", "SSL_write", "SSL_get_error", "SSL_shutdown", "SSL_free",
@@ -181,7 +201,8 @@ static struct {
 /* 1 when SQLite is there (call it once, before any other sqlite3_ function). */
 static int pl_load_sqlite(void) {
     static const char *const libraries[] = {"libsqlite3.so.0", "libsqlite3.so", "/usr/lib/libsqlite3.dylib",
-                                            "libsqlite3.dylib", NULL};
+                                            "libsqlite3.dylib",
+                                            "sqlite3.dll", "winsqlite3.dll", NULL};    /* Windows has the second one */
     static const char *const names[] = {"sqlite3_open", "sqlite3_close", "sqlite3_errmsg", "sqlite3_prepare_v2",
                                         "sqlite3_bind_text", "sqlite3_bind_double", "sqlite3_bind_int64",
                                         "sqlite3_step", "sqlite3_column_count", "sqlite3_column_name",

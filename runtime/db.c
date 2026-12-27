@@ -10,7 +10,9 @@
 #include <time.h>
 #include <errno.h>
 #include <ctype.h>
+#ifndef _WIN32
 #include <poll.h>
+#endif
 #include <strings.h>
 
 #include "json.h"

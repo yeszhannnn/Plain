@@ -6,6 +6,7 @@
  * change; rules that only read it, or change only the visitor's own values, run side by side. One visitor's
  * requests are worked on one at a time. Every visitor gets a cookie, and "their ..." is memory per visitor. */
 #define GC_THREADS
+#include "windows_port.h"
 #include "web_socket_port.h"
 #include <gc.h>
 #include <errno.h>
@@ -22,13 +23,13 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#ifndef _WIN32
 #include <spawn.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
+#endif
 
 #include "json.h"
-#ifndef _WIN32
-#include <sys/resource.h>
-#endif
 #define PL_WITH_TLS
 #include "libs.h"
 
@@ -412,7 +413,7 @@ static int serve_upload(void) {
     }
     char filename[96];
     snprintf(filename, sizeof filename, ".plain-uploads/%lld/%s", rq->visitor, name);
-    int fd = open(filename, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    int fd = pl_open(filename, O_RDONLY | O_NOFOLLOW | O_NONBLOCK, 0);
     if (fd < 0) return 1;
     struct stat st;
     if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 0 || st.st_size > MAX_UPLOAD) {
@@ -688,6 +689,15 @@ int32_t pl_has_upload(const char *name) { return upload_with(name) != NULL; }
 static int image_decodes(const char *data, size_t n) {
     FILE *input = tmpfile();
     if (!input) return 0;
+    const char *python = getenv("PLAIN_PYTHON");
+    if (!python || !*python) python = PL_PYTHON;
+#ifdef _WIN32
+    const char *const words[] = {python, "-m", "plain_image", NULL};
+    int good = fwrite(data, 1, n, input) == n && !fflush(input) && !fseek(input, 0, SEEK_SET) &&
+        pl_win_run(words, (HANDLE)_get_osfhandle(_fileno(input)), NULL, NULL, 8000) == 0;
+    fclose(input);
+    return good;
+#else
     int fd = fileno(input);
     if (fd < 3 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 ||
         fwrite(data, 1, n, input) != n || fflush(input) || fseek(input, 0, SEEK_SET)) {
@@ -699,8 +709,6 @@ static int image_decodes(const char *data, size_t n) {
         fclose(input);
         return 0;
     }
-    const char *python = getenv("PLAIN_PYTHON");
-    if (!python || !*python) python = "python3";
     char *argv[] = {(char *)python, "-m", "plain_image", NULL};
     pid_t pid;
     extern char **environ;
@@ -734,6 +742,7 @@ static int image_decodes(const char *data, size_t n) {
         return 0;
     }
     return got == pid && WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0;
+#endif
 }
 
 char *pl_keep_upload(const char *name, int64_t max, const char *kinds) {
@@ -760,7 +769,7 @@ char *pl_keep_upload(const char *name, int64_t max, const char *kinds) {
     } else {
         if ((mkdir(".plain-uploads", 0700) && errno != EEXIST) || (mkdir(folder, 0700) && errno != EEXIST))
             pl_fail_kind("upload", "The program couldn't keep the uploaded file.");
-        int fd = open(filename, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+        int fd = pl_open(filename, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
         if (fd < 0) pl_fail_kind("upload", "The program couldn't keep the uploaded file.");
         n = 0;
         while (n < f->length) {

@@ -105,7 +105,7 @@ Plain uses defined English sentence patterns. Use `plain check` to check a draft
 
 Open **Releases** on GitHub and copy the install command from the latest release notes. It supports **Linux and macOS** (x86‑64 or ARM64) and **Windows x64** with Git Bash. The notes also include a PowerShell command for Windows. The release includes a C compiler and garbage collector.
 
-Open a new terminal and run `plain --version`. The web app runtime is available on Linux and macOS. The native Windows release supports command-line programs. [Platform support](SPEC.md#121-other-platforms)
+Open a new terminal and run `plain --version`. Web apps run on Linux and macOS; on Windows they can be built, but are not fully tested yet. [Platform support](SPEC.md#121-other-platforms)
 
 <details>
 <summary>Update Plain or build from source</summary>

@@ -3,8 +3,10 @@
     python3 tools/windows_examples.py build OUT     (Linux: needs MinGW-w64 and PLAIN_WINDOWS_GC, see SPEC 12.1)
     python tools/windows_examples.py run OUT        (Windows: runs every program built, in its example's folder)
 
-Examples that can't be Windows programs (the network, sites, databases, Python) are left out, with the reason."""
+PLAIN_WINE names a program that runs them (Wine), to try the second step on Linux. Examples that can't be Windows
+programs are left out, with the reason."""
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -14,8 +16,14 @@ from example_fixtures import example_goldens as classify_goldens
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EX = os.path.join(ROOT, "examples")
-# examples that are known to print something else on Windows, and why
-KNOWN = {"dates": "Windows has no time zone database, so only UTC and offsets like +05:00 work there"}
+RUN_WITH = [os.environ["PLAIN_WINE"]] if os.environ.get("PLAIN_WINE") else []
+# examples that are not compared on Windows, and why
+KNOWN = {f"python_worker/{name}": "one Python kept between calls is available on Linux"
+         for name in ("errors", "limit", "restart", "rotate", "timeout")}
+if not all(importlib.util.find_spec(name) for name in ("openpyxl", "xlsxwriter")):
+    KNOWN["xlsx/book"] = "it needs openpyxl and xlsxwriter"
+if RUN_WITH:
+    KNOWN["dates"] = "Wine has no icu.dll, where Windows keeps its time zones"
 
 
 def example_goldens():
@@ -24,6 +32,16 @@ def example_goldens():
 
 def examples():
     return list(example_goldens())
+
+
+def environment(name):
+    """The folders where the examples that call Python have their functions."""
+    env = dict(os.environ)
+    if name.startswith("python_worker/"):
+        env["PYTHONPATH"] = os.path.join(EX, "python_worker")
+    elif name.startswith("xlsx/"):
+        env["PYTHONPATH"] = os.path.join(ROOT, "stdlib")
+    return env
 
 
 def build(out):
@@ -69,8 +87,8 @@ def run(out):
         with open(golden, encoding="utf-8") as f:
             expected = f.read()
         exe = os.path.abspath(os.path.join(out, name.replace("/", "__") + ".exe"))
-        p = subprocess.run([exe], input=given.encode("utf-8"), capture_output=True, cwd=os.path.dirname(base),
-                           timeout=120)
+        p = subprocess.run([*RUN_WITH, exe], input=given.encode("utf-8"), capture_output=True, cwd=os.path.dirname(base),
+                           timeout=120, env=environment(name))
         got = p.stdout.decode("utf-8", "replace").replace("\r\n", "\n")
         if p.returncode == 0 and got == expected:
             print(f"ok      {name}")

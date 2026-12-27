@@ -2325,7 +2325,7 @@ A date or a time is text in ISO 8601, so it prints, sorts, compares, goes into J
 - `in the time zone` takes a name from the time zone database (`"Europe/Berlin"`, `"America/New_York"`), `"UTC"` or an offset (`"+05:30"`). A moment is moved to the zone; a date or a time without a zone is taken as a time in that zone (`"2026-10-25T00:00:00" in the time zone "Europe/Berlin"` is `"2026-10-25T00:00:00+02:00"`). A time that a clock change skips is moved forward by the change.
 - `between` with moments counts real time: from midnight to midnight in Berlin on the day the clocks go back is 25 hours. A date or a time without a zone can't be compared with a moment.
 - Years are 1 to 9999. A date written in the program is checked when compiling; a wrong one met when running is an error of kind `date`: `The date "2026-02-30" is not understood.`, `I don't know the time zone "Mars/Base".`, `"5/12" is not a date written as "DD.MM.YYYY".`, `The date is outside the years 1 to 9999.`
-- Time zones are read from the time zone database of the computer (`/usr/share/zoneinfo`) by Plain itself, the same way by the interpreter and by native programs. On a computer without it (Windows) only `"UTC"` and offsets work; WebAssembly sees it when the runtime gives it (`node tools/run-wasm.mjs` does).
+- Time zones are read from the time zone database of the computer (`/usr/share/zoneinfo`) by Plain itself, the same way by the interpreter and by native programs. Programs built for Windows use the time zones of Windows itself; the interpreter there knows only `"UTC"` and offsets. WebAssembly sees it when the runtime gives it (`node tools/run-wasm.mjs` does).
 
 #### 11.3.2 Ids
 
@@ -2431,7 +2431,13 @@ lookups are silent. `PLAIN_NO_UPDATE_CHECK=1` skips these lookups.
 
 On Windows x64, install the native `plain.exe` with `install.ps1` in PowerShell or `install.sh` in Git Bash. The installation bundles Zig and Boehm GC. `plain run program.eng` runs the compiled program and `plain build program.eng` keeps `program.exe`. Rerun the installer to update.
 
-The current Windows runtime supports command-line programs. Sites, network access, databases, Python and C bindings, and launching other programs are outside its current support. Date conversions support UTC and numeric offsets on Windows.
+Sites, apps, network access, databases, Python and C bindings are built for Windows from the same sources, but this is new: the examples are run on Windows, and whole apps have not been tested there yet. Use Linux or macOS for an app people depend on.
+
+- Requests go through WinHTTP, a part of Windows. Sending email and keeping uploads in S3 need `libcurl-x64.dll` next to the program or in `PATH`.
+- SQLite is the one Windows has (`winsqlite3.dll`), or a `sqlite3.dll` next to the program. PostgreSQL needs `libpq.dll`, MySQL `libmariadb.dll` or `libmysql.dll`, and built-in HTTPS OpenSSL's `libssl-3-x64.dll`.
+- Time zones need Windows 10 (version 1903) or later.
+- Python is started as `python`, or as `PLAIN_PYTHON` says. Keeping one Python between calls works on Linux.
+- Redis is not supported.
 
 On Linux, `plain build program.eng --target windows` cross-compiles with MinGW-w64 (`apt install mingw-w64`). Set `PLAIN_WINDOWS_GC` to a folder with `include/gc.h` and `lib/libgc.a`. Build bdwgc with `./configure --host=x86_64-w64-mingw32 --enable-threads=posix --disable-shared --with-libatomic-ops=none`. The cross toolchain uses emulated thread-local storage. The native Windows release uses Zig and the Windows C runtime.
 On native Windows, the compiler keeps canonical paths for filesystem checks. For the external C compiler's garbage collector include and library directory arguments, it uses an ordinary drive or UNC spelling only for short verbatim paths with unambiguous Win32 meaning. Long paths, device and other special namespaces, and ambiguous names keep their original spelling. This does not imply that an external tool supports every long or special path.
@@ -2715,7 +2721,7 @@ observations by edition. Their adapter protocol does not use either compiler's i
 
 ## 14. What is not there yet
 
-- sites, the network, databases and Python in WebAssembly and Windows programs (12.1);
+- sites, the network, databases and Python in WebAssembly programs, and Redis in Windows programs (12.1);
 - native mobile apps: a site or an app can be installed on a phone's home screen (9.7.2, 9.7.4), but there is no build for the app stores;
 - inline buttons under a message and sending a message to everyone.
 

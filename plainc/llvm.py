@@ -1921,18 +1921,18 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None,
     return objs
 
 
-# What a program can't do on other platforms: (a call that shows it, what it does)
-PLATFORM_LIMITS = [("call ptr @pl_fetch", "fetch pages from the network"), ("call ptr @pl_post", "send to the network"),
+# What a WebAssembly program can't do: (a call that shows it, what it does). A Windows program can't use Redis yet.
+WASM_LIMITS = [("call ptr @pl_fetch", "fetch pages from the network"), ("call ptr @pl_post", "send to the network"),
                    ("call void @pl_email(", "send email"),
                    ("call void @pl_web_serve(", "serve a site"), ("call i32 @pl_bot_next(", "answer messages"),
                    ("call ptr @pl_db_page(", "use a database"), ("call ptr @pl_db_query_at(", "use a database"), ("call ptr @pl_db_rows(", "use a database"),
                    (" @pl_redis_", "use Redis"),
                    ("call i64 @pl_py_call(", "call Python"),
                    ("call i64 @pl_run(", "run other programs"), ("call ptr @pl_run_output(", "run other programs"),
-                   ("; plain-link: ", "call C libraries")]
-WASI_LIMITS = [("call i64 @pl_db_indexes(", "use a database"),
+                   ("; plain-link: ", "call C libraries"), ("call i64 @pl_db_indexes(", "use a database"),
                ("call i64 @pl_db_keep(", "use a database"),
                ("call i64 @pl_db_keep_all(", "use a database")]
+WINDOWS_LIMITS = [(" @pl_redis_", "use Redis")]
 WASM_SOURCES = ["core.c", "text.c", "list.c", "map.c", "files.c", "json.c", "crypto.c", "pattern.c", "time.c", "jsonpath.c", "wasm/sjlj.c"]
 WASM_FLAGS = ["--target=wasm32-wasi", "-nostdlibinc", "-isystem", "/usr/include/wasm32-wasi",
               "-mllvm", "-wasm-enable-sjlj", "-mexception-handling"]
@@ -1940,7 +1940,7 @@ WASM_FLAGS = ["--target=wasm32-wasi", "-nostdlibinc", "-isystem", "/usr/include/
 
 def platform_ir(ir, target):
     """The LLVM IR made for Linux, adjusted for another platform, or an error if the program can't run there."""
-    for call, what in PLATFORM_LIMITS + (WASI_LIMITS if target == "wasm" else []):
+    for call, what in (WASM_LIMITS if target == "wasm" else WINDOWS_LIMITS):
         if call in ir:
             name = {"wasm": "WebAssembly", "windows": "Windows"}[target]
             raise EngError(f"This program can't be built for {name}: it would {what}, and {name} programs can't. "
@@ -1954,7 +1954,27 @@ def platform_ir(ir, target):
     return ir
 
 
-WINDOWS_SOURCES = ["core.c", "text.c", "list.c", "map.c", "files.c", "json.c", "crypto.c", "pattern.c", "time.c", "jsonpath.c"]
+def windows_parts(ir):
+    """What a Windows program needs beyond the core, told by what its code calls: more sources (with their own flags),
+    and libraries of Windows."""
+    def calls(*names):
+        return any(name in ir for name in names)
+
+    web, bot = calls("call void @pl_web_serve("), calls("call i32 @pl_bot_next(")
+    net = web or bot or calls("call ptr @pl_fetch", "call ptr @pl_post", "call void @pl_email(", "call ptr @pl_signin_")
+    db = calls("call ptr @pl_db_page(", "call ptr @pl_db_query_at(", "call ptr @pl_db_rows(")
+    sources = [(name, []) for name in NET_SOURCES if net]
+    if bot or web:
+        sources.append(("telegram.c", [] if bot else ["-DPLAIN_WEB_MEMORY_ONLY"]))
+    if web:
+        sources.append(("web.c", []))
+    if db:
+        sources += [(name, []) for name in DB_SOURCES]
+    if calls("call i64 @pl_py_call("):
+        sources.append(("python.c", []))
+    links = [f"-l{lib[3:] if lib.startswith('lib') else lib}".split(".so")[0]
+             for lib in (line[len("; plain-link: "):] for line in ir.splitlines() if line.startswith("; plain-link: "))]
+    return sources, links + (["-lwinhttp"] if net else []) + (["-lws2_32"] if net or db else [])
 
 
 def ordinary_windows_compiler_directory(path):
@@ -2071,17 +2091,18 @@ def build_for(ir, target, output, *, regions=False):
 def build_windows(ir, output):
     flags, gc = windows_flags()
     h = hashlib.sha256((gc + " ".join(flags)).encode())     # the objects are built with these flags
-    for name in WINDOWS_SOURCES + ["plain_rt.h", "plain_packet.h", "json.h", "unicode16.h", "unicode16_data.h"]:
+    for name in sorted(name for name in os.listdir(RUNTIME_DIR) if name.endswith((".c", ".h"))):
         with open(os.path.join(RUNTIME_DIR, name), "rb") as f:
             h.update(name.encode() + f.read())
     cache = os.path.join(tempfile.gettempdir(), f"plain-runtime-windows-{h.hexdigest()[:16]}")
     os.makedirs(cache, exist_ok=True)
     objs = []
-    for name in WINDOWS_SOURCES:
-        obj = os.path.join(cache, name[:-2] + ".o")
+    more, links = windows_parts(ir)
+    for name, own_flags in [(name, []) for name in CORE_SOURCES] + more:
+        obj = os.path.join(cache, name[:-2] + ("-web" if own_flags else "") + ".o")
         if not os.path.exists(obj):
             tmp = obj + f".{os.getpid()}.tmp"
-            subprocess.run(["clang", *flags, "-O2", "-I", RUNTIME_DIR, "-c", os.path.join(RUNTIME_DIR, name), "-o", tmp],
+            subprocess.run(["clang", *flags, *own_flags, "-O2", "-I", RUNTIME_DIR, "-c", os.path.join(RUNTIME_DIR, name), "-o", tmp],
                            check=True)
             os.replace(tmp, obj)
         objs.append(obj)
@@ -2090,7 +2111,7 @@ def build_windows(ir, output):
         with open(ll, "w", encoding="utf-8") as f:
             f.write(ir)
         subprocess.run(["clang", *flags, "-O2", "-Wno-override-module", ll, *objs, "-L", compiler_gc_directory(gc, "lib"),
-                        "-static", "-lgc", "-lbcrypt", "-lpthread", "-lm", "-o", output], check=True)
+                        "-static", "-lgc", *links, "-lbcrypt", "-lpthread", "-lm", "-o", output], check=True)
 
 
 def build(prog, funcs, types, file, output, target=None, profile=None):

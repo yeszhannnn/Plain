@@ -54,7 +54,7 @@ static void pg_done(const char *db, PGconn *conn, int own) {
 }
 
 static void pg_load(void) {
-    static const char *const libs[] = {"libpq.so.5", "libpq.so", "libpq.5.dylib", "libpq.dylib", NULL};
+    static const char *const libs[] = {"libpq.so.5", "libpq.so", "libpq.5.dylib", "libpq.dylib", "libpq.dll", NULL};
     static const char *const names[] = {
         "PQconnectdbParams", "PQstatus", "PQfinish", "PQexecParams", "PQresultStatus",
         "PQresultErrorField", "PQclear", "PQntuples", "PQnfields", "PQfname",

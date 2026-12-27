@@ -1,7 +1,10 @@
 /* Dates and times, written as text in ISO 8601: "2026-12-01", "2026-12-01T10:30:00", "2026-12-01T10:30:00+05:00".
  * Calendar arithmetic, formats and time zones. Time zones are read from the TZif files in /usr/share/zoneinfo by
  * this file itself (not by the C library), and plainc/values.py reads them the same way, so the interpreter and
- * native programs agree on every date. */
+ * native programs agree on every date. Windows has no such files: there the zones come from Windows itself. */
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -192,8 +195,14 @@ typedef struct {
     int has_dst;
     int sr[4], er[4];           /* kind (0 J, 1 n, 2 M), a, b, c */
     int64_t stime, etime;
+#ifdef _WIN32
+    WCHAR name[208];
+#endif
 } Zone;
 
+static int64_t weekday_of(int64_t days) { return floor_mod(days + 4, 7); }   /* 0 Sunday */
+
+#ifndef _WIN32
 static int64_t be(const unsigned char *p, int n) {
     uint64_t v = 0;
     for (int i = 0; i < n; i++) v = (v << 8) | p[i];
@@ -287,7 +296,6 @@ static int posix_tz(Zone *z, const char *s) {
     return *s == 0;
 }
 
-static int64_t weekday_of(int64_t days) { return floor_mod(days + 4, 7); }   /* 0 Sunday */
 
 static int64_t rule_day(const int r[4], int64_t y) {
     int64_t jan1 = days_from_civil(y, 1, 1);
@@ -323,6 +331,38 @@ static int64_t zone_offset(const Zone *z, int64_t t) {
     if (lo == z->n - 1 && z->has_rule) return rule_offset(z, t);
     return z->utoff[z->type[lo]];
 }
+#else
+/* icu.dll is a part of Windows 10 (from 1903) and later, and Windows Update keeps its time zones up to date. */
+static struct {
+    void *(*open)(const WCHAR *, int32_t, const char *, int32_t, int32_t *);
+    void (*close)(void *);
+    void (*set)(void *, double, int32_t *);
+    int32_t (*get)(const void *, int32_t, int32_t *);
+    int32_t (*real_name)(const WCHAR *, int32_t, WCHAR *, int32_t, int8_t *, int32_t *);
+} icu;
+static INIT_ONCE icu_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK icu_load(PINIT_ONCE once, void *unused, void **out) {
+    (void)once, (void)unused, (void)out;
+    HMODULE h = LoadLibraryExA("icu.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    static const char *const names[] = {"ucal_open", "ucal_close", "ucal_setMillis", "ucal_get", "ucal_getCanonicalTimeZoneID"};
+    void *found[5];
+    for (int i = 0; i < 5; i++) if (!h || !(found[i] = (void *)GetProcAddress(h, names[i]))) return TRUE;
+    memcpy(&icu, found, sizeof icu);
+    return TRUE;
+}
+
+static int64_t windows_offset(const Zone *z, int64_t t) {
+    enum { FROM_UTC = 15, SUMMER = 16 };
+    int32_t error = 0;
+    void *calendar = icu.open(z->name, -1, "en", 0, &error);
+    if (!calendar || error > 0) return 0;
+    icu.set(calendar, (double)t * 1000, &error);
+    int64_t ms = (int64_t)icu.get(calendar, FROM_UTC, &error) + icu.get(calendar, SUMMER, &error);
+    icu.close(calendar);
+    return error > 0 ? 0 : ms / 1000;
+}
+#endif
 
 static void unknown_zone(const char *name) { pl_fail_kind("date", "I don't know the time zone \"%s\".", name); }
 
@@ -335,6 +375,16 @@ static int load_zone(const char *name, Zone *z) {
         if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '/' || c == '_' || c == '-' || c == '+'))
             return 0;
     }
+#ifdef _WIN32
+    InitOnceExecuteOnce(&icu_once, icu_load, NULL, NULL);
+    if (!icu.real_name) pl_fail_kind("date", "Time zones need Windows 10 (version 1903) or later.");
+    WCHAR real[128];
+    int8_t known = 0;
+    int32_t error = 0;
+    for (size_t i = 0; i <= len; i++) z->name[i] = (WCHAR)name[i];
+    icu.real_name(z->name, (int32_t)len, real, 128, &known, &error);
+    return known && error <= 0;
+#else
     char path[300];
     snprintf(path, sizeof path, "/usr/share/zoneinfo/%s", name);
     FILE *f = fopen(path, "rb");
@@ -388,6 +438,7 @@ static int load_zone(const char *name, Zone *z) {
 done:
     free(b);
     return ok;
+#endif
 }
 
 int pl_valid_visitor_zone(const char *name) {
@@ -408,7 +459,11 @@ static int64_t offset_in(const char *name, int64_t t, Zone *z, int *loaded) {
         if (!load_zone(name, z)) unknown_zone(name);
         *loaded = 1;
     }
+#ifdef _WIN32
+    return windows_offset(z, t);
+#else
     return zone_offset(z, t);
+#endif
 }
 
 char *pl_in_zone(const char *text, const char *zone) {

@@ -19,7 +19,7 @@ mod windows_path;
 
 const DECLS: &str = include_str!("../../runtime/declarations.llvm"); // shared with plainc
 
-pub const RUNTIME: [(&str, &str); 42] = [
+pub const RUNTIME: [(&str, &str); 44] = [
     ("python.c", include_str!("../../runtime/python.c")),
     ("archive_runner.h", include_str!("../../runtime/archive_runner.h")),
     ("crypto.c", include_str!("../../runtime/crypto.c")),
@@ -62,6 +62,8 @@ pub const RUNTIME: [(&str, &str); 42] = [
     ("plain_rt.h", include_str!("../../runtime/plain_rt.h")),
     ("plain_packet.h", include_str!("../../runtime/plain_packet.h")),
     ("libs.h", include_str!("../../runtime/libs.h")),
+    ("windows_port.h", include_str!("../../runtime/windows_port.h")),
+    ("windows_http.h", include_str!("../../runtime/windows_http.h")),
 ];
 const CORE_SOURCES: [&str; 10] = ["core.c", "text.c", "list.c", "map.c", "files.c", "json.c", "crypto.c", "pattern.c", "time.c", "jsonpath.c"];
 
@@ -3159,8 +3161,8 @@ pub fn temp_dir(tag: &str) -> PathBuf {
     d
 }
 
-/// What a program can't do on other platforms: (a call that shows it, what it does).
-const PLATFORM_LIMITS: &[(&str, &str)] = &[
+/// What a WebAssembly program can't do: (a call that shows it, what it does). A Windows program can't use Redis yet.
+const WASM_LIMITS: &[(&str, &str)] = &[
     ("call ptr @pl_fetch", "fetch pages from the network"),
     ("call ptr @pl_post", "send to the network"),
     ("call void @pl_email(", "send email"),
@@ -3174,18 +3176,16 @@ const PLATFORM_LIMITS: &[(&str, &str)] = &[
     ("call i64 @pl_run(", "run other programs"),
     ("call ptr @pl_run_output(", "run other programs"),
     ("; plain-link: ", "call C libraries"),
-];
-const WASI_LIMITS: &[(&str, &str)] = &[
     ("call i64 @pl_db_indexes(", "use a database"),
     ("call i64 @pl_db_keep(", "use a database"),
     ("call i64 @pl_db_keep_all(", "use a database"),
 ];
+const WINDOWS_LIMITS: &[(&str, &str)] = &[(" @pl_redis_", "use Redis")];
 const WASM_SOURCES: [&str; 11] = ["core.c", "text.c", "list.c", "map.c", "files.c", "json.c", "crypto.c", "pattern.c", "time.c", "jsonpath.c", "wasm/sjlj.c"];
 
 /// The LLVM IR made for Linux, adjusted for another platform, or an error if the program can't run there.
 fn platform_ir(ir: &str, target: &str) -> Res<String> {
-    let extra = if target == "wasm" { WASI_LIMITS } else { &[] };
-    for (call, what) in PLATFORM_LIMITS.iter().chain(extra) {
+    for (call, what) in if target == "wasm" { WASM_LIMITS } else { WINDOWS_LIMITS } {
         if ir.contains(call) {
             let name = if target == "windows" { "Windows" } else { "WebAssembly" };
             let hint = if target == "windows" && cfg!(windows) {
@@ -3218,7 +3218,29 @@ fn platform_ir(ir: &str, target: &str) -> Res<String> {
         .replace("define i32 @main(i32 %argc, ptr %argv)", "define i32 @__main_argc_argv(i32 %argc, ptr %argv)"))
 }
 
-const WINDOWS_SOURCES: [&str; 10] = ["core.c", "text.c", "list.c", "map.c", "files.c", "json.c", "crypto.c", "pattern.c", "time.c", "jsonpath.c"];
+/// What a Windows program needs beyond the core, told by what its code calls: more sources, and libraries of Windows.
+fn windows_parts(ir: &str) -> (Vec<&'static str>, Vec<String>) {
+    let calls = |names: &[&str]| names.iter().any(|name| ir.contains(name));
+    let web = calls(&["call void @pl_web_serve("]);
+    let bot = calls(&["call i32 @pl_bot_next("]);
+    let net = web || bot || calls(&["call ptr @pl_fetch", "call ptr @pl_post", "call void @pl_email(", "call ptr @pl_signin_"]);
+    let db = calls(&["call ptr @pl_db_page(", "call ptr @pl_db_query_at(", "call ptr @pl_db_rows("]);
+    let mut sources = Vec::new();
+    if net { sources.push("net.c"); }
+    if bot { sources.push("telegram.c"); } else if web { sources.push("telegram.c -DPLAIN_WEB_MEMORY_ONLY"); }
+    if web { sources.push("web.c"); }
+    if db { sources.push("db.c"); }
+    if calls(&["call i64 @pl_py_call("]) { sources.push("python.c"); }
+    let mut links = Vec::new();
+    for line in ir.lines() {
+        if let Some(lib) = line.strip_prefix("; plain-link: ") {
+            links.push(format!("-l{}", lib.strip_prefix("lib").unwrap_or(lib).split(".so").next().unwrap_or(lib)));
+        }
+    }
+    if net { links.push("-lwinhttp".into()); }
+    if net || db { links.push("-lws2_32".into()); }
+    (sources, links)
+}
 
 // Cross builds retain the existing x64 default; native Windows ARM64 builds use ARM64.
 fn windows_target_args(windows: bool, host_arch: &str, bundled: bool) -> &'static [&'static str] {
@@ -3289,11 +3311,13 @@ fn build_windows(ir: &str, output: &Path, debug: bool) -> Res<()> {
     let jumps = if target.iter().any(|t| t.contains("aarch64")) { "-D__USE_MINGW_SETJMP_NON_SEH" } else { "-U__USE_MINGW_SETJMP_NON_SEH" };
     let flags = [tls, jumps, "-D__USE_MINGW_ANSI_STDIO=1", "-DGC_WIN32_PTHREADS", "-O2"];
     let mut objs = Vec::new();
-    for name in WINDOWS_SOURCES.into_iter().chain(debug.then_some("debug.c")) {
-        let obj = cache.join(format!("{}.o", &name[..name.len() - 2]));
+    let (more, links) = windows_parts(ir);
+    for source in CORE_SOURCES.into_iter().chain(debug.then_some("debug.c")).chain(more) {
+        let (name, define) = source.split_once(' ').unwrap_or((source, ""));
+        let obj = cache.join(format!("{}{}.o", &name[..name.len() - 2], if define.is_empty() { "" } else { "-web" }));
         if !obj.exists() {
             let tmp = cache.join(format!("{}.{}.tmp", name, std::process::id()));
-            run(tc.command().args(target).args(flags).arg("-I").arg(compiler_gc_directory(&gc, "include"))
+            run(tc.command().args(target).args(flags).args((!define.is_empty()).then_some(define)).arg("-I").arg(compiler_gc_directory(&gc, "include"))
                 .arg("-I").arg(&cache).arg("-c").arg(cache.join(name)).arg("-o").arg(&tmp))?;
             std::fs::rename(&tmp, &obj).map_err(|e| EngError::new(e.to_string(), 0, ""))?;
         }
@@ -3313,7 +3337,7 @@ fn build_windows(ir: &str, output: &Path, debug: bool) -> Res<()> {
         .args(&objs)
         .arg("-L")
         .arg(compiler_gc_directory(&gc, "lib"))
-        .args(["-static", "-lgc", "-lbcrypt", "-lpthread", "-lm", "-o"])
+        .args(["-static", "-lgc"]).args(&links).args(["-lbcrypt", "-lpthread", "-lm", "-o"])
         .arg(output));
     let _ = std::fs::remove_dir_all(&dir);
     r
